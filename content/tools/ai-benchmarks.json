@@ -1,5 +1,5 @@
 {
-  "retrievedAt": "2026-11-25",
+  "retrievedAt": "2026-12-07",
   "source": "Vals AI / Artificial Analysis",
   "selection": "Vals AI は公開表の上位20件と従来の掲載モデル（HLAB と Vibe Code Bench 1-100 は全モデル）、Artificial Analysis は取得時の既定表示モデルを各1設定ずつ掲載。評価元の全モデル・全推論設定を網羅するものではありません。",
   "benchmarks": [
@@ -11,7 +11,7 @@
       "methodology": "66タスクを mini-swe-agent で実行。pass@1 を3回測定した平均（avg@3）。",
       "version": "4.0",
       "sourceUrl": "https://www.vals.ai/benchmarks/terminal-bench-4",
-      "sourceUpdatedAt": "2026-11-19",
+      "sourceUpdatedAt": "2026-12-02",
       "archived": false,
       "results": [
         {
@@ -231,6 +231,18 @@
           "effort": "xhigh"
         },
         {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://www.vals.ai/models/minimax_MiniMax-M4",
+          "score": 44.95,
+          "costPerTaskUsd": 3.65,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": "Mini-SWE-agent",
+          "effort": "max"
+        },
+        {
           "id": "openai_gpt-6-sol",
           "model": "GPT-6 Sol",
           "provider": "OpenAI",
@@ -399,7 +411,7 @@
           "effort": null
         }
       ],
-      "dataSourceUrl": "https://www.vals.ai/_astro/benchmark_view_terminal_bench_4.CCNUYuKP.json",
+      "dataSourceUrl": "https://www.vals.ai/benchmarks/terminal-bench-4",
       "source": "Vals AI",
       "scoreType": "percentage",
       "scoreLabel": "スコア（%）",
@@ -731,7 +743,7 @@
       "methodology": "v0.1.0 の70タスクの成功率。各モデル1回の pass@1。ハーネス移行中のため行ごとの条件を確認。",
       "version": "0.1.0",
       "sourceUrl": "https://www.vals.ai/benchmarks/terminal-bench-science",
-      "sourceUpdatedAt": "2026-11-19",
+      "sourceUpdatedAt": "2026-12-03",
       "archived": false,
       "results": [
         {
@@ -739,7 +751,7 @@
           "model": "GPT-6.2 Astra",
           "provider": "OpenAI",
           "modelUrl": "https://www.vals.ai/models/openai_gpt-6.2-astra",
-          "score": 71.429,
+          "score": 81.43,
           "costPerTaskUsd": 11.082343,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -751,7 +763,7 @@
           "model": "Gemini 4 Neon",
           "provider": "Google",
           "modelUrl": "https://www.vals.ai/models/google_gemini-4-neon",
-          "score": 62.857,
+          "score": 68.57,
           "costPerTaskUsd": 13.741423,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -763,7 +775,7 @@
           "model": "GPT-6 Astra",
           "provider": "OpenAI",
           "modelUrl": "https://www.vals.ai/models/openai_gpt-6-astra",
-          "score": 62.857,
+          "score": 68.57,
           "costPerTaskUsd": 20.802802,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -775,7 +787,7 @@
           "model": "GPT-6.2 Sol",
           "provider": "OpenAI",
           "modelUrl": "https://www.vals.ai/models/openai_gpt-6.2-sol",
-          "score": 58.571,
+          "score": 67.14,
           "costPerTaskUsd": 2.53223,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -787,7 +799,7 @@
           "model": "Claude Fable 5.2",
           "provider": "Anthropic",
           "modelUrl": "https://www.vals.ai/models/anthropic_claude-fable-5-2",
-          "score": 55.714,
+          "score": 60.0,
           "costPerTaskUsd": 23.13708,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -799,7 +811,7 @@
           "model": "GPT-6.1 Sol",
           "provider": "OpenAI",
           "modelUrl": "https://www.vals.ai/models/openai_gpt-6.1-sol",
-          "score": 52.857,
+          "score": 57.14,
           "costPerTaskUsd": 3.436948,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -811,7 +823,7 @@
           "model": "Claude Opus 5.5",
           "provider": "Anthropic",
           "modelUrl": "https://www.vals.ai/models/anthropic_claude-opus-5-5",
-          "score": 47.143,
+          "score": 50.0,
           "costPerTaskUsd": 19.121966,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -823,7 +835,7 @@
           "model": "Claude Sonnet 5.5",
           "provider": "Anthropic",
           "modelUrl": "https://www.vals.ai/models/anthropic_claude-sonnet-5-5",
-          "score": 47.143,
+          "score": 50.0,
           "costPerTaskUsd": 19.568918,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -835,7 +847,7 @@
           "model": "Gemini 4 Argon",
           "provider": "Google",
           "modelUrl": "https://www.vals.ai/models/google_gemini-4-argon",
-          "score": 44.286,
+          "score": 48.57,
           "costPerTaskUsd": 44.904641,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -847,8 +859,20 @@
           "model": "Claude Fable 5.1",
           "provider": "Anthropic",
           "modelUrl": "https://www.vals.ai/models/anthropic_claude-fable-5-1",
-          "score": 40,
+          "score": 40.0,
           "costPerTaskUsd": 38.010073,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": "Mini-SWE-agent",
+          "effort": "max"
+        },
+        {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://www.vals.ai/models/minimax_MiniMax-M4",
+          "score": 40.0,
+          "costPerTaskUsd": 5.5,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
           "harness": "Mini-SWE-agent",
@@ -859,7 +883,7 @@
           "model": "Wonder Full",
           "provider": "Meta",
           "modelUrl": "https://www.vals.ai/models/meta_muse-wonder-full",
-          "score": 37.143,
+          "score": 38.57,
           "costPerTaskUsd": 22.814086,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -871,7 +895,7 @@
           "model": "Kimi K3.1 Pro",
           "provider": "Moonshot AI",
           "modelUrl": "https://www.vals.ai/models/kimi_kimi-k3.1-pro",
-          "score": 31.429,
+          "score": 34.29,
           "costPerTaskUsd": 8.577155,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -883,7 +907,7 @@
           "model": "GPT-6 Sol",
           "provider": "OpenAI",
           "modelUrl": "https://www.vals.ai/models/openai_gpt-6-sol",
-          "score": 30,
+          "score": 31.43,
           "costPerTaskUsd": 5.821477,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -895,20 +919,8 @@
           "model": "Claude Opus 5",
           "provider": "Anthropic",
           "modelUrl": "https://www.vals.ai/models/anthropic_claude-opus-5",
-          "score": 27.143,
+          "score": 27.14,
           "costPerTaskUsd": 32.543386,
-          "inputPerMillionUsd": null,
-          "outputPerMillionUsd": null,
-          "harness": "Mini-SWE-agent",
-          "effort": "max"
-        },
-        {
-          "id": "meta_muse-wonder",
-          "model": "Wonder",
-          "provider": "Meta",
-          "modelUrl": "https://www.vals.ai/models/meta_muse-wonder",
-          "score": 22.857,
-          "costPerTaskUsd": 19.609644,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
           "harness": "Mini-SWE-agent",
@@ -919,8 +931,20 @@
           "model": "GPT-5.6 Sol",
           "provider": "OpenAI",
           "modelUrl": "https://www.vals.ai/models/openai_gpt-5.6-sol",
-          "score": 20,
+          "score": 24.29,
           "costPerTaskUsd": 7.322071,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": "Mini-SWE-agent",
+          "effort": "max"
+        },
+        {
+          "id": "meta_muse-wonder",
+          "model": "Wonder",
+          "provider": "Meta",
+          "modelUrl": "https://www.vals.ai/models/meta_muse-wonder",
+          "score": 22.86,
+          "costPerTaskUsd": 19.609644,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
           "harness": "Mini-SWE-agent",
@@ -931,8 +955,20 @@
           "model": "Claude Fable 5",
           "provider": "Anthropic",
           "modelUrl": "https://www.vals.ai/models/anthropic_claude-fable-5",
-          "score": 15.714,
+          "score": 17.14,
           "costPerTaskUsd": 51.990885,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": "Mini-SWE-agent",
+          "effort": "max"
+        },
+        {
+          "id": "amazon_ergo-1.0",
+          "model": "Ergo 1.0",
+          "provider": "Amazon",
+          "modelUrl": "https://www.vals.ai/models/amazon_ergo-1.0",
+          "score": 15.71,
+          "costPerTaskUsd": 3.86,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
           "harness": "Mini-SWE-agent",
@@ -943,7 +979,7 @@
           "model": "Qwen 3.8 Max",
           "provider": "Alibaba",
           "modelUrl": "https://www.vals.ai/models/alibaba_qwen3.8-max",
-          "score": 12.857,
+          "score": 14.29,
           "costPerTaskUsd": 16.682189,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -955,7 +991,7 @@
           "model": "Grok 4.6",
           "provider": "xAI",
           "modelUrl": "https://www.vals.ai/models/grok_grok-4.6",
-          "score": 11.429,
+          "score": 12.86,
           "costPerTaskUsd": 4.815933,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -963,23 +999,11 @@
           "effort": "high"
         },
         {
-          "id": "meta_muse_spark_1_3_max",
-          "model": "Muse Spark 1.3 Max",
-          "provider": "Meta",
-          "modelUrl": "https://www.vals.ai/models/meta_muse_spark_1_3_max",
-          "score": 10,
-          "costPerTaskUsd": 6.094983,
-          "inputPerMillionUsd": null,
-          "outputPerMillionUsd": null,
-          "harness": "Mini-SWE-agent",
-          "effort": "max"
-        },
-        {
           "id": "grok_grok-4.7",
           "model": "Grok 4.7",
           "provider": "xAI",
           "modelUrl": "https://www.vals.ai/models/grok_grok-4.7",
-          "score": 10,
+          "score": 11.43,
           "costPerTaskUsd": 17.040638,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -991,7 +1015,7 @@
           "model": "Claude Haiku 5.5",
           "provider": "Anthropic",
           "modelUrl": "https://www.vals.ai/models/anthropic_claude-haiku-5-5",
-          "score": 10,
+          "score": 11.43,
           "costPerTaskUsd": 4.523698,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -1003,8 +1027,20 @@
           "model": "GPT-5.6 Terra",
           "provider": "OpenAI",
           "modelUrl": "https://www.vals.ai/models/openai_gpt-5.6-terra",
-          "score": 10,
+          "score": 11.43,
           "costPerTaskUsd": 5.19351,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": "Mini-SWE-agent",
+          "effort": "max"
+        },
+        {
+          "id": "meta_muse_spark_1_3_max",
+          "model": "Muse Spark 1.3 Max",
+          "provider": "Meta",
+          "modelUrl": "https://www.vals.ai/models/meta_muse_spark_1_3_max",
+          "score": 10.0,
+          "costPerTaskUsd": 6.094983,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
           "harness": "Mini-SWE-agent",
@@ -1015,7 +1051,7 @@
           "model": "Gemini 3.8 Flash",
           "provider": "Google",
           "modelUrl": "https://www.vals.ai/models/google_gemini-3.8-flash",
-          "score": 8.571,
+          "score": 8.57,
           "costPerTaskUsd": 5.643008,
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
@@ -1071,7 +1107,7 @@
           "effort": "max"
         }
       ],
-      "dataSourceUrl": "https://www.vals.ai/_astro/benchmark_view_terminal_bench_science.JZd2cn_t.json",
+      "dataSourceUrl": "https://www.vals.ai/benchmarks/terminal-bench-science",
       "source": "Vals AI",
       "scoreType": "percentage",
       "scoreLabel": "スコア（%）",
@@ -1085,7 +1121,7 @@
       "methodology": "共通の検索・計算ツールを使用。必須チェックを満たした回答の、重み付き部分点を含む主指標。",
       "version": "2.1",
       "sourceUrl": "https://www.vals.ai/benchmarks/fabv2-1",
-      "sourceUpdatedAt": "2026-11-19",
+      "sourceUpdatedAt": "2026-12-02",
       "archived": false,
       "results": [
         {
@@ -1195,6 +1231,18 @@
           "outputPerMillionUsd": null,
           "harness": "Mini-SWE-agent",
           "effort": "xhigh"
+        },
+        {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://www.vals.ai/models/minimax_MiniMax-M4",
+          "score": 66.67,
+          "costPerTaskUsd": 1.01,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": null,
+          "effort": "max"
         },
         {
           "id": "google_gemini-3.8-flash",
@@ -1437,7 +1485,7 @@
           "effort": null
         }
       ],
-      "dataSourceUrl": "https://www.vals.ai/_astro/benchmark_view_finance_agent_v2_1.BxMbY5SX.json",
+      "dataSourceUrl": "https://www.vals.ai/benchmarks/fabv2-1",
       "source": "Vals AI",
       "scoreType": "percentage",
       "scoreLabel": "スコア（%）",
@@ -1863,6 +1911,19 @@
           "configuration": null
         },
         {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://artificialanalysis.ai/models/minimax-m4",
+          "score": 32.9,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.8,
+          "outputPerMillionUsd": 3.1,
+          "harness": "Stirrup",
+          "effort": "max",
+          "configuration": null
+        },
+        {
           "id": "tencent_tencent-hy4",
           "model": "Tencent Hy4",
           "provider": "Tencent",
@@ -1889,6 +1950,19 @@
           "configuration": null
         },
         {
+          "id": "amazon_amazon-ergo",
+          "model": "Amazon Ergo",
+          "provider": "Amazon",
+          "modelUrl": "https://artificialanalysis.ai/models/amazon-ergo",
+          "score": 28.8,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 3.0,
+          "harness": "Stirrup",
+          "effort": null,
+          "configuration": null
+        },
+        {
           "id": "deepseek_deepseek-v4.1-flash-1017",
           "model": "DeepSeek V4.1 Flash 1017",
           "provider": "DeepSeek",
@@ -1897,6 +1971,19 @@
           "costPerTaskUsd": 0.51884803,
           "inputPerMillionUsd": 0.3,
           "outputPerMillionUsd": 1.2,
+          "harness": "Stirrup",
+          "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "zai_glm-5.4",
+          "model": "GLM-5.4",
+          "provider": "Z.ai",
+          "modelUrl": "https://artificialanalysis.ai/models/glm-5-4",
+          "score": 28.2,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.4,
+          "outputPerMillionUsd": 4.4,
           "harness": "Stirrup",
           "effort": "max",
           "configuration": null
@@ -1980,6 +2067,19 @@
           "configuration": null
         },
         {
+          "id": "stepfun_step-5",
+          "model": "Step 5",
+          "provider": "StepFun",
+          "modelUrl": "https://artificialanalysis.ai/models/step-5",
+          "score": 25.1,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 2.7,
+          "harness": "Stirrup",
+          "effort": null,
+          "configuration": null
+        },
+        {
           "id": "xiaomi_mimo-v2.6-pro",
           "model": "MiMo V2.6 Pro",
           "provider": "Xiaomi",
@@ -2016,6 +2116,19 @@
           "outputPerMillionUsd": 0.9,
           "harness": "Stirrup",
           "effort": null,
+          "configuration": null
+        },
+        {
+          "id": "alibaba_qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B",
+          "provider": "Alibaba",
+          "modelUrl": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "score": 16.1,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.06,
+          "outputPerMillionUsd": 0.36,
+          "harness": "Stirrup",
+          "effort": "xhigh",
           "configuration": null
         },
         {
@@ -2208,6 +2321,19 @@
           "configuration": null
         },
         {
+          "id": "zai_glm-5.4",
+          "model": "GLM-5.4",
+          "provider": "Z.ai",
+          "modelUrl": "https://artificialanalysis.ai/models/glm-5-4",
+          "score": 1652,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.4,
+          "outputPerMillionUsd": 4.4,
+          "harness": "Stirrup",
+          "effort": "max",
+          "configuration": null
+        },
+        {
           "id": "openai_gpt-6.2-astra",
           "model": "GPT-6.2 Astra",
           "provider": "OpenAI",
@@ -2231,6 +2357,32 @@
           "outputPerMillionUsd": 6,
           "harness": "Stirrup",
           "effort": "xhigh",
+          "configuration": null
+        },
+        {
+          "id": "amazon_amazon-ergo",
+          "model": "Amazon Ergo",
+          "provider": "Amazon",
+          "modelUrl": "https://artificialanalysis.ai/models/amazon-ergo",
+          "score": 1631,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 3.0,
+          "harness": "Stirrup",
+          "effort": null,
+          "configuration": null
+        },
+        {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://artificialanalysis.ai/models/minimax-m4",
+          "score": 1629,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.8,
+          "outputPerMillionUsd": 3.1,
+          "harness": "Stirrup",
+          "effort": "max",
           "configuration": null
         },
         {
@@ -2361,6 +2513,32 @@
           "outputPerMillionUsd": 4.4,
           "harness": "Stirrup",
           "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "alibaba_qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B",
+          "provider": "Alibaba",
+          "modelUrl": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "score": 1485,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.06,
+          "outputPerMillionUsd": 0.36,
+          "harness": "Stirrup",
+          "effort": "xhigh",
+          "configuration": null
+        },
+        {
+          "id": "stepfun_step-5",
+          "model": "Step 5",
+          "provider": "StepFun",
+          "modelUrl": "https://artificialanalysis.ai/models/step-5",
+          "score": 1479,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 2.7,
+          "harness": "Stirrup",
+          "effort": null,
           "configuration": null
         },
         {
@@ -2631,6 +2809,19 @@
           "configuration": null
         },
         {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://artificialanalysis.ai/models/minimax-m4",
+          "score": 70.6,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.8,
+          "outputPerMillionUsd": 3.1,
+          "harness": "Stirrup",
+          "effort": "max",
+          "configuration": null
+        },
+        {
           "id": "anthropic_claude-opus-5-5",
           "model": "Claude Opus 5.5",
           "provider": "Anthropic",
@@ -2642,6 +2833,32 @@
           "harness": "Stirrup",
           "effort": "max",
           "configuration": "Default Fallback"
+        },
+        {
+          "id": "zai_glm-5.4",
+          "model": "GLM-5.4",
+          "provider": "Z.ai",
+          "modelUrl": "https://artificialanalysis.ai/models/glm-5-4",
+          "score": 69.4,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.4,
+          "outputPerMillionUsd": 4.4,
+          "harness": "Stirrup",
+          "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "amazon_amazon-ergo",
+          "model": "Amazon Ergo",
+          "provider": "Amazon",
+          "modelUrl": "https://artificialanalysis.ai/models/amazon-ergo",
+          "score": 69.0,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 3.0,
+          "harness": "Stirrup",
+          "effort": null,
+          "configuration": null
         },
         {
           "id": "meta_muse-wonder",
@@ -2722,6 +2939,19 @@
           "configuration": null
         },
         {
+          "id": "stepfun_step-5",
+          "model": "Step 5",
+          "provider": "StepFun",
+          "modelUrl": "https://artificialanalysis.ai/models/step-5",
+          "score": 65.5,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 2.7,
+          "harness": "Stirrup",
+          "effort": null,
+          "configuration": null
+        },
+        {
           "id": "zai_glm-5.3",
           "model": "GLM 5.3",
           "provider": "Z.ai",
@@ -2758,6 +2988,19 @@
           "outputPerMillionUsd": 0.87,
           "harness": "Stirrup",
           "effort": null,
+          "configuration": null
+        },
+        {
+          "id": "alibaba_qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B",
+          "provider": "Alibaba",
+          "modelUrl": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "score": 57.9,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.06,
+          "outputPerMillionUsd": 0.36,
+          "harness": "Stirrup",
+          "effort": "xhigh",
           "configuration": null
         },
         {
@@ -3028,6 +3271,32 @@
           "configuration": null
         },
         {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://artificialanalysis.ai/models/minimax-m4",
+          "score": 43.7,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.8,
+          "outputPerMillionUsd": 3.1,
+          "harness": null,
+          "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "stepfun_step-5",
+          "model": "Step 5",
+          "provider": "StepFun",
+          "modelUrl": "https://artificialanalysis.ai/models/step-5",
+          "score": 43.5,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 2.7,
+          "harness": null,
+          "effort": null,
+          "configuration": null
+        },
+        {
           "id": "meta_muse-wonder",
           "model": "Wonder",
           "provider": "Meta",
@@ -3049,6 +3318,19 @@
           "costPerTaskUsd": 0.36473238,
           "inputPerMillionUsd": 2,
           "outputPerMillionUsd": 10,
+          "harness": null,
+          "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "zai_glm-5.4",
+          "model": "GLM-5.4",
+          "provider": "Z.ai",
+          "modelUrl": "https://artificialanalysis.ai/models/glm-5-4",
+          "score": 36.9,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.4,
+          "outputPerMillionUsd": 4.4,
           "harness": null,
           "effort": "max",
           "configuration": null
@@ -3145,6 +3427,19 @@
           "configuration": null
         },
         {
+          "id": "amazon_amazon-ergo",
+          "model": "Amazon Ergo",
+          "provider": "Amazon",
+          "modelUrl": "https://artificialanalysis.ai/models/amazon-ergo",
+          "score": 20.5,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 3.0,
+          "harness": null,
+          "effort": null,
+          "configuration": null
+        },
+        {
           "id": "zai_glm-5.3",
           "model": "GLM 5.3",
           "provider": "Z.ai",
@@ -3220,6 +3515,19 @@
           "outputPerMillionUsd": 1.2,
           "harness": null,
           "effort": null,
+          "configuration": null
+        },
+        {
+          "id": "alibaba_qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B",
+          "provider": "Alibaba",
+          "modelUrl": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "score": 11.1,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.06,
+          "outputPerMillionUsd": 0.36,
+          "harness": null,
+          "effort": "xhigh",
           "configuration": null
         },
         {
@@ -3464,6 +3772,32 @@
           "configuration": null
         },
         {
+          "id": "zai_glm-5.4",
+          "model": "GLM-5.4",
+          "provider": "Z.ai",
+          "modelUrl": "https://artificialanalysis.ai/models/glm-5-4",
+          "score": 14.090000000000003,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.4,
+          "outputPerMillionUsd": 4.4,
+          "harness": null,
+          "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "stepfun_step-5",
+          "model": "Step 5",
+          "provider": "StepFun",
+          "modelUrl": "https://artificialanalysis.ai/models/step-5",
+          "score": 14.030000000000001,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 2.7,
+          "harness": null,
+          "effort": null,
+          "configuration": null
+        },
+        {
           "id": "anthropic_claude-haiku-5-5",
           "model": "Claude Haiku 5.5",
           "provider": "Anthropic",
@@ -3474,6 +3808,19 @@
           "outputPerMillionUsd": 0.5,
           "harness": null,
           "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "amazon_amazon-ergo",
+          "model": "Amazon Ergo",
+          "provider": "Amazon",
+          "modelUrl": "https://artificialanalysis.ai/models/amazon-ergo",
+          "score": 11.370000000000005,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 3.0,
+          "harness": null,
+          "effort": null,
           "configuration": null
         },
         {
@@ -3565,6 +3912,32 @@
           "outputPerMillionUsd": 0.9,
           "harness": null,
           "effort": null,
+          "configuration": null
+        },
+        {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://artificialanalysis.ai/models/minimax-m4",
+          "score": -0.6400000000000006,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.8,
+          "outputPerMillionUsd": 3.1,
+          "harness": null,
+          "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "alibaba_qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B",
+          "provider": "Alibaba",
+          "modelUrl": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "score": -1.509999999999991,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.06,
+          "outputPerMillionUsd": 0.36,
+          "harness": null,
+          "effort": "xhigh",
           "configuration": null
         },
         {
@@ -3770,6 +4143,19 @@
           "configuration": null
         },
         {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://artificialanalysis.ai/models/minimax-m4",
+          "score": 27.4,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.8,
+          "outputPerMillionUsd": 3.1,
+          "harness": null,
+          "effort": "max",
+          "configuration": null
+        },
+        {
           "id": "anthropic_claude-opus-5-5",
           "model": "Claude Opus 5.5",
           "provider": "Anthropic",
@@ -3874,6 +4260,19 @@
           "configuration": null
         },
         {
+          "id": "zai_glm-5.4",
+          "model": "GLM-5.4",
+          "provider": "Z.ai",
+          "modelUrl": "https://artificialanalysis.ai/models/glm-5-4",
+          "score": 21.6,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.4,
+          "outputPerMillionUsd": 4.4,
+          "harness": null,
+          "effort": "max",
+          "configuration": null
+        },
+        {
           "id": "anthropic_claude-haiku-5-5",
           "model": "Claude Haiku 5.5",
           "provider": "Anthropic",
@@ -3913,6 +4312,19 @@
           "configuration": null
         },
         {
+          "id": "stepfun_step-5",
+          "model": "Step 5",
+          "provider": "StepFun",
+          "modelUrl": "https://artificialanalysis.ai/models/step-5",
+          "score": 17.8,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 2.7,
+          "harness": null,
+          "effort": null,
+          "configuration": null
+        },
+        {
           "id": "mistralai_mistral-large-4",
           "model": "Mistral Large 4",
           "provider": "Mistral AI",
@@ -3947,6 +4359,32 @@
           "costPerTaskUsd": 0.09627437,
           "inputPerMillionUsd": 0.5,
           "outputPerMillionUsd": 3,
+          "harness": null,
+          "effort": "xhigh",
+          "configuration": null
+        },
+        {
+          "id": "amazon_amazon-ergo",
+          "model": "Amazon Ergo",
+          "provider": "Amazon",
+          "modelUrl": "https://artificialanalysis.ai/models/amazon-ergo",
+          "score": 16.2,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 3.0,
+          "harness": null,
+          "effort": null,
+          "configuration": null
+        },
+        {
+          "id": "alibaba_qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B",
+          "provider": "Alibaba",
+          "modelUrl": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "score": 15.6,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.06,
+          "outputPerMillionUsd": 0.36,
           "harness": null,
           "effort": "xhigh",
           "configuration": null
@@ -4180,6 +4618,19 @@
           "configuration": null
         },
         {
+          "id": "zai_glm-5.4",
+          "model": "GLM-5.4",
+          "provider": "Z.ai",
+          "modelUrl": "https://artificialanalysis.ai/models/glm-5-4",
+          "score": 52.0,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.4,
+          "outputPerMillionUsd": 4.4,
+          "harness": "Stirrup",
+          "effort": "max",
+          "configuration": null
+        },
+        {
           "id": "meta_muse-wonder",
           "model": "Wonder",
           "provider": "Meta",
@@ -4203,6 +4654,32 @@
           "outputPerMillionUsd": 10,
           "harness": "Stirrup",
           "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://artificialanalysis.ai/models/minimax-m4",
+          "score": 49.0,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.8,
+          "outputPerMillionUsd": 3.1,
+          "harness": "Stirrup",
+          "effort": "max",
+          "configuration": null
+        },
+        {
+          "id": "stepfun_step-5",
+          "model": "Step 5",
+          "provider": "StepFun",
+          "modelUrl": "https://artificialanalysis.ai/models/step-5",
+          "score": 47.0,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 2.7,
+          "harness": "Stirrup",
+          "effort": null,
           "configuration": null
         },
         {
@@ -4279,6 +4756,19 @@
           "costPerTaskUsd": 0.32028841,
           "inputPerMillionUsd": 0.3,
           "outputPerMillionUsd": 0.9,
+          "harness": "Stirrup",
+          "effort": null,
+          "configuration": null
+        },
+        {
+          "id": "amazon_amazon-ergo",
+          "model": "Amazon Ergo",
+          "provider": "Amazon",
+          "modelUrl": "https://artificialanalysis.ai/models/amazon-ergo",
+          "score": 38.0,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 1.0,
+          "outputPerMillionUsd": 3.0,
           "harness": "Stirrup",
           "effort": null,
           "configuration": null
@@ -4385,6 +4875,19 @@
           "outputPerMillionUsd": 0.5,
           "harness": "Stirrup",
           "effort": "high",
+          "configuration": null
+        },
+        {
+          "id": "alibaba_qwen4-35b-a3b",
+          "model": "Qwen4 35B A3B",
+          "provider": "Alibaba",
+          "modelUrl": "https://artificialanalysis.ai/models/qwen4-35b-a3b",
+          "score": 13.5,
+          "costPerTaskUsd": null,
+          "inputPerMillionUsd": 0.06,
+          "outputPerMillionUsd": 0.36,
+          "harness": "Stirrup",
+          "effort": "xhigh",
           "configuration": null
         },
         {
@@ -4757,8 +5260,8 @@
       "scoreLabel": "タスク完全達成率（%）",
       "selection": "公開表の全モデルを掲載。スコア・費用・推論設定は同じ overall 評価結果から転記。",
       "sourceUrl": "https://www.vals.ai/benchmarks/hlab",
-      "dataSourceUrl": "https://www.vals.ai/_astro/benchmark_view_legal_agent_benchmark.28hddYBc.json",
-      "sourceUpdatedAt": "2026-11-19",
+      "dataSourceUrl": "https://www.vals.ai/benchmarks/hlab",
+      "sourceUpdatedAt": "2026-12-02",
       "archived": false,
       "results": [
         {
@@ -5035,6 +5538,30 @@
           "inputPerMillionUsd": null,
           "outputPerMillionUsd": null,
           "harness": "Mini-SWE-agent",
+          "effort": "max"
+        },
+        {
+          "id": "minimax_minimax-m4",
+          "model": "MiniMax-M4",
+          "provider": "MiniMax",
+          "modelUrl": "https://www.vals.ai/models/minimax_MiniMax-M4",
+          "score": 12.08,
+          "costPerTaskUsd": 2.52,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": null,
+          "effort": "max"
+        },
+        {
+          "id": "amazon_ergo-1.0",
+          "model": "Ergo 1.0",
+          "provider": "Amazon",
+          "modelUrl": "https://www.vals.ai/models/amazon_ergo-1.0",
+          "score": 12.08,
+          "costPerTaskUsd": 1.33,
+          "inputPerMillionUsd": null,
+          "outputPerMillionUsd": null,
+          "harness": null,
           "effort": "max"
         },
         {

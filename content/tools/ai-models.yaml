@@ -1,6 +1,175 @@
 version: 1
-updated: "2026-11-25"
+updated: "2026-12-07"
 events:
+  - year: 2026
+    date: 2026-12-04
+    title_ja: "Mistral Crash Dynamics（Crashtral、先行プレビュー）"
+    summary_ja: |
+      Mistral が自動車の正面衝突時の構造変形を予測する物理基盤モデルを発表し、先行プレビューを提供。重みは2027年1月に公開予定。
+
+      [Crashtral の発表 | Mistral](https://mistral.ai/news/mistral-crash-dynamics/)
+    tags: ["Mistral AI", "Crashtral", "Physics Model"]
+    series: ["Crashtral"]
+
+  - year: 2026
+    date: 2026-12-04
+    title_ja: "Qwen4-35B-A3B（重み公開）"
+    summary_ja: |
+      Alibaba の Qwen チームが、テキスト・画像・動画入力と約100万トークンのコンテキストに対応するマルチモーダル MoE モデルを Apache 2.0 で公開。
+
+      [Qwen4 のモデルカード | Qwen](https://github.com/QwenLM/Qwen4) / [公開と仕様 | Hugging Face](https://huggingface.co/blog/qwen4)
+    tags: ["Alibaba", "Qwen", "Open Weight Model", "LLM Model"]
+    series: ["Qwen"]
+    model_specs:
+      - name: "Qwen4-35B-A3B"
+        architecture: "Multimodal MoE"
+        total_parameters: { value: "35B main parameters; ~56B including PLE embeddings", basis: "published" }
+        active_parameters: { value: "~3.8B", basis: "published" }
+        source_url: "https://huggingface.co/blog/qwen4"
+        source_title: "Qwen4 release and model specifications | Hugging Face"
+
+  - year: 2026
+    date: 2026-12-03
+    title_ja: "MedGemma 2（26B MoE / E4B）"
+    summary_ja: |
+      Google Research が医療 AI 開発者向けのオープンモデル MedGemma 2 を一般提供。Gemma 4 を基にした26B MoE と E4B があり、医療画像や臨床記録の処理、ツール呼び出しを支援する。
+
+      [MedGemma 2 の発表と評価 | Google Research](https://research.google/blog/introducing-medgemma-2-our-most-capable-open-model-for-health-ai-developers/)
+    tags: ["Google", "MedGemma", "Open Weight Model", "Medical Model"]
+    series: ["MedGemma"]
+    model_specs:
+      - name: "MedGemma 2 26B MoE"
+        architecture: "MoE"
+        total_parameters: { value: "26B", basis: "published" }
+        active_parameters: { value: "4B", basis: "published" }
+        source_url: "https://research.google/blog/introducing-medgemma-2-our-most-capable-open-model-for-health-ai-developers/"
+        source_title: "MedGemma 2 model sizes | Google Research"
+      - name: "MedGemma 2 E4B"
+        total_parameters: { value: "4B", basis: "published" }
+        source_url: "https://research.google/blog/introducing-medgemma-2-our-most-capable-open-model-for-health-ai-developers/"
+        source_title: "MedGemma 2 model sizes | Google Research"
+
+  - year: 2026
+    date: 2026-12-03
+    title_ja: "MiniMax-M4（発表・重み公開予定）"
+    summary_ja: |
+      MiniMax がテキスト・画像入力と100万トークンのコンテキストに対応する MoE モデル M4 を発表。公式リポジトリではオープンウェイトモデルとして説明し、重みは後日公開予定としている。
+
+      [MiniMax-M4 の発表と技術資料 | MiniMax](https://github.com/MiniMax-AI/MiniMax-M4)
+    tags: ["MiniMax", "Open Weight Model", "LLM Model"]
+    series: ["MiniMax M"]
+    model_specs:
+      - name: "MiniMax-M4"
+        architecture: "MoE"
+        total_parameters: { value: "2.74T", basis: "published" }
+        active_parameters: { value: "66B", basis: "published" }
+        source_url: "https://github.com/MiniMax-AI/MiniMax-M4"
+        source_title: "MiniMax-M4 technical report | MiniMax"
+
+  - year: 2026
+    date: 2026-12-01
+    title_ja: "Step 5"
+    summary_ja: |
+      StepFun が Step 5 Preview を更新したエージェント作業向けモデルを公開。推論効率と知識作業を改善し、API から利用できる。公開情報では600B MoE、活性化27B、100万トークンのコンテキストに対応する。
+
+      [Step 5 の発表と評価 | StepFun](https://www.stepfun.com/step-5)
+    tags: ["StepFun", "LLM Model"]
+    series: ["Step"]
+    model_specs:
+      - name: "Step 5"
+        architecture: "MoE"
+        total_parameters: { value: "600B", basis: "published" }
+        active_parameters: { value: "27B", basis: "published" }
+        source_url: "https://www.stepfun.com/step-5"
+        source_title: "Step 5 model specifications | StepFun"
+
+  - year: 2026
+    date: 2026-12-01
+    title_ja: "Amazon Ergo 1.0（重み公開）"
+    summary_ja: |
+      Amazon がソフトウェア開発とエージェント作業向けのオープンウェイトモデルを一般提供。Bedrock で利用でき、テキスト入力、100万トークンのコンテキストに対応する。
+
+      [Amazon Ergo の発表 | AWS](https://aws.amazon.com/blogs/aws/aws-builds-for-more-ambitious-agents/) / [モデルカード | AWS](https://docs.aws.amazon.com/pdfs/ai/responsible-ai/amazon-ergo/amazon-ergo.pdf)
+    tags: ["Amazon", "Ergo", "Open Weight Model", "LLM Model"]
+    series: ["Ergo"]
+    model_specs:
+      - name: "Amazon Ergo 1.0"
+        architecture: "MoE"
+        total_parameters: { value: "1.1T", basis: "published" }
+        active_parameters: { value: "55B", basis: "published" }
+        source_url: "https://aws.amazon.com/blogs/aws/aws-builds-for-more-ambitious-agents/"
+        source_title: "Amazon Ergo release and model specifications | AWS"
+
+  - year: 2026
+    date: 2026-12-01
+    title_ja: "GPT-6 Cyber（Amazon Bedrock 提供）"
+    summary_ja: |
+      OpenAI が対象となる AWS 顧客向けに GPT-6 Cyber を Amazon Bedrock の Daybreak Red 経由で提供開始。脆弱性の調査や防御テスト向けの限定提供を継続し、GPT-6.2 Cyber は後日提供予定としている。
+
+      [OpenAI と AWS の提携拡大 | OpenAI](https://openai.com/index/openai-aws-reinvent-2026/)
+    tags: ["OpenAI", "GPT", "LLM Model"]
+    series: ["GPT Cyber"]
+
+  - year: 2026
+    date: 2026-11-30
+    title_ja: "Mistral Multimodal Embed（Clipstral、重み公開）"
+    summary_ja: |
+      Mistral が画像・動画・多言語テキストを共通の埋め込み空間へ変換する1.24Bのモデルを Apache 2.0 で公開。検索、分類、重複検出に利用できる。
+
+      [Clipstral の発表 | Mistral](https://mistral.ai/news/mistral-multimodal-embed/) / [モデル仕様 | Mistral Docs](https://docs.mistral.ai/models/mistral-multimodal-embed)
+    tags: ["Mistral AI", "Clipstral", "Open Weight Model", "Embedding Model"]
+    series: ["Mistral Multimodal Embed"]
+    model_specs:
+      - name: "Mistral Multimodal Embed / Clipstral"
+        total_parameters: { value: "1.24B", basis: "published" }
+        source_url: "https://mistral.ai/news/mistral-multimodal-embed/"
+        source_title: "Clipstral release and model specifications | Mistral"
+
+  - year: 2026
+    date: 2026-11-27
+    title_ja: "GigaChat Omni"
+    summary_ja: |
+      Sber がテキスト、画像、音声、動画を直接理解するネイティブマルチモーダルモデルを発表。GigaChat アシスタントで動画を扱えるようにした。
+
+      [GigaChat Omni の発表 | Sber](https://www.sberbank.com/ru/news-and-media/press-releases/article?blockID=7&lang=ru&newsID=7f235981-69f3-4608-8156-eb170aa9cebe&regionID=77&type=NEWS)
+    tags: ["Sber", "GigaChat", "Multimodal Model"]
+    series: ["GigaChat"]
+
+  - year: 2026
+    date: 2026-11-27
+    title_ja: "GigaAM v4 / GigaAM Multilingual v2（重み公開）"
+    summary_ja: |
+      Sber がリアルタイム音声認識モデルを2種公開。GigaAM v4 はロシア語・英語、GigaAM Multilingual v2 はCIS・欧州を中心とする21言語に対応し、MIT ライセンスで商用利用できる。
+
+      [GigaAM v4 / Multilingual v2 の発表 | Sber](https://www.sberbank.com/ru/news-and-media/press-releases/article?blockID=7&lang=ru&newsID=3ab6ff33-4a0d-4ac9-b6fe-0976617b4701&regionID=50&type=NEWS)
+    tags: ["Sber", "GigaAM", "Open Weight Model", "Audio Model"]
+    series: ["GigaAM"]
+
+  - year: 2026
+    date: 2026-11-26
+    title_ja: "GigaChat 4 / GigaChat 4 37B"
+    summary_ja: |
+      Sber が長時間の自律的なエージェント作業向け GigaChat 4 と、小型版 GigaChat 4 37B を発表。フラグシップの重みは MIT、37B 版は個人向け非商用ライセンスで公開し、どちらも最大100万トークンのコンテキストに対応する。
+
+      [GigaChat 4 の発表 | Sber](https://www.sberbank.com/ru/news-and-media/press-releases/article?blockID=7&lang=ru&newsID=64476fc5-50de-4287-b772-bc5e9276a1b5&regionID=77&type=NEWS) / [GigaChat 4 37B の発表 | Sber](https://www.sberbank.com/ru/news-and-media/press-releases/article?blockID=7&lang=ru&newsID=c2fa347a-81d3-4f70-a7f4-96d52478a7e8&regionID=77&type=NEWS)
+    tags: ["Sber", "GigaChat", "Open Weight Model", "LLM Model"]
+    series: ["GigaChat"]
+    model_specs:
+      - name: "GigaChat 4 37B"
+        total_parameters: { value: "37B", basis: "published" }
+        source_url: "https://www.sberbank.com/ru/news-and-media/press-releases/article?blockID=7&lang=ru&newsID=c2fa347a-81d3-4f70-a7f4-96d52478a7e8&regionID=77&type=NEWS"
+        source_title: "GigaChat 4 37B release and model specifications | Sber"
+
+  - year: 2026
+    date: 2026-11-23
+    title_ja: "GLM-5.4"
+    summary_ja: |
+      Z.ai がループ構造を用いた GLM-5.4 を発表。コーディングや長時間のエージェント作業、画像入力に対応し、GLM Coding Plan で提供を開始した。モデル規模は非公開。
+
+      [GLM-5.4 の発表 | Z.ai](https://z.ai/blog/glm-5.4?lang=en)
+    tags: ["Z.ai", "GLM", "LLM Model"]
+    series: ["GLM"]
+
   - year: 2026
     date: 2026-11-22
     title_ja: "Sarvam-105B-1711 (重み公開)"
