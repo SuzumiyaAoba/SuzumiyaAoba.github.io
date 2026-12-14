@@ -733,6 +733,10 @@
   .post-index-numbered .post-row {
     grid-template-columns: 4rem minmax(0, 1fr);
   }
+  /* 行頭に年まで入れた日付を置くため、日付の欄を広げる（ホームの新着）。 */
+  .post-index-plain .post-row {
+    grid-template-columns: 7.5rem minmax(0, 1fr);
+  }
   .post-row-aside {
     padding-top: 0.35rem;
     color: var(--muted-foreground);
@@ -817,7 +821,8 @@
       font-size: 2rem;
     }
     .post-row,
-    .post-index-timeline .post-row {
+    .post-index-timeline .post-row,
+    .post-index-plain .post-row {
       grid-template-columns: 1fr;
       padding-block: 1.25rem;
     }

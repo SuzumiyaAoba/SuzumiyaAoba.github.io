@@ -159,12 +159,13 @@ export function PostIndex({
     );
   }
 
+  const listClassName =
+    layout === "numbered"
+      ? "post-rows post-index-numbered"
+      : "post-rows post-index-plain";
+
   return (
-    <ol
-      className={
-        layout === "numbered" ? "post-rows post-index-numbered" : "post-rows"
-      }
-    >
+    <ol className={listClassName}>
       {entries.map((entry, index) => (
         <PostRow
           key={entry.slug}

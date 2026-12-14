@@ -1,6 +1,8 @@
 import type { Meta, StoryObj } from "@storybook/react";
 import { expect, within } from "storybook/test";
 
+import { SITE_TITLE } from "@/shared/lib/site";
+
 import { HomePageContent } from "./ui/page-content";
 import type { HomePageContentProps } from "./ui/page-content";
 
@@ -52,13 +54,7 @@ const meta: Meta<typeof HomePageContent> = {
     locale: "ja",
     latestPosts: dummyPosts,
     postCount: dummyPosts.length,
-    keywordCount: 201,
     series,
-    topics: [
-      { name: "Java", count: 2 },
-      { name: "Scala", count: 1 },
-      { name: "Nix", count: 1 },
-    ],
   },
   argTypes: {
     locale: {
@@ -78,7 +74,11 @@ export const Japanese: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    const writing = within(canvas.getByRole("region", { name: "最新の記事" }));
+    const main = within(canvas.getByRole("main"));
+    await expect(
+      main.getByRole("heading", { level: 1, name: SITE_TITLE })
+    ).toBeInTheDocument();
+    const writing = within(main.getByRole("region", { name: "最新の記事" }));
     await expect(
       writing
         .getAllByRole("heading", { level: 3 })
@@ -87,12 +87,20 @@ export const Japanese: Story = {
     await expect(
       writing.getByRole("link", { name: /Iterator パターン/u })
     ).toHaveAttribute("href", "/blog/post/post-1/");
-    const directory = within(
-      canvas.getByRole("navigation", { name: "このサイトの内容" })
+    await expect(
+      writing.getByRole("link", { name: "記事の一覧（6）" })
+    ).toHaveAttribute("href", "/blog/");
+    const seriesList = within(main.getByRole("region", { name: "連載" }));
+    const designPatterns = seriesList.getByRole("link", {
+      name: /デザインパターン/u,
+    });
+    await expect(designPatterns).toHaveAttribute(
+      "href",
+      "/series/design-patterns/"
     );
-    const articles = directory.getByRole("link", { name: /記事/u });
-    await expect(articles).toHaveAttribute("href", "/blog/");
-    await expect(articles).toHaveTextContent("6");
+    await expect(designPatterns).toHaveTextContent("全 2 回");
+    // 冒頭のロゴや、件数を並べた目次は置かない。
+    await expect(main.queryAllByRole("navigation")).toHaveLength(0);
     await expect(
       canvasElement.querySelectorAll(".site-page > header.site-header")
     ).toHaveLength(1);
@@ -125,26 +133,16 @@ export const English: Story = {
     await expect(
       writing.getByRole("link", { name: /Iterator pattern/u })
     ).toHaveAttribute("href", "/en/blog/post/post-1/");
-    const keywords = within(main.getByRole("region", { name: "Keywords" }));
-    await expect(
-      keywords.getByRole("link", { name: "Curl Noise" })
-    ).toHaveAttribute("href", "/en/keywords/graphics/noise/curl-noise/");
-    const directory = within(
-      main.getByRole("navigation", { name: "What's on this site" })
-    );
-    const books = directory.getByRole("link", { name: /Books/u });
-    await expect(books).toHaveAttribute("href", "/books/");
-    await expect(books).toHaveAttribute("hreflang", "ja");
-    await expect(
-      main.getByRole("link", { name: /ASCII reference/u })
-    ).toHaveAttribute("href", "/en/tools/ascii-standard-code/");
-    const topics = within(
-      main.getByRole("navigation", { name: "Browse by tag" })
-    );
-    await expect(topics.getByRole("link", { name: /Java/u })).toHaveAttribute(
+    const seriesList = within(main.getByRole("region", { name: "Series" }));
+    const designPatterns = seriesList.getByRole("link", {
+      name: /Design patterns/u,
+    });
+    await expect(designPatterns).toHaveAttribute(
       "href",
-      "/en/tags/Java/"
+      "/en/series/design-patterns/"
     );
+    await expect(designPatterns).toHaveTextContent("2 parts");
+    await expect(main.queryAllByRole("navigation")).toHaveLength(0);
   },
 };
 
@@ -153,21 +151,14 @@ export const Empty: Story = {
     latestPosts: [],
     postCount: 0,
     series: [],
-    topics: [],
   },
   play: async ({ canvasElement }) => {
     const main = within(within(canvasElement).getByRole("main"));
     await expect(main.getByText("記事はまだありません。")).toBeVisible();
     await expect(
-      main.getByRole("link", { name: /^カールノイズ/u })
-    ).toBeVisible();
-    await expect(
       main.queryByRole("region", { name: "連載" })
     ).not.toBeInTheDocument();
-    await expect(
-      main.queryByRole("navigation", { name: "タグから記事を探す" })
-    ).not.toBeInTheDocument();
-    await expect(main.queryAllByRole("article")).toHaveLength(0);
+    await expect(main.getAllByRole("region")).toHaveLength(1);
   },
 };
 

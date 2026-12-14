@@ -4,38 +4,28 @@ import type { SeriesDefinition } from "@/entities/series-item";
 import { JsonLd } from "@/shared/ui/seo";
 import { buildBreadcrumbList, toLocalePath } from "@/shared/lib/routing";
 import type { Locale } from "@/shared/lib/routing";
-import type { HomeTopic } from "../model/home-content";
-import { HomeIntro } from "./home-intro";
+import { SITE_TITLE } from "@/shared/lib/site";
 import { HomeWriting } from "./home-writing";
 import { HomeSeries } from "./home-series";
-import { HomeExplore } from "./home-explore";
 
 export type HomePageContentProps = {
   locale: Locale;
   latestPosts: LocalizedBlogPostSummary[];
   postCount?: number;
-  keywordCount: number;
-  /** 書籍の冊数。目次の件数に使う。 */
-  bookCount?: number;
   series?: SeriesDefinition[];
-  /** 記事のスラッグから表示言語の題を引く表。連載の各回の題に使う。 */
-  postTitles?: Record<string, string>;
-  topics?: HomeTopic[];
 };
 
 const EMPTY_SERIES: SeriesDefinition[] = [];
-const EMPTY_TOPICS: HomeTopic[] = [];
-const EMPTY_TITLES: Record<string, string> = {};
 
+/**
+ * トップページ。サイト名を大きく掲げる冒頭や件数の目次は置かず、最新の記事から始める。
+ * ロゴはヘッダーにあるため、ページの h1 は読み上げ用にだけ置く。
+ */
 export function HomePageContent({
   locale,
   latestPosts,
   postCount = latestPosts.length,
-  keywordCount,
-  bookCount = 1,
   series = EMPTY_SERIES,
-  postTitles = EMPTY_TITLES,
-  topics = EMPTY_TOPICS,
 }: HomePageContentProps) {
   const pagePath = toLocalePath("/", locale);
 
@@ -43,24 +33,13 @@ export function HomePageContent({
     <SiteLayout locale={locale} path={pagePath}>
       <JsonLd data={buildBreadcrumbList([{ name: "Home", path: pagePath }])} />
       <main className="home-main">
-        <HomeIntro
-          locale={locale}
-          postCount={postCount}
-          keywordCount={keywordCount}
-          seriesCount={series.length}
-          bookCount={bookCount}
-        />
+        <h1 className="sr-only">{SITE_TITLE}</h1>
         <HomeWriting
           locale={locale}
           latestPosts={latestPosts}
           postCount={postCount}
         />
-        <HomeSeries locale={locale} series={series} postTitles={postTitles} />
-        <HomeExplore
-          locale={locale}
-          topics={topics}
-          keywordCount={keywordCount}
-        />
+        <HomeSeries locale={locale} series={series} />
       </main>
     </SiteLayout>
   );
