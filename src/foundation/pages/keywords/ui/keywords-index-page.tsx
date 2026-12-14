@@ -30,7 +30,9 @@ export async function KeywordsIndexPage({ locale }: { locale: Locale }) {
       <main className="site-main page-stack">
         <Breadcrumbs items={breadcrumbs} />
         <header className="page-heading">
-          <h1 className="page-title">Keywords</h1>
+          <h1 className="page-title">
+            {locale === "ja" ? "キーワード" : "Keywords"}
+          </h1>
           <p className="page-count">
             {categories.length} {locale === "ja" ? "カテゴリ" : "categories"} ·{" "}
             {subcategoryCount}{" "}
@@ -47,17 +49,17 @@ export async function KeywordsIndexPage({ locale }: { locale: Locale }) {
             );
             return (
               <section key={category.id} className="index-column">
-                <p className="index-column-meta">
-                  {category.subcategories.length}{" "}
-                  {locale === "ja" ? "サブカテゴリ" : "subcategories"} · {count}{" "}
-                  {locale === "ja" ? "項目" : "items"}
-                </p>
                 <h2 className="index-column-title">
                   <a href={toLocalePath(keywordPath(category.id), locale)}>
                     {locale === "ja" ? category.name : category.english}
                   </a>
                 </h2>
                 <p className="index-column-note">{category.description}</p>
+                <p className="index-column-meta">
+                  {category.subcategories.length}{" "}
+                  {locale === "ja" ? "サブカテゴリ" : "subcategories"} · {count}{" "}
+                  {locale === "ja" ? "項目" : "items"}
+                </p>
                 <nav
                   aria-label={
                     locale === "ja"

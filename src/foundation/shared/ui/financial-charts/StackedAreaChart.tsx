@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef } from "react";
 import { max } from "d3-array";
 import { scaleLinear } from "d3-scale";
-import { schemeCategory10 } from "d3-scale-chromatic";
+import { DEFAULT_SERIES_COLORS, FALLBACK_SERIES_COLOR } from "./series-colors";
 import { select } from "d3-selection";
 import { appendChartAxes } from "./chart-axes";
 import { area, stack, stackOrderNone, stackOffsetNone } from "d3-shape";
@@ -39,7 +39,7 @@ export const StackedAreaChart: React.FC<Props> = ({
 }) => {
   const chartId = useId();
   const svgRefs = useRef<(SVGSVGElement | null)[]>([]);
-  const colors = schemeCategory10;
+  const colors = DEFAULT_SERIES_COLORS;
 
   const availableMetrics = useMemo(
     () => availableMetricsProp ?? groups.flatMap((g) => g.metrics),
@@ -106,12 +106,13 @@ export const StackedAreaChart: React.FC<Props> = ({
       for (const layer of stackedData) {
         const metricIndex = availableMetrics.indexOf(layer.key);
         const patternIndex = Math.max(metricIndex, 0);
-        const strokeColor = colors[patternIndex % colors.length] ?? "#000";
+        const strokeColor =
+          colors[patternIndex % colors.length] ?? FALLBACK_SERIES_COLOR;
 
         g.append("path")
           .datum(layer)
           .attr("fill", patternFill(patternIndex))
-          .attr("stroke", strokeColor)
+          .style("stroke", strokeColor)
           .attr("stroke-width", 1)
           .attr("d", areaGenerator);
       }
@@ -138,10 +139,10 @@ export const StackedAreaChart: React.FC<Props> = ({
           const patternIndex = Math.max(index, 0);
           return patternFill(patternIndex);
         })
-        .attr("stroke", (d) => {
+        .style("stroke", (d) => {
           const index = availableMetrics.indexOf(d);
           const colorIndex = Math.max(index, 0);
-          return colors[colorIndex % colors.length] ?? "#000";
+          return colors[colorIndex % colors.length] ?? FALLBACK_SERIES_COLOR;
         })
         .attr("stroke-width", 1);
 

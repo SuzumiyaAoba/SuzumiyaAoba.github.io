@@ -295,7 +295,7 @@ export const demo: DemoModule = {
               Math.max(2, (speed / (1.6 * 6.5)) * 270),
               22
             );
-            context2d.fillStyle = "#e8eef6";
+            context2d.fillStyle = "#e9e5df";
             context2d.font = "20px sans-serif";
             context2d.fillText(layer.name, 4, y + 18);
           }

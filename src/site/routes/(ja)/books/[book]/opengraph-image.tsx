@@ -18,7 +18,7 @@ export default async function Image({
   const { book } = await params;
   const meta = await getBookMeta(book);
   return await renderContentOpengraphImage({
-    eyebrow: "書籍",
+    kind: "書籍",
     title: meta?.frontmatter.title || book,
   });
 }

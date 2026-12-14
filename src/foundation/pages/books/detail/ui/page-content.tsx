@@ -40,7 +40,6 @@ export function BookDetailPageContent({
         <Breadcrumbs items={breadcrumbItems} />
         <header className="page-heading">
           <div>
-            <p className="page-eyebrow">書籍</p>
             <h1 className="page-title">{bookTitle}</h1>
           </div>
         </header>

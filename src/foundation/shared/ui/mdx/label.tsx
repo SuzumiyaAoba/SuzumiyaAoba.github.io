@@ -14,7 +14,7 @@ export type MdxLabelProps = PropsWithChildren<{
 
 /**
  * MDX コンテンツ内で強調表示や状態を示すラベル。
- * 細い罫の札に文字を刷り、種類は頭の小さな角印の色で示す。
+ * 文字の頭に小さな角印を置き、種類は角印の色で示す。枠や地は付けない。
  */
 export function MdxLabel({
   children,

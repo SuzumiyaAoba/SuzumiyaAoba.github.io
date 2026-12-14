@@ -186,7 +186,7 @@ describe("ReleaseExplorer selection and URL sync", () => {
     expect(onUrlUpdate.mock.lastCall?.[0].searchParams.get("providers")).toBe(
       "OpenAI,Google"
     );
-    await click("すべてのリリースを表示");
+    await click("全件を表示");
     await flush();
     expect(status()).toContain("4 件中 4 件");
     const update = onUrlUpdate.mock.lastCall?.[0];

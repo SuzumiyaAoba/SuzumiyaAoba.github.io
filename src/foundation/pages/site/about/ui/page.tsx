@@ -42,7 +42,6 @@ export function AboutPageContent({ locale }: AboutPageContentProps) {
       <main className="site-main page-stack">
         <header className="page-heading">
           <div>
-            <p className="page-eyebrow">About</p>
             <h1 className="page-title">
               <I18nText
                 locale={locale}

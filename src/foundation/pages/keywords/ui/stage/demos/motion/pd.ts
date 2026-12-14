@@ -40,7 +40,7 @@ function drone() {
     arm.rotation.y = x * z > 0 ? -Math.PI / 4 : Math.PI / 4;
     const rotor = new Mesh(
       new CylinderGeometry(0.28, 0.28, 0.02, 24),
-      standard("#cfd6e2", { roughness: 0.3 })
+      standard("#d6d1c8", { roughness: 0.3 })
     );
     rotor.material.transparent = true;
     rotor.material.opacity = 0.45;

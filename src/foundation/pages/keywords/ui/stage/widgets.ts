@@ -92,7 +92,7 @@ export function hudGraph(
       x,
       y,
       "text-anchor": anchor,
-      fill: "#8f9eb3",
+      fill: "#a39e96",
       "font-size": 9,
     });
     node.textContent = content;
@@ -108,7 +108,7 @@ export function hudGraph(
   const cursor = svgElement("line", {
     y1: sy(min),
     y2: sy(max),
-    stroke: "#e8eef6",
+    stroke: "#e9e5df",
     "stroke-opacity": 0.35,
     "stroke-dasharray": "2 3",
   });

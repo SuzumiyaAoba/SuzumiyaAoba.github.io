@@ -31,8 +31,8 @@ export function HomeSeries({ locale, series, postTitles }: HomeSeriesProps) {
         <h2 id="series-title" className="section-title">
           {t("連載", "Series")}
         </h2>
-        <a href={toLocalePath("/series", locale)} className="arrow-link">
-          {t("連載の一覧", "All series")}
+        <a href={toLocalePath("/series", locale)} className="line-link">
+          {t("連載の一覧", "Series list")}
         </a>
       </div>
       <ul className="home-series">
@@ -45,12 +45,6 @@ export function HomeSeries({ locale, series, postTitles }: HomeSeriesProps) {
           return (
             <li key={item.slug}>
               <article>
-                <p className="home-series-count">
-                  {t(
-                    `全 ${item.posts.length} 回`,
-                    `${item.posts.length} parts`
-                  )}
-                </p>
                 <h3 className="home-series-title">
                   <a href={toLocalePath(`/series/${item.slug}`, locale)}>
                     {item.name}
@@ -59,6 +53,12 @@ export function HomeSeries({ locale, series, postTitles }: HomeSeriesProps) {
                 {item.description ? (
                   <p className="home-series-description">{item.description}</p>
                 ) : null}
+                <p className="home-series-count">
+                  {t(
+                    `全 ${item.posts.length} 回`,
+                    `${item.posts.length} parts`
+                  )}
+                </p>
                 {parts.length > 0 ? (
                   <ol className="home-series-parts">
                     {parts.slice(0, PART_LIMIT).map((part) => (

@@ -334,7 +334,7 @@ export function LlmTrainingDemo() {
 
   return (
     <DemoFrame
-      title="予測の誤差を、重みの更新までたどる"
+      title="予測の誤差を重みの更新までたどる"
       description="特徴 h = [1, 0.5] を固定し、3候補の出力層 W（3行×2列、バイアスなし）だけを学習する説明用モデルである。GPT-3の実測ではない。更新則は基本的なSGDであり、GPT-3が用いたAdamではない。"
       label="損失と勾配による学習の可視化"
     >

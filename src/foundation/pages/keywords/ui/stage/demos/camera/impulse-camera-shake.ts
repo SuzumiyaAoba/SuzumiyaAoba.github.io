@@ -17,7 +17,7 @@ import { historyGraph } from "../../widgets";
 export const demo: DemoModule = {
   alt: "爆発や着地の衝撃で画面を揺らすカメラシェイクのデモ。衝撃のたびに「トラウマ」と呼ぶ値を足し、時間とともに減らしていく。画面のずれと傾きは、トラウマの 2 乗にノイズを掛けて決めるので、大きな衝撃ほど急に強く揺れ、弱まるとすっと収まる。毎フレームの乱数で揺らすとがたがたした安っぽい揺れになるが、なめらかなノイズを使うと重みのある揺れになる。",
   camera: { position: [0, 2.5, 30], target: [0, 1.5, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     { type: "button", key: "small", label: "小さな衝撃" },
     { type: "button", key: "big", label: "大爆発" },

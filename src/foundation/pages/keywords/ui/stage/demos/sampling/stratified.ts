@@ -64,7 +64,7 @@ function inside(x: number, y: number, angle: number) {
 export const demo: DemoModule = {
   alt: "画素の中に標本点を何個か置いて、図形がその画素をどれだけ覆っているか（被覆率）を見積もり、境目をなめらかにする（アンチエイリアス）デモで、標本点の置き方を比べる。でたらめに置くと、偶然片寄った画素ができて、境目がざらつく。層化サンプリングでは、画素を小さな区画に分け、各区画に 1 点ずつランダムに置くので、片寄りが減り、同じ点の数でも誤差が小さくなる。規則正しい格子に置くと、ざらつきはないが、境目が階段状の縞になる。右は 1 つの画素の拡大で、黄色の点が図形の内側の標本。",
   camera: { position: [0, 0, 11], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "select",
@@ -184,7 +184,7 @@ export const demo: DemoModule = {
         ));
         // 1 画素の拡大図：標本点と、内側に入った点
         const ox = COLS * CELL + 24;
-        context2d.fillStyle = "#1a2433";
+        context2d.fillStyle = "#1f1d1b";
         context2d.fillRect(COLS * CELL, 0, 24 + ZOOM, canvas.height);
         renderPixelZoom(zoomPixel, context2d, ox, count, method);
         texture.needsUpdate = true;
@@ -240,7 +240,7 @@ export const demo: DemoModule = {
         const result = estimate(method, px, py, count);
         for (const [u, v] of result.points) {
           const on = inside(px + u, py + v, angle);
-          context2d.fillStyle = on ? palette.amber : "#8494aa";
+          context2d.fillStyle = on ? palette.amber : "#9a948b";
           context2d.beginPath();
           context2d.arc(ox + u * ZOOM, top + v * ZOOM, 6, 0, Math.PI * 2);
           context2d.fill();
@@ -249,7 +249,7 @@ export const demo: DemoModule = {
         context2d.lineWidth = 3;
         context2d.strokeRect(px * CELL, py * CELL, CELL, CELL);
         context2d.strokeRect(ox, top, ZOOM, ZOOM);
-        context2d.fillStyle = "#e8eef6";
+        context2d.fillStyle = "#e9e5df";
         context2d.font = "18px sans-serif";
         context2d.fillText(
           `見積もり ${(result.value * 100).toFixed(0)}% ／ 正解 ${(truth(px, py) * 100).toFixed(0)}%`,

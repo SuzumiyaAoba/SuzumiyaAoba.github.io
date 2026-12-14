@@ -29,7 +29,7 @@ export async function buildAwesomeCategoryMetadata(
   const name =
     subcategory?.name[locale] ??
     category?.name[locale] ??
-    (locale === "en" ? "All items" : "すべての項目");
+    (locale === "en" ? "All items" : "全項目");
   return buildPageMetadata({
     title: `${name} | Awesome Something`,
     description:

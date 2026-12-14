@@ -74,8 +74,8 @@ function Vector({
               key={`${label}-${index}`}
               className={
                 active
-                  ? "min-w-0 rounded border border-primary bg-primary/10 px-1 py-1 text-center text-primary"
-                  : "min-w-0 rounded border border-border bg-muted/30 px-1 py-1 text-center"
+                  ? "min-w-0 rounded border border-foreground px-1 py-1 text-center font-semibold"
+                  : "min-w-0 rounded border border-border px-1 py-1 text-center"
               }
               data-component={index}
               data-component-active={active ? "true" : "false"}
@@ -102,7 +102,7 @@ function Terms({ frame }: { frame: ComputationFrame }) {
       <p className="text-xs font-medium">
         {products
           ? "対応する値を掛けて、すべて足す"
-          : "対応する加数を、そのまま足す"}
+          : "対応する加数をそのまま足す"}
       </p>
       <ol
         className={
@@ -114,7 +114,7 @@ function Terms({ frame }: { frame: ComputationFrame }) {
         {frame.terms.map((term, index) => (
           <li
             key={`${term.label}-${index}`}
-            className="min-w-0 space-y-1 rounded border border-primary/40 bg-primary/5 p-1 text-primary"
+            className="min-w-0 space-y-1 rounded border border-border p-1"
             data-computation-term={index}
           >
             <p className="truncate text-xs" title={term.label}>
@@ -135,7 +135,7 @@ function Terms({ frame }: { frame: ComputationFrame }) {
         ))}
       </ol>
       <p
-        className="rounded border border-primary/40 bg-primary/5 p-3 font-mono text-sm leading-relaxed text-primary"
+        className="rounded border border-foreground p-3 font-mono text-sm leading-relaxed"
         data-computation-sum
       >
         {frame.divisor === undefined ? "" : "("}Σ{products ? " 積" : " 加数"}
@@ -217,8 +217,8 @@ function Matrix({ matrix }: { matrix: ComputationFrame["matrices"][number] }) {
                         key={`${matrix.label}-${rowIndex}-${column}`}
                         className={
                           active
-                            ? "border border-primary/40 bg-primary/10 px-1 py-1 font-semibold text-primary"
-                            : "border border-border bg-muted/20 px-1 py-1"
+                            ? "border border-foreground px-1 py-1 font-semibold"
+                            : "border border-border px-1 py-1 text-muted-foreground"
                         }
                         data-matrix-row={rowIndex}
                         data-matrix-column={column}
@@ -268,15 +268,12 @@ export function GenerationComputation({
       data-active-component={frame.activeComponent}
     >
       <header className="sticky top-0 z-10 space-y-2 border-b bg-background p-4 sm:p-5">
-        <p
-          className="text-xs font-medium text-primary"
-          data-computation-context
-        >
+        <h2 className="text-xl font-semibold tracking-tight">{frame.title}</h2>
+        <p className="text-xs text-muted-foreground" data-computation-context>
           {transfer
             ? `${routeNodeById(transfer.from).label}の出力 → ${routeNodeById(transfer.to).label}の入力（直前の計算結果）`
             : "全体図で光っている処理の内部"}
         </p>
-        <h2 className="text-xl font-semibold tracking-tight">{frame.title}</h2>
         <p
           className="font-mono text-sm leading-relaxed break-words"
           data-computation-formula
@@ -310,8 +307,8 @@ export function GenerationComputation({
                     key={input.label}
                     className={
                       input.activeIndices?.includes(0)
-                        ? "flex min-w-0 items-center gap-2 rounded border border-primary bg-primary/10 px-2 py-1 text-primary"
-                        : "flex min-w-0 items-center gap-2 rounded border bg-background px-2 py-1"
+                        ? "flex min-w-0 items-center gap-2 rounded border border-foreground px-2 py-1 font-semibold"
+                        : "flex min-w-0 items-center gap-2 rounded border px-2 py-1"
                     }
                     data-computation-scalar-input={input.label}
                   >
@@ -341,7 +338,7 @@ export function GenerationComputation({
               <Terms frame={frame} />
             ) : (
               <p
-                className="rounded border border-primary/40 bg-primary/5 p-3 font-mono text-sm leading-relaxed text-primary"
+                className="rounded border border-foreground p-3 font-mono text-sm leading-relaxed"
                 data-computation-scalar
               >
                 {calculationResult(frame)}

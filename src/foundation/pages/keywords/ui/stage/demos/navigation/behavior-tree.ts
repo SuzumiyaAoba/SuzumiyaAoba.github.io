@@ -310,7 +310,7 @@ export const demo: DemoModule = {
           x: node.x,
           y: node.y + 3.5,
           "text-anchor": "middle",
-          fill: "#e8eef6",
+          fill: "#e9e5df",
           "font-size": 9,
           "font-weight":
             node.kind === "action" || node.kind === "condition" ? 500 : 700,
@@ -440,7 +440,7 @@ export const demo: DemoModule = {
               ? "#1f3318"
               : "#101826"
         );
-        shape.text.setAttribute("fill", status ? "#e8eef6" : "#6f7d92");
+        shape.text.setAttribute("fill", status ? "#e9e5df" : "#8a857d");
       }
     }
   },

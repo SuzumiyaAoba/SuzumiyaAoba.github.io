@@ -70,17 +70,17 @@ export function LlmEmbeddingDemo() {
     >
       <div className="space-y-2">
         <p className="text-sm font-medium">① 入力列から位置を選ぶ</p>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap gap-x-5">
           {EMBEDDING_TOKEN_IDS.map((tokenId, index) => (
-            <Button
+            <button
               key={`position-${index + 1}`}
               type="button"
-              variant={position === index ? "default" : "outline"}
+              className="topic-chip"
               aria-pressed={position === index}
               onClick={() => setPosition(index)}
             >
               {index + 1}：{EMBEDDING_TABLE[tokenId].token}
-            </Button>
+            </button>
           ))}
         </div>
       </div>

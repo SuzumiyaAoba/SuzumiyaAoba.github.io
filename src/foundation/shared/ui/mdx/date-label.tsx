@@ -1,7 +1,5 @@
 import type { ComponentProps, PropsWithChildren } from "react";
 
-import { Icon } from "@/shared/ui/icon";
-
 import { cn } from "@/shared/lib/utils";
 
 /**
@@ -28,13 +26,12 @@ export function MdxDateLabel({
     <time
       dateTime={date}
       className={cn(
-        "inline-flex items-center gap-1 border border-border/60 bg-muted/50 px-2 py-0.5 align-middle text-sm leading-none font-semibold whitespace-nowrap text-foreground",
+        "font-semibold whitespace-nowrap text-foreground tabular-nums",
         className
       )}
       {...props}
     >
-      <Icon icon="lucide:calendar" className="size-3.5" aria-hidden />
-      <span>{children ?? date}</span>
+      {children ?? date}
     </time>
   );
 }

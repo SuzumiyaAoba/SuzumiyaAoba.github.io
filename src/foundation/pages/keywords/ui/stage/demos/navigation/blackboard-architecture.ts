@@ -125,7 +125,7 @@ export const demo: DemoModule = {
       root.append(
         svg(
           "text",
-          { x: columnX[i] ?? 0, y: 14, fill: "#8f9eb3", "font-size": 10 },
+          { x: columnX[i] ?? 0, y: 14, fill: "#a39e96", "font-size": 10 },
           text
         )
       );
@@ -135,7 +135,7 @@ export const demo: DemoModule = {
         const text = svg("text", {
           x,
           y: 36 + row * 20,
-          fill: "#e8eef6",
+          fill: "#e9e5df",
           "font-size": 10.5,
         });
         root.append(text);

@@ -68,7 +68,6 @@ export function Footer({ locale }: FooterProps) {
           </p>
           <a href="#top" className="site-footer-top">
             {en ? "Back to top" : "ページの先頭へ"}
-            <span aria-hidden="true">↑</span>
           </a>
         </div>
       </div>

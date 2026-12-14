@@ -1,4 +1,4 @@
-import { Hand, Minus, Plus, RotateCcw } from "lucide-react";
+import { Minus, Plus, RotateCcw } from "lucide-react";
 import { Button } from "@/shared/ui/button";
 import type { Locale } from "@/shared/lib/routing";
 import {
@@ -33,18 +33,18 @@ export function HeadphoneControls({
       <span className="text-sm text-muted-foreground" id={id}>
         {ja ? "接続するヘッドホン" : "Connected headphones"}
       </span>
-      <fieldset className="flex flex-wrap gap-1.5" aria-labelledby={id}>
+      <fieldset className="line-tabs" aria-labelledby={id}>
         {headphoneModels.map((headphone) => (
-          <Button
+          <button
             key={headphone}
-            variant={selected === headphone ? "secondary" : "outline"}
-            size="sm"
+            type="button"
+            className="line-tab"
             disabled={!ready}
             aria-pressed={selected === headphone}
             onClick={() => onSelect(headphone)}
           >
             {headphoneNames[headphone]}
-          </Button>
+          </button>
         ))}
       </fieldset>
       <output className="text-xs text-muted-foreground">
@@ -78,37 +78,33 @@ export function ViewerControls({
   const ja = locale === "ja";
   return (
     <div className="flex flex-wrap items-center justify-between gap-3">
-      <fieldset
-        className="flex flex-wrap gap-1.5"
-        aria-label={ja ? "視点" : "Viewpoints"}
-      >
+      <fieldset className="line-tabs" aria-label={ja ? "視点" : "Viewpoints"}>
         {modelViews[model].map((view) => (
-          <Button
+          <button
             key={view}
-            variant={selected === view ? "secondary" : "ghost"}
-            size="sm"
+            type="button"
+            className="line-tab"
             disabled={!ready}
             aria-pressed={selected === view}
             onClick={() => onSelectView(view)}
           >
             {viewLabels[view][locale]}
-          </Button>
+          </button>
         ))}
       </fieldset>
       <fieldset
         className="flex flex-wrap items-center gap-1.5"
         aria-label={ja ? "3D操作" : "3D controls"}
       >
-        <Button
-          variant={interactive ? "secondary" : "outline"}
-          size="sm"
+        <button
+          type="button"
+          className="topic-chip"
           disabled={!ready}
           aria-pressed={interactive}
           onClick={onToggleInteraction}
         >
-          <Hand aria-hidden="true" />
           {ja ? "ドラッグ操作" : "Drag to rotate"}
-        </Button>
+        </button>
         <Button
           variant="ghost"
           size="icon-sm"

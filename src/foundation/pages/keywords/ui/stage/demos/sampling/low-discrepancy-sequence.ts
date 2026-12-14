@@ -78,7 +78,7 @@ const SEQUENCES = [
 export const demo: DemoModule = {
   alt: "正方形の中に点を 1 つずつ増やしていくとき、でたらめな乱数と、低食い違い列（ハルトン列、ソボル列、R2 列）とで、埋まり方を比べるデモ。でたらめだと、点が固まった所と大きなすき間ができる。低食い違い列は、次の点を「まだすいている所」に置くように作られた数列なので、点の数がいくつの時点でも正方形がまんべんなく埋まる。右下のグラフは、点の数を増やしたときの、4 分の 1 円の面積の見積もりの誤差で、低食い違い列の方が速く小さくなる。",
   camera: { position: [0, 0, 11.5], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "range",

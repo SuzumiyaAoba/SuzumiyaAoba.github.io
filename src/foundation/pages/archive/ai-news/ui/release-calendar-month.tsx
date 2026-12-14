@@ -5,7 +5,7 @@ import { cn } from "@/shared/lib/utils";
 import { dateTimestamp, formatReleaseDate } from "../model/release-calendar";
 import type { Release } from "../model/release-calendar";
 import { getMonthDays } from "../model/release-months";
-import { ProviderIcon, providerStyles } from "./provider-identity";
+import { ProviderIcon } from "./provider-identity";
 import type { ReleasePopoverControls } from "./release-popover";
 
 export function ReleaseCalendarMonth({
@@ -55,14 +55,14 @@ export function ReleaseCalendarMonth({
     <section
       data-calendar-month={month}
       aria-label={label}
-      className="w-(--month-w) shrink-0 overflow-hidden rounded-xl border bg-background"
+      className="w-(--month-w) shrink-0 overflow-hidden border"
       style={{ "--month-w": `${monthWidth}px` }}
     >
       <div className="flex h-16 items-center justify-between gap-2 border-b px-3 sm:px-4">
         <div className="flex items-center gap-2">
           <h3 className="text-base font-semibold tabular-nums">{label}</h3>
           {current && (
-            <span className="rounded-md bg-ai-accent-soft px-1.5 py-1 text-mini font-medium text-ai-accent-ink">
+            <span className="text-mini font-medium text-ai-accent-ink">
               {en ? "This month" : "今月"}
             </span>
           )}
@@ -213,7 +213,7 @@ function CalendarDateButton({
       className={cn(
         "flex w-full cursor-pointer flex-col gap-1 p-1 text-left transition-colors hover:bg-muted/50 focus-visible:relative focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring",
         showTitles ? "h-24" : "h-16",
-        selected && "bg-ai-accent-soft ring-2 ring-ai-accent ring-inset"
+        selected && "ring-2 ring-ai-accent ring-inset"
       )}
     >
       <span
@@ -235,12 +235,9 @@ function CalendarDateButton({
           {items.slice(0, 2).map((item) => (
             <span
               key={item.id}
-              className={cn(
-                "flex min-w-0 items-center gap-1 rounded px-1 py-0.5 text-mini",
-                providerStyles[item.provider].badge
-              )}
+              className="flex min-w-0 items-center gap-1 px-1 py-0.5 text-mini text-foreground"
             >
-              <ProviderIcon provider={item.provider} className="size-4" plain />
+              <ProviderIcon provider={item.provider} className="size-3" />
               <span className="truncate">{item.title}</span>
             </span>
           ))}
@@ -256,7 +253,7 @@ function CalendarDateButton({
             <ProviderIcon
               key={provider}
               provider={provider}
-              className="size-4 rounded [&_svg]:size-3"
+              className="size-3.5"
             />
           ))}
           {items.length > Math.min(providers.length, iconLimit) && (

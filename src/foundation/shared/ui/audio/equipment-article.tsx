@@ -5,11 +5,9 @@ import { AudioViewer } from "./audio-viewer";
 
 export function EquipmentArticle({
   equipment,
-  index,
   locale,
 }: {
   equipment: AudioEquipment;
-  index: number;
   locale: Locale;
 }) {
   const ja = locale === "ja";
@@ -20,19 +18,15 @@ export function EquipmentArticle({
       aria-labelledby={`${equipment.id}-title`}
     >
       <header className="flex flex-wrap items-end justify-between gap-4">
-        <div className="space-y-2">
-          <p className="font-mono text-xs text-muted-foreground">
-            {String(index + 1).padStart(2, "0")} / {equipment.manufacturer}
-          </p>
-          <h2
-            id={`${equipment.id}-title`}
-            className="font-serif text-3xl font-semibold tracking-tight sm:text-4xl"
-          >
-            {equipment.name}
-          </h2>
-        </div>
+        <h2
+          id={`${equipment.id}-title`}
+          className="font-serif text-3xl font-semibold tracking-tight sm:text-4xl"
+        >
+          {equipment.name}
+        </h2>
         <p className="text-sm text-muted-foreground">
-          {equipment.category[locale]} · {equipment.finish[locale]}
+          {equipment.manufacturer} · {equipment.category[locale]} ·{" "}
+          {equipment.finish[locale]}
         </p>
       </header>
 

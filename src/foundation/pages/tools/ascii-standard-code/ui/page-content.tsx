@@ -2,7 +2,6 @@ import { StandardCode } from "@/shared/ui/svg";
 import { SiteLayout } from "@/widgets/site-layout";
 import { JsonLd } from "@/shared/ui/seo";
 import { Breadcrumbs } from "@/shared/ui/breadcrumbs";
-import { I18nText } from "@/shared/ui/i18n-text";
 import { buildBreadcrumbList, toLocalePath } from "@/shared/lib/routing";
 import type { Locale } from "@/shared/lib/routing";
 
@@ -27,9 +26,6 @@ export function AsciiStandardCodePageContent({
         <Breadcrumbs items={breadcrumbItems} />
         <header className="page-heading">
           <div>
-            <p className="page-eyebrow">
-              <I18nText locale={locale} ja="ツール" en="Tools" />
-            </p>
             <h1 className="page-title">ASCII Standard Code</h1>
           </div>
         </header>

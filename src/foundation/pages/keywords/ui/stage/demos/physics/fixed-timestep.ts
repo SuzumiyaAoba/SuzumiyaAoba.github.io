@@ -165,7 +165,7 @@ export const demo: DemoModule = {
       context2d.clearRect(0, 0, canvas.width, canvas.height);
       const toX = (t: number) =>
         canvas.width - ((now - t) / TIMELINE_SECONDS) * canvas.width;
-      context2d.fillStyle = "#e8eef6";
+      context2d.fillStyle = "#e9e5df";
       for (const t of renderTicks) {
         context2d.fillRect(toX(t) - 2, 10, 4, 40);
       }

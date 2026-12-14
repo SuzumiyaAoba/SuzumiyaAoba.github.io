@@ -20,7 +20,7 @@ export const demo: DemoModule = {
   alt: "プレイヤーが街灯に近づくほど明かりが強く暖かい色になるデモ。距離を Inverse Lerp で 0〜1 の比率に変換し、その比率を Lerp で明るさと色に写す。床の 2 つの輪が近い距離と遠い距離を示す。",
   camera: { position: [5.5, 6, 7.5], target: [0, 0.8, 0] },
   bloom: { strength: 0.8, radius: 0.5, threshold: 0.8 },
-  studio: { background: "#070a10" },
+  studio: { background: "#0e0d0c" },
   controls: [
     {
       type: "range",

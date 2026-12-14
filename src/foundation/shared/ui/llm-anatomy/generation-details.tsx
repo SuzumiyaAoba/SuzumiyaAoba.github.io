@@ -61,7 +61,7 @@ function Vector({
         {values.map((value, index) => (
           <span
             key={`${label}-${index}`}
-            className="rounded border border-border bg-muted px-2 py-1 text-right font-mono text-xs tabular-nums"
+            className="rounded border border-border px-2 py-1 text-right font-mono text-xs tabular-nums"
           >
             <span className="mr-2 text-muted-foreground">c{index + 1}</span>
             {numberText(value)}
@@ -547,7 +547,7 @@ function OutputDetails({
 
 function ProbabilitiesDetails({ trace }: { trace: GenerationTrace }) {
   return (
-    <DetailPanel title="語彙全体のlogitを、合計1の確率分布に変える">
+    <DetailPanel title="語彙全体のlogitを合計1の確率分布に変える">
       <p className="leading-relaxed">
         温度 T = {trace.temperature.toFixed(1)}{" "}
         でlogitを割り、softmaxを適用する。

@@ -18,7 +18,7 @@ import { historyGraph } from "../../widgets";
 export const demo: DemoModule = {
   alt: "横スクロールのアクションゲームで、カメラがプレイヤーを追いかける方法を比べるデモ。常にプレイヤーを画面の中心に置くと、ジャンプのたびに画面が上下に揺れて酔いやすい。デッドゾーン（画面中央の黄色い枠）の中ではカメラを動かさず、プレイヤーが枠からはみ出した分だけカメラを動かすと、小さな動きでは画面が止まったままになる。右下の小窓が、プレイヤーが実際に見る画面。",
   camera: { position: [0, 2.5, 30], target: [0, 1.5, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "select",

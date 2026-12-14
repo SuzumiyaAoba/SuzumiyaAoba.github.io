@@ -438,7 +438,7 @@ export function pictureInPicture(
     renderer.setScissorTest(true);
     renderer.setScissor(x - 2, y - 2, width + 4, height + 4);
     renderer.setViewport(x - 2, y - 2, width + 4, height + 4);
-    renderer.setClearColor("#e8eef6", 1);
+    renderer.setClearColor("#e9e5df", 1);
     renderer.clear();
     renderer.setScissor(x, y, width, height);
     renderer.setViewport(x, y, width, height);
@@ -493,7 +493,7 @@ export function timelineHud(context: DemoContext, title: string) {
     const toX = (t: number) =>
       20 + ((t - range[0]) / (range[1] - range[0])) * (canvas.width - 40);
     context2d.clearRect(0, 0, canvas.width, canvas.height);
-    context2d.fillStyle = "#2b3748";
+    context2d.fillStyle = "#3a3733";
     context2d.fillRect(20, 70, canvas.width - 40, 4);
     if (window) {
       context2d.fillStyle = windowColor;

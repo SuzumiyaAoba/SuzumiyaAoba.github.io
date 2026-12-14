@@ -75,7 +75,7 @@ const CONFIGS = [
 export const demo: DemoModule = {
   alt: "ジャンプの頂点付近だけ重力を弱めて、少しの間ふわっと浮かせる調整のデモ。3 人が同じ速さで走って同時に跳ぶ。灰色は重力がずっと一定で、上りと下りが同じ形の放物線になり、ふわふわと重たい。青は落ちるときだけ重力を強めて、すばやく着地する。黄色はそれに加えて頂点付近で重力を弱めるので、一番高いところで一瞬とどまり、狙いを定めやすい。緑の点は頂点付近にいる間の位置。",
   camera: { position: [0, 3.2, 13], target: [0, 1.3, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "range",

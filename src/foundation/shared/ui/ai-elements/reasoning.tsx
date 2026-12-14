@@ -40,7 +40,6 @@ export function ReasoningTrigger({
     >
       {children ?? (
         <>
-          <Icon icon="lucide:brain" className="size-3.5" />
           <span>Reasoning</span>
           <Icon
             icon="lucide:chevron-down"

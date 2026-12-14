@@ -74,9 +74,10 @@ export const Japanese: Story = {
     await expect(
       canvas.getByRole("link", { name: "文書処理・汎用ライブラリ 1" })
     ).toHaveAttribute("href", "/awesome-something/development/libraries/");
-    await expect(
-      canvas.getByRole("link", { name: "すべての項目" })
-    ).toHaveAttribute("href", "/awesome-something/all/");
+    await expect(canvas.getByRole("link", { name: "全項目" })).toHaveAttribute(
+      "href",
+      "/awesome-something/all/"
+    );
     await expect(
       canvas.queryByRole("article", { name: "Example Library" })
     ).not.toBeInTheDocument();
@@ -107,7 +108,7 @@ export const Empty: Story = {
     const canvas = within(canvasElement);
     await expect(canvas.getByText("まだ登録がありません。")).toBeVisible();
     await expect(
-      canvas.queryByRole("link", { name: "すべての項目" })
+      canvas.queryByRole("link", { name: "全項目" })
     ).not.toBeInTheDocument();
   },
 };

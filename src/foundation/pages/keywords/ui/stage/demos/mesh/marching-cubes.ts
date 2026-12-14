@@ -170,7 +170,7 @@ export const demo: DemoModule = {
     const wire = new Mesh(
       surfaceGeometry,
       new MeshBasicMaterial({
-        color: "#2b3748",
+        color: "#3a3733",
         wireframe: true,
         transparent: true,
         opacity: 0.45,

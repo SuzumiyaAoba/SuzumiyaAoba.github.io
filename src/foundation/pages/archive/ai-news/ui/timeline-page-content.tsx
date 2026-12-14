@@ -37,8 +37,9 @@ function resolveTimelineIcon(tags?: string[]): string | null {
   if (normalized.has("gemini")) {
     return "material-icon-theme:gemini-ai";
   }
+  // Nano Banana は Gemini の画像生成モデルなので、Gemini のロゴを使う。
   if (normalized.has("nano banana") || normalized.has("nao banana")) {
-    return "lucide:banana";
+    return "material-icon-theme:gemini-ai";
   }
   return null;
 }
@@ -49,7 +50,8 @@ export function AiNewsTimelinePageContent({
   entries,
 }: AiNewsPageContentProps) {
   const pagePath = toLocalePath("/ai/models/timeline", locale);
-  const pageName = locale === "en" ? "AI News" : "AIニュース";
+  const pageName =
+    locale === "en" ? "AI model timeline" : "AIモデルのタイムライン";
   const archiveName = locale === "en" ? "Resources" : "資料";
 
   return (
@@ -62,37 +64,33 @@ export function AiNewsTimelinePageContent({
         ])}
       />
       <main className="site-main page-stack">
-        <Breadcrumbs
-          items={[
-            { name: "Home", path: toLocalePath("/", locale) },
-            { name: archiveName, path: toLocalePath("/archive", locale) },
-            { name: pageName, path: pagePath },
-          ]}
-        />
-        <section className="space-y-3">
-          <p className="section-label">
-            <I18nText locale={locale} ja="ツール" en="Tools" />
-          </p>
-          <h1 className="text-2xl leading-snug font-semibold tracking-tight sm:text-3xl">
-            {pageName}
-          </h1>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <Breadcrumbs
+            items={[
+              { name: "Home", path: toLocalePath("/", locale) },
+              { name: archiveName, path: toLocalePath("/archive", locale) },
+              { name: pageName, path: pagePath },
+            ]}
+          />
+          <a
+            href={toLocalePath("/ai/models", locale)}
+            className="inline-flex min-h-10 items-center text-xs text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground"
+          >
+            <I18nText
+              locale={locale}
+              ja="カレンダーとリリース間隔"
+              en="Calendar and release intervals"
+            />
+          </a>
+        </div>
+        <section className="page-heading">
+          <h1 className="page-title">{pageName}</h1>
           {updated ? (
             <p className="text-xs text-muted-foreground">
-              <I18nText locale={locale} ja="更新" en="Updated" />: {updated}
+              <I18nText locale={locale} ja="最終更新" en="Updated" />:{" "}
+              <time dateTime={updated}>{updated}</time>
             </p>
           ) : null}
-          <p className="text-sm">
-            <a
-              href={toLocalePath("/ai/models", locale)}
-              className="inline-block py-2 underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
-            >
-              <I18nText
-                locale={locale}
-                ja="カレンダー・リリース間隔を見る"
-                en="View calendar and release intervals"
-              />
-            </a>
-          </p>
         </section>
         <AiNavigation active="models" locale={locale} />
 
@@ -122,8 +120,8 @@ export function AiNewsTimelinePageContent({
                   <div key={`${entry.year}-${title}`} className="space-y-4">
                     {showYear ? (
                       <div className="relative py-4">
-                        <div className="h-px w-full bg-gradient-to-r from-transparent via-muted-foreground/70 to-transparent" />
-                        <div className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 rounded-full border border-muted-foreground/50 bg-background px-5 py-1.5 text-sm font-semibold tracking-overlay text-foreground shadow-sm">
+                        <div className="h-px w-full bg-rule-ink" />
+                        <div className="absolute left-1/2 -translate-x-1/2 -translate-y-1/2 bg-background px-4 text-sm font-semibold text-foreground">
                           {yearLabel}
                         </div>
                       </div>
@@ -131,7 +129,7 @@ export function AiNewsTimelinePageContent({
                     <article>
                       <div className="grid gap-4 sm:grid-cols-[7.5rem_2rem_1fr] sm:items-start">
                         <div className="px-1 py-2 text-right">
-                          <p className="text-lg font-semibold tracking-eyebrow text-muted-foreground">
+                          <p className="text-lg font-semibold text-muted-foreground tabular-nums">
                             {monthDayLabel || "--.--"}
                           </p>
                         </div>
@@ -156,13 +154,9 @@ export function AiNewsTimelinePageContent({
                             {summary}
                           </div>
                           {entry.tags && entry.tags.length > 0 ? (
-                            <div className="mt-2 flex flex-wrap gap-2">
+                            <div className="mt-2 flex flex-wrap gap-x-3">
                               {entry.tags.map((tag) => (
-                                <Tag
-                                  key={tag}
-                                  tag={tag}
-                                  variant="outlineMuted"
-                                />
+                                <Tag key={tag} tag={tag} />
                               ))}
                             </div>
                           ) : null}

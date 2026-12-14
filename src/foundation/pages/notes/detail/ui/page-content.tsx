@@ -55,18 +55,15 @@ export function NotesDetailPageContent({
       <main className="article-page">
         <article>
           <header className="article-header reading-column">
-            <p className="article-kicker">
-              <a href={toLocalePath("/keywords", locale)}>
-                <I18nText locale={locale} ja="キーワード" en="Keywords" />
-              </a>
-              {category ? <span>{category}</span> : null}
-            </p>
             <h1 className="article-title">{noteTitle}</h1>
-            {noteDate ? (
+            {noteDate || category ? (
               <div className="article-meta">
-                <time dateTime={noteDate}>
-                  {formatDate(noteDate, toIntlLocaleTag(locale))}
-                </time>
+                {category ? <span>{category}</span> : null}
+                {noteDate ? (
+                  <time dateTime={noteDate}>
+                    {formatDate(noteDate, toIntlLocaleTag(locale))}
+                  </time>
+                ) : null}
               </div>
             ) : null}
             {tags.length > 0 ? (
@@ -115,15 +112,11 @@ export function NotesDetailPageContent({
             ) : null}
 
             <footer className="article-footer">
-              <a
-                href={toLocalePath("/keywords", locale)}
-                className="arrow-link"
-              >
-                <span aria-hidden="true">←</span>
+              <a href={toLocalePath("/keywords", locale)} className="line-link">
                 <I18nText
                   locale={locale}
                   ja="キーワードの一覧へ"
-                  en="All keywords"
+                  en="Keyword list"
                 />
               </a>
             </footer>

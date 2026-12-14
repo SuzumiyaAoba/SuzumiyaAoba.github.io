@@ -5,6 +5,9 @@ import { AiNewsPageContent } from "./ui/page-content";
 import { AiNewsTimelinePageContent } from "./ui/timeline-page-content";
 import type { RenderedRelease } from "./model/release-calendar";
 
+/** 並列実行で負荷が高いときにも待ち切れるよう、既定の 1 秒より長く待つ。 */
+const BUSY_TIMEOUT = 5000;
+
 async function chooseCalendarDate(canvasElement: HTMLElement, date: string) {
   const canvas = within(canvasElement);
   const document = within(canvasElement.ownerDocument.body);
@@ -107,7 +110,7 @@ export const Japanese: Story = {
       canvas.getByRole("heading", { name: "全期間のリリース間隔" })
     ).toBeVisible();
     await expect(
-      canvas.getByRole("button", { name: "全期間の比較" })
+      canvas.getByRole("button", { name: "時間軸" })
     ).toHaveAttribute("aria-pressed", "true");
     for (const provider of ["OpenAI", "Anthropic", "Google", "DeepSeek"]) {
       await expect(
@@ -151,7 +154,8 @@ export const Japanese: Story = {
               scroll.getBoundingClientRect().left -
               16
           )
-        ).toBeLessThan(1)
+        ).toBeLessThan(1),
+      { timeout: BUSY_TIMEOUT }
     );
     await userEvent.click(today);
     await expect(
@@ -160,12 +164,27 @@ export const Japanese: Story = {
     await userEvent.click(
       canvas.getByRole("button", { name: /直前のリリース/u })
     );
+    // 選択日の切り替えが反映されてからホバーする（負荷が高いと反映が遅れる）。
+    await waitFor(
+      async () =>
+        await expect(
+          within(scroll).getByRole("button", { name: /^2026年3月5日:/u })
+        ).toHaveAttribute("aria-pressed", "true"),
+      { timeout: BUSY_TIMEOUT }
+    );
     const releaseDay = within(scroll).getByRole("button", {
       name: /^2026年3月5日:/u,
     });
+    // 画面の外にある日付のプレビューは開いた直後に閉じる仕様のため、見える位置まで動かしてからホバーする。
+    // ページのスクロール位置はクリックによるフォーカス移動で実行ごとに変わる。html の scroll-behavior: smooth を避けて即座に動かす。
+    releaseDay.scrollIntoView({ block: "center", behavior: "instant" });
     await userEvent.hover(releaseDay);
-    await expect(document.getByRole("tooltip")).toHaveTextContent(
-      "Gemini Flash Next / GPT Next"
+    await waitFor(
+      async () =>
+        await expect(document.getByRole("tooltip")).toHaveTextContent(
+          "Gemini Flash Next / GPT Next"
+        ),
+      { timeout: BUSY_TIMEOUT }
     );
     await userEvent.click(releaseDay);
     await userEvent.unhover(releaseDay);
@@ -243,7 +262,12 @@ export const Filtering: Story = {
     const search = canvas.getByRole("searchbox", { name: "モデルを検索" });
     await userEvent.type(search, "ＮＥＸＴ");
     await expect(canvas.getByRole("status")).toHaveTextContent("8 件中 1 件");
-    await expect(document.queryByRole("dialog")).not.toBeInTheDocument();
+    // 系列の選択肢（Radix のポップオーバー）は閉じるアニメーションの間だけ残る。
+    await waitFor(
+      async () =>
+        await expect(document.queryByRole("dialog")).not.toBeInTheDocument(),
+      { timeout: BUSY_TIMEOUT }
+    );
     await userEvent.click(
       canvas.getByRole("button", { name: /Claude Opus · 2026年2月5日/u })
     );
@@ -280,9 +304,7 @@ export const Filtering: Story = {
     await expect(openai).toHaveAttribute("aria-pressed", "true");
     await expect(google).toHaveAttribute("aria-pressed", "true");
     await expect(canvas.getByRole("status")).toHaveTextContent("8 件中 4 件");
-    await userEvent.click(
-      canvas.getByRole("button", { name: "すべてのリリースを表示" })
-    );
+    await userEvent.click(canvas.getByRole("button", { name: "全件を表示" }));
     await expect(openai).toHaveAttribute("aria-pressed", "false");
     await expect(google).toHaveAttribute("aria-pressed", "false");
     await expect(canvas.getByRole("status")).toHaveTextContent("8 件中 8 件");
@@ -307,7 +329,7 @@ export const Intervals: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const document = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole("button", { name: "全期間の比較" }));
+    await userEvent.click(canvas.getByRole("button", { name: "時間軸" }));
     const chart = within(
       canvas.getByRole("region", { name: "リリース間隔の比較チャート" })
     );
@@ -335,7 +357,7 @@ export const UngroupedTimeline: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const document = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole("button", { name: "全期間の比較" }));
+    await userEvent.click(canvas.getByRole("button", { name: "時間軸" }));
     const chart = within(
       canvas.getByRole("region", { name: "リリース間隔の比較チャート" })
     );
@@ -378,9 +400,11 @@ export const UndatedAndEmptyMonth: Story = {
     ).toBeVisible();
     await userEvent.click(canvas.getByRole("button", { name: "DeepSeek" }));
     await expect(
-      canvas.getByText("日付が未詳の 1 件は、一覧で確認できます。")
+      canvas.getByText("日付が未詳の 1 件は一覧にだけ表示します。")
     ).toBeVisible();
-    await userEvent.click(canvas.getByRole("button", { name: "一覧で見る" }));
+    await userEvent.click(
+      canvas.getByRole("button", { name: "一覧に切り替える" })
+    );
     await expect(
       canvas.getByRole("article", { name: "Unknown date" })
     ).toBeVisible();
@@ -458,7 +482,7 @@ export const NearbyReleases: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     const document = within(canvasElement.ownerDocument.body);
-    await userEvent.click(canvas.getByRole("button", { name: "全期間の比較" }));
+    await userEvent.click(canvas.getByRole("button", { name: "時間軸" }));
     const chart = within(
       canvas.getByRole("region", { name: "リリース間隔の比較チャート" })
     );

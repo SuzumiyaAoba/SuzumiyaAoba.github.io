@@ -83,7 +83,7 @@ type Room = { x: number; y: number; w: number; h: number };
 export const demo: DemoModule = {
   alt: "ばらばらに置いた点を、細長い三角形ができるだけ少なくなるようにつなぐドロネー分割のデモ。どの三角形も、3 つの頂点を通る円（外接円）の中にほかの点を含まない。点をドラッグすると三角形がつなぎ直され、ポインターを置いた三角形の外接円が表示される。「1 点ずつ追加」では、点を足すたびに外接円に入られた三角形を取り除いてつなぎ直すボウヤー・ワトソン法の手順を再生する。「ダンジョンの通路」では、部屋の中心をドロネー分割し、最小全域木で部屋をつないで通路を作る。",
   camera: { position: [0, 0, 15], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "select",

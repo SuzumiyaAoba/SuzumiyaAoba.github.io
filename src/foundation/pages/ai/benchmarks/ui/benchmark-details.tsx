@@ -5,12 +5,10 @@ export function BenchmarkHeader({ benchmark }: { benchmark: Benchmark }) {
   return (
     <header className="space-y-4">
       <div className="section-heading">
-        <div>
-          <p className="page-eyebrow">{benchmark.category}</p>
-          <h2 id="selected-benchmark" className="section-title">
-            {benchmark.name}
-          </h2>
-        </div>
+        <h2 id="selected-benchmark" className="section-title">
+          {benchmark.name}
+        </h2>
+        <p className="text-sm text-muted-foreground">{benchmark.category}</p>
       </div>
       <p className="text-sm text-muted-foreground">{benchmark.description}</p>
       <p className="text-xs text-muted-foreground">

@@ -98,7 +98,7 @@ function ControlField({
     return (
       <fieldset className="flex min-w-0 flex-col gap-1.5">
         <legend className="mb-1.5 text-sm">{control.label}</legend>
-        <div className="flex flex-wrap gap-1 rounded-lg border border-border bg-muted/40 p-1">
+        <div className="flex flex-wrap gap-x-4">
           {control.options.map((option) => {
             const selected = option.value === value;
             return (
@@ -107,8 +107,7 @@ function ControlField({
                 type="button"
                 aria-pressed={selected}
                 onClick={() => onChange(control.key, option.value)}
-                className="keyword-stage-segment"
-                data-selected={selected}
+                className="topic-chip"
               >
                 {option.label}
               </button>

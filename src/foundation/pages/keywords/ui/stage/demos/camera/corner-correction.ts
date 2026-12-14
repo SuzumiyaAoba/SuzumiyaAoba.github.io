@@ -27,7 +27,7 @@ const RUN_AT = JUMP_AT + 0.22;
 export const demo: DemoModule = {
   alt: "ジャンプした頭が天井の角にほんの少しだけぶつかったとき、横にずらして通してあげるコーナー補正のデモ。左の列は補正なしで、角にわずかに触れただけで頭を打って落ちてしまう。右の列は補正ありで、はみ出しが小さければ体を横に押し出して、そのまま上の足場に乗れる。見た目ではほとんど重なっていないのにぶつかるのは、遊ぶ人にとって理不尽に感じる。",
   camera: { position: [0, 1.5, 17], target: [0, 1, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "range",

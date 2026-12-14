@@ -288,24 +288,24 @@ export function LlmArchitecture3D() {
       label="LLMの構造を示す操作可能な3D図"
       description="GPT-3 175Bを対象に、表現を行列の板として描いた構造図である。視点を変えても計算の接続関係は変わらない。板のマス目は軸を示す模式表現であり、ニューロン数や学習済みの値を表さない。"
     >
-      <fieldset className="flex flex-wrap gap-2">
+      <fieldset className="flex flex-wrap gap-x-5">
         <legend className="sr-only">構造図の表示範囲</legend>
-        <Button
+        <button
           type="button"
-          variant={view === "overview" ? "default" : "outline"}
+          className="topic-chip"
           aria-pressed={view === "overview"}
           onClick={() => changeView("overview")}
         >
           モデル全体
-        </Button>
-        <Button
+        </button>
+        <button
           type="button"
-          variant={view === "block" ? "default" : "outline"}
+          className="topic-chip"
           aria-pressed={view === "block"}
           onClick={() => changeView("block")}
         >
           1ブロックを展開
-        </Button>
+        </button>
       </fieldset>
 
       <p className="text-xs leading-relaxed text-muted-foreground">

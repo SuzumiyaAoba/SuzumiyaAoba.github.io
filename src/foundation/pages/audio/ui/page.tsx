@@ -28,8 +28,7 @@ export default function AudioPage({
       <main className="site-main page-stack">
         <header className="page-heading">
           <div>
-            <p className="page-eyebrow">Audio</p>
-            <h1 className="page-title">{ja ? "オーディオ" : "My audio"}</h1>
+            <h1 className="page-title">{ja ? "オーディオ" : "Audio"}</h1>
           </div>
           <p className="page-count">
             {audioEquipment.length} {ja ? "製品" : englishUnit}

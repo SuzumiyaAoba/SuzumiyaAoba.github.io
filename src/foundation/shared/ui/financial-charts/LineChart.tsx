@@ -2,7 +2,7 @@
 
 import { useEffect, useRef } from "react";
 import { max } from "d3-array";
-import { schemeCategory10 } from "d3-scale-chromatic";
+import { DEFAULT_SERIES_COLORS, FALLBACK_SERIES_COLOR } from "./series-colors";
 import { scaleLinear } from "d3-scale";
 import { select } from "d3-selection";
 import { appendChartAxes } from "./chart-axes";
@@ -28,7 +28,7 @@ export const LineChart: React.FC<Props> = ({
   excludeHeaders,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
-  const colors = config.colors ?? schemeCategory10;
+  const colors = config.colors ?? DEFAULT_SERIES_COLORS;
 
   const {
     yAxisMin = 0,
@@ -95,7 +95,8 @@ export const LineChart: React.FC<Props> = ({
     for (const metric of selectedMetrics) {
       const metricIndex = availableMetrics.indexOf(metric);
       const colorIndex = Math.max(metricIndex, 0);
-      const strokeColor = colors[colorIndex % colors.length] ?? "#000";
+      const strokeColor =
+        colors[colorIndex % colors.length] ?? FALLBACK_SERIES_COLOR;
       const metricData = parseData.filter((d) =>
         Number.isFinite(d.values[metric])
       );
@@ -108,7 +109,7 @@ export const LineChart: React.FC<Props> = ({
       g.append("path")
         .datum(parseData)
         .attr("fill", "none")
-        .attr("stroke", strokeColor)
+        .style("stroke", strokeColor)
         .attr("stroke-width", 2)
         .attr("d", lineGenerator);
 
@@ -117,7 +118,7 @@ export const LineChart: React.FC<Props> = ({
           .attr("cx", x(d.year))
           .attr("cy", y(d.values[metric] ?? 0))
           .attr("r", 4)
-          .attr("fill", strokeColor)
+          .style("fill", strokeColor)
           .on("mouseover", function handleMouseOver(event: MouseEvent) {
             tooltip.show(
               event,
@@ -164,7 +165,7 @@ export const LineChart: React.FC<Props> = ({
             {group.name && (
               <button
                 type="button"
-                className="mb-2 cursor-pointer border-none bg-transparent p-0 text-left text-sm font-semibold hover:text-info"
+                className="mb-2 cursor-pointer border-none bg-transparent p-0 text-left text-sm font-semibold hover:text-brand"
                 onClick={() => toggleGroup(group.metrics)}
               >
                 {group.name}

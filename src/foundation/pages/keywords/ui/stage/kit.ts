@@ -24,14 +24,17 @@ import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
 
-/** 全デモ共通の配色。暗いステージ上での判別しやすさを優先している。 */
+/**
+ * 全デモ共通の配色。ステージの地と文字はサイトの夜の配色（墨と生成り）に合わせ、
+ * 描き分けに使う色だけを暗いステージ上での判別しやすさで選ぶ。
+ */
 export const palette = {
-  background: "#0a0f17",
-  backgroundTop: "#172233",
-  ink: "#e8eef6",
-  muted: "#8494aa",
-  faint: "#2b3748",
-  base: "#cfd6e2",
+  background: "#131211",
+  backgroundTop: "#1c1a18",
+  ink: "#e9e5df",
+  muted: "#9a948b",
+  faint: "#3a3733",
+  base: "#d6d1c8",
   cyan: "#3fd6c6",
   sky: "#5aa9ff",
   amber: "#f7b64c",

@@ -177,7 +177,7 @@ export function SimulationChart({
     const gridGroup = chartGroup.append("g").call(gridAxis);
     gridGroup
       .selectAll("line")
-      .attr("stroke", colors.grid)
+      .style("stroke", colors.grid)
       .attr("stroke-opacity", 0.6);
     gridGroup.selectAll(".domain").remove();
 
@@ -207,18 +207,18 @@ export function SimulationChart({
       .call(xAxis);
     xAxisGroup
       .selectAll("text")
-      .attr("fill", colors.axis)
+      .style("fill", colors.axis)
       .attr("font-size", 11);
-    xAxisGroup.selectAll("line").attr("stroke", colors.axis);
+    xAxisGroup.selectAll("line").style("stroke", colors.axis);
 
     const yAxisGroup = chartGroup.append("g").call(yAxis);
     yAxisGroup
       .selectAll("text")
-      .attr("fill", colors.axis)
+      .style("fill", colors.axis)
       .attr("font-size", 11);
-    yAxisGroup.selectAll("line").attr("stroke", colors.axis);
+    yAxisGroup.selectAll("line").style("stroke", colors.axis);
 
-    chartGroup.selectAll("path.domain").attr("stroke", colors.axis);
+    chartGroup.selectAll("path.domain").style("stroke", colors.axis);
 
     const drawSeries = (
       scenario: ScenarioData,
@@ -231,7 +231,7 @@ export function SimulationChart({
       const path = chartGroup
         .append("path")
         .attr("fill", "none")
-        .attr("stroke", scenario.color)
+        .style("stroke", scenario.color)
         .attr(
           "stroke-width",
           scenario.id === selectedScenario.id
@@ -286,8 +286,8 @@ export function SimulationChart({
       .attr("cx", (item) => xScale(item.row.month))
       .attr("cy", (item) => yScale(item.row.balance))
       .attr("r", (item) => (item.label === selectedScenario.label ? 4.5 : 4))
-      .attr("fill", (item) => item.color)
-      .attr("stroke", colors.pointStroke)
+      .style("fill", (item) => item.color)
+      .style("stroke", colors.pointStroke)
       .attr("stroke-width", 1.5)
       .style("cursor", "pointer");
 
@@ -337,10 +337,7 @@ export function SimulationChart({
   ]);
 
   return (
-    <div
-      ref={chartContainerRef}
-      className="relative mb-8 rounded-md border bg-card p-4"
-    >
+    <div ref={chartContainerRef} className="relative mb-8 border-y py-4">
       <div className="mb-3 text-sm text-foreground/70">
         {t("推移グラフ", "Trend chart")}
       </div>
@@ -389,7 +386,8 @@ export function SimulationChart({
                       y1="3"
                       x2="18"
                       y2="3"
-                      stroke={scenario.color}
+                      className="stroke-(--line-color)"
+                      style={{ "--line-color": scenario.color }}
                       strokeWidth="2"
                       strokeDasharray={series.dashArray ?? undefined}
                       strokeLinecap={series.dashArray ? "round" : undefined}
@@ -407,7 +405,7 @@ export function SimulationChart({
       {tooltip && (
         <div
           ref={tooltipRef}
-          className="pointer-events-none absolute top-(--tip-y) left-(--tip-x) rounded-md border border-border bg-card px-3 py-2 text-xs shadow"
+          className="pointer-events-none absolute top-(--tip-y) left-(--tip-x) rounded-md border border-border bg-card px-3 py-2 text-xs"
           style={{
             "--tip-x": `${(() => {
               const container = chartContainerRef.current;

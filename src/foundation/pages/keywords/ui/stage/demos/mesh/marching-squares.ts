@@ -35,7 +35,7 @@ function terrain(x: number, y: number) {
 export const demo: DemoModule = {
   alt: "2 次元の格子の各点に数値を持たせ、数値がしきい値を超える領域の輪郭線を取り出すマーチングスクエアのデモ。格子の四角形 1 つごとに、4 つの角が内側か外側かで 16 通りのケースに分け、どの辺からどの辺へ線を引くかを表で決める。地面をクリックやドラッグで掘ったり盛ったりでき、そのたびに輪郭と塗りが作り直される。輪郭はそのまま当たり判定にも使え、落ちてくるボールが新しい地形の上を転がる。『ワームス』のような壊せる 2D 地形の作り方。",
   camera: { position: [0, 0, 15], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "select",

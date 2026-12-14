@@ -184,17 +184,17 @@ function OpengraphTags({ tags }: { tags: string[] }) {
 }
 
 /**
- * 記事・連載・タグ・書籍などの OGP 画像。種別（kicker）を朱の角印とともに置き、
- * 題を明朝で大きく組む。下部にタグを添える。
+ * 記事・連載・タグ・書籍などの OGP 画像。題を明朝で大きく組み、その下に
+ * 種別を朱の角印とともに添える。下部にタグを添える。
  */
 export function ArticleOpengraphImage({
-  kicker,
+  kind,
   meta = NO_ITEMS,
   title,
   tags = NO_ITEMS,
 }: {
   /** 種別ラベル（例: 記事、連載、タグ） */
-  kicker: string;
+  kind: string;
   /** 種別ラベルの横に添える補足（カテゴリ・日付など） */
   meta?: string[];
   title: string;
@@ -203,6 +203,19 @@ export function ArticleOpengraphImage({
   return (
     <OpengraphFrame footer={<OpengraphTags tags={tags} />}>
       <div style={{ display: "flex", flexDirection: "column", gap: "26px" }}>
+        <div
+          style={{
+            display: "block",
+            fontFamily: SERIF,
+            fontSize: titleFontSize(title),
+            fontWeight: 700,
+            lineHeight: 1.42,
+            letterSpacing: "0.02em",
+            lineClamp: 3,
+          }}
+        >
+          {title}
+        </div>
         <div
           style={{
             display: "flex",
@@ -223,10 +236,9 @@ export function ArticleOpengraphImage({
             style={{
               display: "flex",
               color: OPENGRAPH_COLORS.foreground,
-              letterSpacing: "0.12em",
             }}
           >
-            {kicker}
+            {kind}
           </div>
           {meta.map((item) => (
             <div
@@ -236,19 +248,6 @@ export function ArticleOpengraphImage({
               {item}
             </div>
           ))}
-        </div>
-        <div
-          style={{
-            display: "block",
-            fontFamily: SERIF,
-            fontSize: titleFontSize(title),
-            fontWeight: 700,
-            lineHeight: 1.42,
-            letterSpacing: "0.02em",
-            lineClamp: 3,
-          }}
-        >
-          {title}
         </div>
       </div>
     </OpengraphFrame>

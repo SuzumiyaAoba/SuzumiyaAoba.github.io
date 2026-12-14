@@ -29,7 +29,7 @@ export const lineNumbers: AnnotationHandler = {
 export const mark: AnnotationHandler = {
   name: "mark",
   Line: ({ annotation, ...props }) => {
-    const color = annotation?.query || "var(--info)";
+    const color = annotation?.query || "var(--foreground)";
     return (
       <div
         className={cn("flex w-full", annotation && "ch-mark-line")}
@@ -40,7 +40,7 @@ export const mark: AnnotationHandler = {
     );
   },
   Inline: ({ annotation, children }) => {
-    const color = annotation.query || "var(--info)";
+    const color = annotation.query || "var(--foreground)";
     return (
       <span
         className="-mx-0.5 rounded ch-mark-inline px-0.5 py-0"
@@ -180,7 +180,7 @@ export const tooltip: AnnotationHandler = {
         <span className="underline decoration-dotted underline-offset-4">
           {children}
         </span>
-        <span className="pointer-events-none absolute top-full left-0 z-10 mt-2 w-max max-w-[260px] rounded border border-(--codehike-tooltip-border) bg-(--codehike-tooltip-bg) px-2 py-1 text-xs text-(--codehike-tooltip-text) opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
+        <span className="pointer-events-none absolute top-full left-0 z-10 mt-2 w-max max-w-[260px] rounded border border-(--codehike-tooltip-border) bg-(--codehike-tooltip-bg) px-2 py-1 text-xs text-(--codehike-tooltip-text) opacity-0 transition-opacity group-hover:opacity-100">
           {content ?? query}
         </span>
       </span>

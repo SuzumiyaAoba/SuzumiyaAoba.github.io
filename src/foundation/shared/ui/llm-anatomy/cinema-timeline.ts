@@ -116,7 +116,7 @@ const REPRESENTATIVES = {
 const DEFINITIONS: readonly ChapterDefinition[] = [
   {
     id: "tokenize",
-    title: "文字片を、整数のIDへ",
+    title: "文字片を整数IDに変換する",
     explanation:
       "この教材の語彙で「猫」はID 2になる。IDは埋め込み表の行を選ぶための整数である。",
     duration: 7000,
@@ -221,7 +221,7 @@ const DEFINITIONS: readonly ChapterDefinition[] = [
         stage: "attention",
         progress: REPRESENTATIVES.score,
         end: 0.5,
-        title: "QとKの内積から参照スコアへ",
+        title: "QとKの内積から参照スコアを求める",
         explanation:
           "Head 1の末尾位置と参照元2のスコアを追う。2項の内積をヘッド次元の平方根√2で割る。ここはmask前の値である。",
       },
@@ -231,7 +231,7 @@ const DEFINITIONS: readonly ChapterDefinition[] = [
         stage: "attention",
         progress: REPRESENTATIVES.mask,
         end: 1,
-        title: "未来を−∞にしてからsoftmaxへ",
+        title: "未来を−∞にしてからsoftmaxを通す",
         explanation:
           "行が参照する位置、列が参照元である。未来の列を−∞にすると、その注意重みは0になる。末尾位置はそれ以前のすべての位置を参照できる。",
       },
@@ -392,7 +392,7 @@ const DEFINITIONS: readonly ChapterDefinition[] = [
   },
   {
     id: "logits",
-    title: "末尾の表現を、語彙のスコアへ写す",
+    title: "末尾の表現を語彙のスコアに写す",
     explanation:
       "語彙ID 2の埋め込み行と、末尾の正規化表現hとの4項の内積を追う。同じ演算を8語彙に行う。",
     duration: 10_000,
@@ -408,7 +408,7 @@ const DEFINITIONS: readonly ChapterDefinition[] = [
   },
   {
     id: "softmax",
-    title: "8個のスコアから、合計1の確率へ",
+    title: "8個のスコアを合計1の確率に変換する",
     explanation:
       "最大値を引いた安定な指数と、その合計でID 2の確率を求める。8個の確率は同じ分母を使う。",
     duration: 10_000,
@@ -424,7 +424,7 @@ const DEFINITIONS: readonly ChapterDefinition[] = [
   },
   {
     id: "select",
-    title: "確率の幅で区切り、一つのIDを選ぶ",
+    title: "確率の幅で区切ってIDを一つ選ぶ",
     explanation:
       "同じ確率πを0〜1の区間の幅にする。抽選値0.62が入る区間のIDを選ぶ。",
     duration: 8000,
@@ -440,7 +440,7 @@ const DEFINITIONS: readonly ChapterDefinition[] = [
   },
   {
     id: "decode-return",
-    title: "文字片を復元し、同じIDを次の入力へ",
+    title: "文字片を復元し、同じIDを次の入力に加える",
     explanation:
       "選んだIDから表示用の文字片を復元する。入力へ追加するのは同じ整数IDであり、文字列を再トークン化しない。",
     duration: 12_000,

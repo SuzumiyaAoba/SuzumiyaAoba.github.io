@@ -36,9 +36,6 @@ export function TagDetailPageContent({
         <Breadcrumbs items={breadcrumbItems} />
         <header className="page-heading">
           <div>
-            <p className="page-eyebrow">
-              <I18nText locale={locale} ja="タグ" en="Tag" />
-            </p>
             <h1 className="page-title">
               <span className="page-title-hash" aria-hidden="true">
                 #

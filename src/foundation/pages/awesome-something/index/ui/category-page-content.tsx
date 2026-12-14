@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronDown, List } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import type { AwesomeItem } from "../model/awesome-item";
 import {
   getAwesomeCatalog,
@@ -30,14 +30,14 @@ function SubcategoryNavigation({
   const links = (
     <nav
       aria-label={isEnglish ? "Subcategories" : "サブカテゴリ"}
-      className="flex flex-wrap gap-2"
+      className="flex flex-wrap gap-x-5"
     >
       {[
         {
           id: undefined,
           name: {
-            ja: "このカテゴリのすべて",
-            en: "All in this category",
+            ja: "全件",
+            en: "All",
           },
           count: category.count,
         },
@@ -47,25 +47,25 @@ function SubcategoryNavigation({
           key={entry.id ?? "all"}
           href={toLocalePath(getAwesomePath(category.id, entry.id), locale)}
           aria-current={entry.id === subcategoryId ? "page" : undefined}
-          className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-border px-3 py-2 text-sm text-muted-foreground transition-colors hover:bg-muted hover:text-foreground aria-[current=page]:border-foreground aria-[current=page]:bg-foreground aria-[current=page]:text-background"
+          className="topic-chip"
         >
           {entry.name[locale]}
-          <span className="text-xs tabular-nums">{entry.count}</span>
+          <span className="topic-chip-count">{entry.count}</span>
         </a>
       ))}
     </nav>
   );
   return (
     <>
-      <details className="group rounded-lg border border-border sm:hidden">
-        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 px-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
+      <details className="group border-y border-border sm:hidden">
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-3 py-2 text-sm focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none">
           {isEnglish ? "Switch subcategory" : "サブカテゴリを切り替える"}
           <ChevronDown
             className="size-4 shrink-0 transition-transform group-open:rotate-180"
             aria-hidden="true"
           />
         </summary>
-        <div className="p-3 pt-1">{links}</div>
+        <div className="pt-1 pb-3">{links}</div>
       </details>
       <div className="hidden sm:block">{links}</div>
     </>
@@ -86,7 +86,7 @@ export function AwesomeCategoryPageContent({
   const title =
     subcategory?.name[locale] ??
     category?.name[locale] ??
-    (isEnglish ? "All items" : "すべての項目");
+    (isEnglish ? "All items" : "全項目");
   const path = getAwesomePath(category?.id ?? "all", subcategory?.id);
   const selectedItems = selectAwesomeItems(items, selection);
   const catalogCategory = getAwesomeCatalog(items).find(
@@ -110,8 +110,7 @@ export function AwesomeCategoryPageContent({
       <main className="site-main page-stack">
         <Breadcrumbs items={breadcrumbs} />
         <header className="page-heading">
-          <div className="space-y-2">
-            <p className="text-xs text-muted-foreground">Awesome Something</p>
+          <div>
             <h1 className="page-title">{title}</h1>
           </div>
           <p className="page-count">
@@ -124,18 +123,16 @@ export function AwesomeCategoryPageContent({
           <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2">
             <a
               href={toLocalePath("/awesome-something", locale)}
-              className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+              className="line-link"
             >
-              <ArrowLeft className="size-4" aria-hidden="true" />
-              {isEnglish ? "Browse categories" : "カテゴリから探す"}
+              {isEnglish ? "Categories" : "カテゴリの一覧"}
             </a>
             {category && (
               <a
                 href={toLocalePath(getAwesomePath("all"), locale)}
-                className="inline-flex min-h-11 items-center gap-2 text-sm text-muted-foreground hover:text-foreground"
+                className="line-link"
               >
-                <List className="size-4" aria-hidden="true" />
-                {isEnglish ? "All items" : "すべての項目"}
+                {isEnglish ? "All items" : "全項目"}
               </a>
             )}
           </div>

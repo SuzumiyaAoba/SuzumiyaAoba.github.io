@@ -89,7 +89,7 @@ export function AudioViewer({
           className="pointer-events-none absolute inset-x-5 top-5 flex items-center justify-between gap-4 text-xs text-muted-foreground sm:inset-x-7 sm:top-7"
           aria-hidden="true"
         >
-          <span className="font-mono">
+          <span>
             {manufacturer} / {name}
           </span>
           <span>{finish}</span>

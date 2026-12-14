@@ -33,7 +33,7 @@ function groundBelow(blocks: readonly Block[], x: number, y: number) {
 export const demo: DemoModule = {
   alt: "着地の少し前に押したジャンプボタンを覚えておき、着地した瞬間に跳ばせる入力バッファのデモ。小さな足場が穴を挟んで並んでいて、着地したらすぐに跳ばないと落ちてしまう。プレイヤーは着地の少し前にボタンを押す。入力バッファがないと、押した瞬間はまだ空中なので無視され、着地しても跳ばずに穴へ落ちる。バッファがあれば、押した入力を覚えておいて着地と同時に跳ぶ。",
   camera: { position: [0, 2, 20], target: [0, 0.5, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "range",

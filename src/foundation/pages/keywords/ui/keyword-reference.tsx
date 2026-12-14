@@ -21,7 +21,7 @@ export function KeywordReference({
         href={source.url}
         target="_blank"
         rel="noopener noreferrer"
-        className="arrow-link"
+        className="line-link"
       >
         {source.title} ↗
       </a>

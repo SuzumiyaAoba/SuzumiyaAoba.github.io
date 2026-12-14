@@ -18,7 +18,7 @@ import { historyGraph } from "../../widgets";
 export const demo: DemoModule = {
   alt: "カメラを、プレイヤーの進む方向へ少し先にずらす先読み追従のデモ。プレイヤーを画面の真ん中に置くと、進む先が画面の半分しか見えず、穴や敵に気付くのが遅れる。先読みでは、向いている方向や速さに応じてカメラの注視点を前にずらすので、進む先が広く見える。向きを変えたときに画面が急に振られないよう、ずれはなめらかに追いかける。",
   camera: { position: [0, 2.5, 30], target: [0, 1.5, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "select",

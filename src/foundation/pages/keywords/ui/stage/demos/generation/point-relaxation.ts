@@ -19,7 +19,7 @@ const MAX_POINTS = 300;
 export const demo: DemoModule = {
   alt: "ばらばらに置いた点を、少しずつ均等な間隔に並べ直すポイントリラックス（ロイドの緩和法）のデモ。各点の「なわばり」（ボロノイ領域：その点に一番近い場所の集まり）を求め、点をなわばりの重心へ動かす。これをくり返すと、近すぎた点は離れ、すき間は埋まり、なわばりの大きさがそろっていく。赤い矢印が点から重心への移動。数回で、でたらめな並びが、ほどよくばらついた均等な並びになる。",
   camera: { position: [0, 0, 13.5], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "range",

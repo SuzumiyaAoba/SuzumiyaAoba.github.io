@@ -41,7 +41,7 @@ const TOUCHED = new Set(["x", "y", "z", "vx", "vy", "vz"]);
 export const demo: DemoModule = {
   alt: "同じ種類のデータを 1 本の配列にまとめる構造体の配列（SoA）と、粒子ごとにすべての値をまとめる配列の構造体（AoS）とで、大量の粒子の位置の更新にかかる時間を実際に測るデモ。位置の更新では、12 個ある値のうち位置と速度の 6 個しか使わない。SoA なら、使う値だけがメモリに隙間なく並ぶので、CPU のキャッシュに読み込んだデータがむだにならず、ループも単純になる。AoS（ここでは JavaScript のオブジェクトの配列）では、使わない値も一緒に読み込み、オブジェクトごとにメモリの別の場所を参照するので遅くなる。",
   camera: { position: [0, 3, 9], target: [0, 0, 0], fov: 45, autoRotate: 8 },
-  studio: { floor: false, background: "#0a0f17" },
+  studio: { floor: false, background: "#131211" },
   controls: [
     {
       type: "select",
@@ -98,7 +98,7 @@ export const demo: DemoModule = {
       for (const [row, name] of rows.entries()) {
         const y = 6 + row * 18;
         root.append(
-          svg("text", { x: 0, y: y + 9, fill: "#8f9eb3", "font-size": 9 }, name)
+          svg("text", { x: 0, y: y + 9, fill: "#a39e96", "font-size": 9 }, name)
         );
         for (let k = 0; k < 24; k++) {
           const field =

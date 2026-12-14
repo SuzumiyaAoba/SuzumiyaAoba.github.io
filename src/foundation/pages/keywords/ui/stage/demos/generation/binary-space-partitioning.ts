@@ -409,7 +409,7 @@ export const demo: DemoModule = {
         for (const [index] of leafIndex) {
           const node = nodes[index];
           context2d.fillStyle =
-            node?.room && roomsShown ? "#d9c7a4" : "#8494aa";
+            node?.room && roomsShown ? "#d9c7a4" : "#9a948b";
           context2d.beginPath();
           context2d.arc(xOf(index), yOf(node?.depth ?? 0), 6, 0, Math.PI * 2);
           context2d.fill();

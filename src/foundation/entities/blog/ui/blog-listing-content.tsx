@@ -101,8 +101,8 @@ export function BlogListingContent({
                 </li>
               ))}
             </ul>
-            <a href={toLocalePath("/tags", locale)} className="arrow-link">
-              <I18nText locale={locale} ja="すべてのタグ" en="All tags" />
+            <a href={toLocalePath("/tags", locale)} className="line-link">
+              <I18nText locale={locale} ja="タグの一覧" en="Tag list" />
             </a>
           </nav>
         )}

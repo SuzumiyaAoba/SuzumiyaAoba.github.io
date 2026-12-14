@@ -83,15 +83,12 @@ export function BookSectionPageContent({
               { name: "Home", path: toLocalePath("/", locale) },
               { name: "Books", path: toLocalePath("/books", locale) },
               { name: bookTitle, path: bookPath },
-              { name: `第${chapterNum}章`, path: bookPath },
+              { name: `第${chapterNum}章　${chapterTitle}`, path: bookPath },
               { name: sectionTitle, path: sectionPath },
             ]}
             className="mb-4"
           />
           <header className="book-section-header">
-            <p className="page-eyebrow">
-              第{chapterNum}章　{chapterTitle}
-            </p>
             <h1 className="article-title">{sectionTitle}</h1>
           </header>
 

@@ -25,7 +25,7 @@ export function Tabs({ children }: TabsProps) {
 
   return (
     <div className="code-frame">
-      <div className="code-bar">
+      <div className="line-tabs border-b border-border">
         {tabs.map((tab, index) => {
           const title = tab.props.title || `タブ ${index + 1}`;
           const isActive = index === activeTab;
@@ -38,7 +38,7 @@ export function Tabs({ children }: TabsProps) {
               type="button"
               onClick={() => setActiveTab(index)}
               aria-pressed={isActive}
-              className="code-tab"
+              className="line-tab"
             >
               {title}
             </button>

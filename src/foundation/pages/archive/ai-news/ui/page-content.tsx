@@ -28,7 +28,7 @@ export function AiNewsPageContent({
       name: en ? "Resources" : "資料",
       path: toLocalePath("/archive", locale),
     },
-    { name: en ? "AI News" : "AIニュース", path: pagePath },
+    { name: en ? "AI Models" : "AI モデル", path: pagePath },
   ];
 
   return (
@@ -42,7 +42,7 @@ export function AiNewsPageContent({
               href={toLocalePath("/ai/models/timeline", locale)}
               className="inline-flex min-h-10 items-center text-xs text-muted-foreground underline decoration-border underline-offset-4 transition-colors hover:text-foreground hover:decoration-foreground"
             >
-              {en ? "Original timeline ↗" : "従来のタイムライン ↗"}
+              {en ? "Original timeline" : "従来のタイムライン"}
             </a>
           </div>
           <section className="page-heading">

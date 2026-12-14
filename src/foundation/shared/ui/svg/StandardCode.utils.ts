@@ -1,40 +1,41 @@
 // 型定義
 export type Cell = [number, number];
 
-// カラーテーマ定義
+// カラーテーマ定義。サイトの紙・墨・罫・朱（globals.css のトークンと同じ値）だけで塗り分ける。
+// SVG の属性に直接渡すため、CSS 変数ではなく値で持つ。
 export const THEME_COLORS = {
   light: {
-    stroke: "#1e293b",
-    border: "#475569",
+    stroke: "#161514", // 墨
+    border: "#5c5852", // 淡い墨
     hover: {
-      primary: "oklch(0.723 0.219 149.579)", // 緑がかった青
-      secondary: "oklch(0.872 0.01 258.338)", // ライトパープル
-      highlight: "oklch(0.885 0.062 18.334)", // オレンジ
-      rowHighlight: "oklch(0.901 0.058 230.902)", // 薄い紫
-      colHighlight: "oklch(0.925 0.084 155.995)", // 薄い緑青
-      b1b4: "oklch(0.685 0.169 237.323)", // 濃い青
+      primary: "#161514", // 指した列の見出し（墨の地に紙の文字）
+      secondary: "#e3e0da", // 指した行・列の見出し
+      highlight: "#c9c4bc", // 指した文字
+      rowHighlight: "#f2f1ee", // 同じ行の文字
+      colHighlight: "#f2f1ee", // 同じ列の文字
+      b1b4: "#161514", // 指した下位 4 ビット（墨の地に紙の文字）
     },
     text: {
-      normal: "#1e293b",
-      hover: "#ffffff",
-      accent: "#4f46e5",
+      normal: "#161514",
+      hover: "#fcfcfb",
+      accent: "#c8361c", // 朱
     },
   },
   dark: {
-    stroke: "#f8fafc",
-    border: "#64748b",
+    stroke: "#e9e5df",
+    border: "#a39e96",
     hover: {
-      primary: "oklch(0.523 0.219 149.579)", // 暗めの緑青
-      secondary: "oklch(0.672 0.1 258.338)", // 濃い紫
-      highlight: "oklch(0.685 0.162 18.334)", // 暗めのオレンジ
-      rowHighlight: "oklch(0.701 0.088 230.902)", // 暗い紫
-      colHighlight: "oklch(0.725 0.094 155.995)", // 暗い緑青
-      b1b4: "oklch(0.585 0.169 237.323)", // 濃い青
+      primary: "#e9e5df",
+      secondary: "#2e2c29",
+      highlight: "#4a4640",
+      rowHighlight: "#22201e",
+      colHighlight: "#22201e",
+      b1b4: "#e9e5df",
     },
     text: {
-      normal: "#f8fafc",
-      hover: "#ffffff",
-      accent: "#818cf8",
+      normal: "#e9e5df",
+      hover: "#131211",
+      accent: "#ff6a48",
     },
   },
 };

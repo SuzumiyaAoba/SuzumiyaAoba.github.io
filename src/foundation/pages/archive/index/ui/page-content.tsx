@@ -29,7 +29,7 @@ export function ArchivePageContent({ locale }: ArchivePageContentProps) {
       japaneseOnly: true,
       title: {
         ja: "AI モデル",
-        en: "AI News",
+        en: "AI Models",
       },
       description: {
         ja: "AI モデルのリリース日の記録",
@@ -78,7 +78,6 @@ export function ArchivePageContent({ locale }: ArchivePageContentProps) {
     description:
       locale === "en" ? archive.description.en : archive.description.ja,
     href: toLocalePath(archive.path, archive.japaneseOnly ? "ja" : locale),
-    cta: <I18nText locale={locale} ja="開く" en="Open" />,
   }));
 
   return (

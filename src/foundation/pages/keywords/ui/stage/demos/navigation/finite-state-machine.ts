@@ -153,7 +153,7 @@ export const demo: DemoModule = {
           x: cx,
           y: cy + 3,
           "text-anchor": "middle",
-          fill: "#8f9eb3",
+          fill: "#a39e96",
           "font-size": 9,
         },
         edge.label
@@ -177,7 +177,7 @@ export const demo: DemoModule = {
           x: state.x,
           y: state.y + 4,
           "text-anchor": "middle",
-          fill: "#e8eef6",
+          fill: "#e9e5df",
           "font-size": 12,
           "font-weight": 600,
         },
@@ -313,7 +313,7 @@ export const demo: DemoModule = {
           "fill",
           active ? STATES[node.key].color : "#101826"
         );
-        node.text.setAttribute("fill", active ? "#0a0f17" : "#e8eef6");
+        node.text.setAttribute("fill", active ? "#131211" : "#e9e5df");
       }
     }
 
@@ -338,7 +338,7 @@ export const demo: DemoModule = {
           lit ? STATES[node.edge.to].color : "#51607a"
         );
         node.path.setAttribute("stroke-width", lit ? "3" : "1.5");
-        node.label.setAttribute("fill", lit ? "#e8eef6" : "#8f9eb3");
+        node.label.setAttribute("fill", lit ? "#e9e5df" : "#a39e96");
       }
     }
     function patrolStep(dt: number, sees: boolean) {

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { ArrowLeft, ArrowRight, CornerUpLeft } from "lucide-react";
+import { ArrowLeft, ArrowRight } from "lucide-react";
 import type { Locale } from "@/shared/lib/routing";
 import { Button } from "@/shared/ui/button";
 import { shiftMonth } from "../model/release-calendar";
@@ -108,7 +108,6 @@ export function ReleaseCalendarStrip({
                 size="xl"
                 onClick={() => jumpTo(previousDate)}
               >
-                <CornerUpLeft className="size-3.5" aria-hidden="true" />
                 {en ? "Previous release" : "直前のリリース"}
                 <span className="hidden tabular-nums sm:inline">
                   {previousDate.replaceAll("-", ".")}
@@ -125,7 +124,7 @@ export function ReleaseCalendarStrip({
         }
         tabIndex={0}
         onScroll={handleScroll}
-        className="scroll-px-(--strip-gap) overflow-x-auto overscroll-x-contain bg-muted/20 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
+        className="scroll-px-(--strip-gap) overflow-x-auto overscroll-x-contain focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring"
         style={{
           "--strip-gap": `${CALENDAR_MONTH_GAP}px`,
         }}

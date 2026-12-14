@@ -67,7 +67,7 @@ export function BenchmarkFilters({
             onFiltersChange({ ...filters, provider: event.target.value })
           }
         >
-          <option value="">すべての開発元</option>
+          <option value="">全開発元</option>
           {providers.map((provider) => (
             <option key={provider} value={provider}>
               {provider}

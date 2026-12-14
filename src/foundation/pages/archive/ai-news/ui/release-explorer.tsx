@@ -10,14 +10,7 @@ import {
   useState,
 } from "react";
 import { parseAsArrayOf, parseAsString, useQueryStates } from "nuqs";
-import {
-  CalendarDays,
-  GitCommitHorizontal,
-  List,
-  Search,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
+import { Search, X } from "lucide-react";
 import type { Locale } from "@/shared/lib/routing";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
@@ -217,7 +210,7 @@ export function ReleaseExplorer({
     filters.models.length > 0 ||
     filters.titles.length > 0;
   const kindOptions = [
-    ["", en ? "All types" : "すべての種類"],
+    ["", en ? "All types" : "全種類"],
     ["llm", "LLM"],
     ["image", en ? "Image" : "画像モデル"],
     ["audio", en ? "Audio" : "音声モデル"],
@@ -233,7 +226,7 @@ export function ReleaseExplorer({
 
   if (releases.length === 0) {
     return (
-      <p className="rounded-2xl border border-dashed p-12 text-center text-sm text-muted-foreground">
+      <p className="empty-state">
         {en ? "No release data yet." : "リリースデータがありません。"}
       </p>
     );
@@ -254,11 +247,11 @@ export function ReleaseExplorer({
       </Suspense>
       <div
         className={cn(
-          "rounded-2xl border bg-background",
+          "border-y",
           (view === "list" || filtered.length === 0) && "overflow-hidden"
         )}
       >
-        <div data-pagefind-ignore className="overflow-hidden rounded-t-2xl">
+        <div data-pagefind-ignore className="overflow-hidden">
           <ReleaseHighlights
             releases={releases}
             today={today}
@@ -345,8 +338,8 @@ export function ReleaseExplorer({
       </div>
       <p className="px-1 text-label leading-6 text-muted-foreground">
         {en
-          ? "Intervals compare recorded dates within the same series, including previews, limited access, and general availability. One announcement counts as one entry. This record is not exhaustive."
-          : "間隔は、同じ系列の記録済みリリース日を比較した日数です。プレビュー・限定提供・一般提供を含み、複数モデルの同時発表は1件として数えています。すべてのリリースを網羅した記録ではありません。"}
+          ? "Intervals are days since the previous record in the same series, including previews, limited access, and general availability. Models announced together count as one entry. Some releases are not recorded."
+          : "間隔は、同じ系列の前回の記録からの日数です。プレビュー・限定提供・一般提供を含み、同時に発表された複数のモデルは 1 件と数えます。記録していないリリースもあります。"}
       </p>
       {popover.content}
     </div>
@@ -383,10 +376,6 @@ function ReleaseResults({
   if (filtered.length === 0) {
     return (
       <div className="space-y-2 p-12 text-center">
-        <Search
-          className="mx-auto mb-4 size-6 text-muted-foreground"
-          aria-hidden="true"
-        />
         <p className="font-medium">
           {en
             ? "No matching releases."
@@ -438,8 +427,8 @@ function ReleaseResults({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t p-4 text-xs text-muted-foreground sm:px-6">
           <p>
             {en
-              ? `${filtered.length - dated.length} entries have no exact date and are shown in the list.`
-              : `日付が未詳の ${filtered.length - dated.length} 件は、一覧で確認できます。`}
+              ? `${filtered.length - dated.length} entries without an exact date appear only in the list.`
+              : `日付が未詳の ${filtered.length - dated.length} 件は一覧にだけ表示します。`}
           </p>
           <Button
             variant="flat"
@@ -450,7 +439,7 @@ function ReleaseResults({
               setView("list");
             }}
           >
-            {en ? "View list" : "一覧で見る"}
+            {en ? "Switch to list" : "一覧に切り替える"}
           </Button>
         </div>
       )}
@@ -529,10 +518,6 @@ function ReleaseFilterToolbar({
         />
         <div className="flex min-h-10 items-center gap-3">
           <output className="flex items-center gap-1.5 text-xs text-muted-foreground tabular-nums">
-            <SlidersHorizontal
-              className="hidden size-3 sm:block"
-              aria-hidden="true"
-            />
             <span className="sm:hidden">
               {filtered.length}/{releases.length}
             </span>
@@ -574,42 +559,25 @@ function ReleaseViewTabs({
   return (
     <fieldset
       aria-label={en ? "Display mode" : "表示形式"}
-      className="flex max-w-full min-w-0 gap-1 rounded-lg bg-muted/50 p-1"
+      className="line-tabs"
     >
       {(
         [
-          [
-            "intervals",
-            en ? "Timeline" : "時間軸",
-            en ? "All dates" : "全期間の比較",
-            GitCommitHorizontal,
-          ],
-          [
-            "calendar",
-            en ? "Calendar" : "カレンダー",
-            en ? "Calendar" : "カレンダー",
-            CalendarDays,
-          ],
-          ["list", en ? "List" : "一覧", en ? "List" : "一覧", List],
+          ["intervals", en ? "Timeline" : "時間軸"],
+          ["calendar", en ? "Calendar" : "カレンダー"],
+          ["list", en ? "List" : "一覧"],
         ] as const
-      ).map(([value, label, ariaLabel, Icon]) => (
+      ).map(([value, label]) => (
         <button
           key={value}
           type="button"
-          aria-label={ariaLabel}
           aria-pressed={view === value}
           onClick={() => {
             popover.dismiss();
             setView(value);
           }}
-          className={cn(
-            "relative flex h-11 cursor-pointer items-center gap-1 rounded-md px-2 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring sm:gap-1.5 sm:px-4 sm:text-sm",
-            view === value
-              ? "bg-background font-semibold text-ai-accent-ink shadow-sm"
-              : "text-muted-foreground hover:text-foreground"
-          )}
+          className="line-tab"
         >
-          <Icon className="size-4" aria-hidden="true" />
           {label}
         </button>
       ))}

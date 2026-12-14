@@ -67,14 +67,7 @@ export function createChatHistory(
           // 会話ログは静的コンテンツで並び替え・途中挿入が起きない。
           // react-doctor-disable-next-line no-array-index-as-key
           <Message key={`${message.role}-${index}`} from={message.role}>
-            <MessageContent
-              from={message.role}
-              variant={variant}
-              className={cn(
-                message.role === "user" ? "bg-muted/80" : "bg-background",
-                "shadow-[0_1px_0_rgba(0,0,0,0.04)]"
-              )}
-            >
+            <MessageContent from={message.role} variant={variant}>
               {message.reasoning !== null ||
               (message.toolInvocations &&
                 message.toolInvocations.length > 0) ? (

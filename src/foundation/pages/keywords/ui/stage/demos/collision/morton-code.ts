@@ -134,7 +134,7 @@ export const demo: DemoModule = {
       const text = svg("text", {
         x: 8,
         y: 24 + i * 28,
-        fill: "#e8eef6",
+        fill: "#e9e5df",
         "font-size": 13,
       });
       root.append(text);

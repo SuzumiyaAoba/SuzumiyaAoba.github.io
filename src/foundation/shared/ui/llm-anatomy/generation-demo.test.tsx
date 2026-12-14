@@ -108,7 +108,7 @@ async function toggleDetails(open: boolean) {
 it("最初はアニメーションを示し、計算段階や入力の操作と計算表を詳細の外へ出さない", async () => {
   await render();
   expect(normalizedText(host.querySelector("[data-story-title]"))).toBe(
-    "文章を、トークンIDの列に変える"
+    "文章をトークンIDの列に変える"
   );
   expect(host.querySelector("details")?.open).toBe(false);
   expect(host.querySelector("[data-inspector]")).toBeNull();
@@ -125,7 +125,7 @@ it("時間に合わせて説明を進め、停止と再開と再視聴を再生�
   playback.elapsed = 8000;
   await render();
   expect(normalizedText(host.querySelector("[data-story-title]"))).toBe(
-    "参照先から、重みに応じて情報を集める"
+    "参照先から重みに応じて情報を集める"
   );
   expect(normalizedText(host.querySelector("li[aria-current='step']"))).toBe(
     "文脈の計算"

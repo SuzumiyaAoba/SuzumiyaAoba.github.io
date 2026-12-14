@@ -3,7 +3,6 @@
 /* oxlint-disable jsx-a11y/prefer-tag-over-role -- SVGに図の役割と代替説明を与える。HTMLのimgでは操作に応じたベクトル図を表せない。 */
 
 import { useId, useState } from "react";
-import { Button } from "@/shared/ui/button";
 import { DemoFrame } from "./visual-frame";
 
 type Branch = "attention" | "mlp";
@@ -176,24 +175,24 @@ export function LlmBlockDemo() {
       description="GPT-2型のPre-LN構成にGPT-3 175Bの寸法を当てはめた図である。nはトークン数を表す。選択した経路の次元数を下表で確認できる。"
       label="Transformerブロックと残差接続の可視化"
     >
-      <fieldset className="flex flex-wrap gap-2">
+      <fieldset className="flex flex-wrap gap-x-5">
         <legend className="sr-only">確認する計算経路</legend>
-        <Button
+        <button
           type="button"
-          variant={branch === "attention" ? "default" : "outline"}
+          className="topic-chip"
           aria-pressed={branch === "attention"}
           onClick={() => setBranch("attention")}
         >
           Attentionの経路
-        </Button>
-        <Button
+        </button>
+        <button
           type="button"
-          variant={branch === "mlp" ? "default" : "outline"}
+          className="topic-chip"
           aria-pressed={branch === "mlp"}
           onClick={() => setBranch("mlp")}
         >
           MLPの経路
-        </Button>
+        </button>
       </fieldset>
       <BranchDiagram branch={branch} />
       <div className="space-y-2" aria-live="polite" aria-atomic="true">

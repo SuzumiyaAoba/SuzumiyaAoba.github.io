@@ -14,9 +14,10 @@ const html = await renderHtml(createElement(NotFound, { locale: "ja" }));
     <meta name="viewport" content="width=device-width" />
     <meta name="robots" content="noindex" />
     <title>404 | SuzumiyaAoba</title>
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&amp;family=IBM+Plex+Sans:wght@400;500;600;700&amp;family=Libre+Caslon+Text:ital,wght@0,400;0,700;1,400&amp;display=swap" />
     <GoogleAnalytics />
   </head>
-  <body>
+  <body class="font-sans antialiased">
     <Fragment set:html={html} />
     <script>import "@/shared/lib/presentation/islands/client";</script>
   </body>

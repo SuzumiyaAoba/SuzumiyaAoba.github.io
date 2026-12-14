@@ -93,17 +93,17 @@ export function GenerationInspector({
           <legend className="text-xs text-muted-foreground">
             追跡する位置（確率の予測には常に末尾を使う）
           </legend>
-          <div className="flex flex-wrap gap-2">
+          <div className="flex flex-wrap gap-x-5">
             {ids.map((tokenId, index) => (
-              <Button
+              <button
                 key={`position-${index + 1}`}
                 type="button"
-                variant={position === index ? "default" : "outline"}
+                className="topic-chip"
                 aria-pressed={position === index}
                 onClick={() => setPosition(index)}
               >
                 {index + 1}：{FLOW_VOCABULARY[tokenId]?.piece} · ID {tokenId}
-              </Button>
+              </button>
             ))}
           </div>
         </fieldset>
@@ -145,18 +145,18 @@ export function GenerationInspector({
         </div>
         <nav
           aria-label="データフローの計算段階"
-          className="flex flex-wrap gap-2"
+          className="flex flex-wrap gap-x-5"
         >
           {GENERATION_STAGES.map((stage, index) => (
-            <Button
+            <button
               key={stage.id}
               type="button"
-              variant={step === index ? "default" : "outline"}
+              className="topic-chip"
               aria-current={step === index ? "step" : undefined}
               onClick={() => chooseStep(index)}
             >
               {index + 1} {stage.label}
-            </Button>
+            </button>
           ))}
         </nav>
       </div>
@@ -171,20 +171,20 @@ export function GenerationInspector({
       </div>
 
       {current.id === "attention" && (
-        <fieldset className="flex flex-wrap gap-2">
+        <fieldset className="flex flex-wrap gap-x-5">
           <legend className="mb-2 text-xs text-muted-foreground">
             参照の重みを表示するヘッド（計算には両方使う）
           </legend>
           {[0, 1].map((index) => (
-            <Button
+            <button
               key={index}
               type="button"
-              variant={index === headIndex ? "default" : "outline"}
+              className="topic-chip"
               aria-pressed={index === headIndex}
               onClick={() => setHeadIndex(index)}
             >
               Head {index + 1}
-            </Button>
+            </button>
           ))}
         </fieldset>
       )}
@@ -262,7 +262,7 @@ export function GenerationInspector({
       />
 
       {current.id === "decode" && (
-        <div className="space-y-3 rounded-md border border-primary bg-primary/5 p-4">
+        <div className="space-y-3 rounded-md border border-foreground p-4">
           <p className="font-medium" data-flow-result>
             選択ID {selection.id} → {selection.piece}
             {selection.isEnd

@@ -1,5 +1,7 @@
 import { select } from "d3-selection";
 
+import { FALLBACK_SERIES_COLOR } from "./series-colors";
+
 type PatternShape = {
   tag: "line" | "circle" | "rect";
   paint: "stroke" | "fill";
@@ -69,7 +71,10 @@ export function appendChartPatterns(
     for (const shape of shapes) {
       const element = pattern
         .append(shape.tag)
-        .attr(shape.paint, colors[index % colors.length] ?? "#000");
+        .style(
+          shape.paint,
+          colors[index % colors.length] ?? FALLBACK_SERIES_COLOR
+        );
       for (const [name, value] of Object.entries(shape.attributes)) {
         element.attr(name, value);
       }

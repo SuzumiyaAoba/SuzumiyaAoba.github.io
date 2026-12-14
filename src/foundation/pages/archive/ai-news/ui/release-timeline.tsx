@@ -1,12 +1,5 @@
 import { Fragment } from "react";
-import {
-  ArrowLeft,
-  ArrowRight,
-  Group,
-  Ungroup,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { ArrowLeft, ArrowRight, ZoomIn, ZoomOut } from "lucide-react";
 import type { Locale } from "@/shared/lib/routing";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
@@ -189,12 +182,12 @@ export function ReleaseTimeline({
               )}
               {today && today >= range.start && today < range.end && (
                 <span
-                  className="pointer-events-none absolute top-full left-(--x) z-10 -translate-x-1/2 rounded-b bg-ai-accent-marker px-1.5 py-1 text-micro font-semibold text-ai-accent-marker-ink"
+                  className="pointer-events-none absolute top-full left-(--x) z-10 -translate-x-1/2 bg-background px-1.5 py-1 text-micro font-semibold text-ai-accent-ink"
                   style={{
                     "--x": `${timelinePosition(today, range)}%`,
                   }}
                 >
-                  {en ? "TODAY" : "今日"}
+                  {en ? "Today" : "今日"}
                 </span>
               )}
             </div>
@@ -207,7 +200,7 @@ export function ReleaseTimeline({
                     <div className="sticky left-0 z-20 flex w-(--series-w) shrink-0 items-center gap-2.5 border-r bg-background px-4 py-2.5">
                       <ProviderIcon
                         provider={release.provider}
-                        className="size-6 rounded-md"
+                        className="size-4"
                       />
                       <span className="text-xs font-semibold">
                         {providerLabel(release.provider, locale)}
@@ -228,12 +221,11 @@ export function ReleaseTimeline({
                     <span className="flex items-center gap-2 text-xs font-medium">
                       <ProviderIcon
                         provider={release.provider}
-                        className="size-6 rounded-lg"
-                        plain
+                        className="size-4"
                       />
                       {series}
                     </span>
-                    <span className="pl-8 text-mini text-muted-foreground">
+                    <span className="pl-6 text-mini text-muted-foreground">
                       {dates.size}
                       {en ? " release dates" : " 回のリリース"}
                     </span>
@@ -469,22 +461,17 @@ function TimelineControls({
           </Button>
         </div>
         <div className="flex min-w-0 flex-wrap items-center gap-3">
-          <Button
-            variant={grouped ? "secondary" : "flat"}
-            size="xl"
+          <button
+            type="button"
+            className="topic-chip"
             aria-pressed={grouped}
             onClick={() => {
               popover.dismiss();
               setGrouped(!grouped);
             }}
           >
-            {grouped ? (
-              <Group aria-hidden="true" />
-            ) : (
-              <Ungroup aria-hidden="true" />
-            )}
             {en ? "Group by series" : "系列でグループ化"}
-          </Button>
+          </button>
           <fieldset
             aria-label={en ? "Timeline zoom" : "時間軸の表示倍率"}
             className="flex min-w-0 flex-wrap items-center gap-1.5"
@@ -520,14 +507,14 @@ function TimelineControls({
             >
               <ZoomIn aria-hidden="true" />
             </Button>
-            <Button
-              variant={zoom === "fit" ? "secondary" : "flat"}
-              size="xl"
+            <button
+              type="button"
+              className="topic-chip ml-3"
               aria-pressed={zoom === "fit"}
               onClick={() => setZoom("fit")}
             >
               {en ? "Fit all dates" : "全期間を表示"}
-            </Button>
+            </button>
           </fieldset>
         </div>
       </div>

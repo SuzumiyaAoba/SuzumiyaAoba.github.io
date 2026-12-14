@@ -176,7 +176,7 @@ function spectrum(values: Float32Array, size: number) {
 export const demo: DemoModule = {
   alt: "ふつうの乱数（白色雑音）と、ブルーノイズを並べて比べるデモ。ブルーノイズは、近い所に同じような値が固まらないよう、細かい粒がまんべんなく散らばった乱数の表で、周波数で見ると低い周波数（大きなむら）がほとんどない。グラデーションを白と黒の点だけで表す（ディザ）と、白色雑音はざらざらしたむらが目立つが、ブルーノイズは細かく均一に見える。毎フレーム値をずらして時間方向にも平均すると、ブルーノイズの方が少ないフレーム数で正しい色に近づく。",
   camera: { position: [0, 0, 11], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "select",

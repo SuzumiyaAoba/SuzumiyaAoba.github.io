@@ -58,19 +58,14 @@ export function ToolHeader({
       )}
       {...props}
     >
-      <span className="flex min-w-0 items-center gap-2">
-        <Icon icon="lucide:wrench" className="size-3.5" />
-        <span className="truncate">{title}</span>
-      </span>
+      <span className="min-w-0 truncate">{title}</span>
       <span className="flex items-center gap-2">
         <span
           className={cn(
-            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase",
+            "inline-flex items-center gap-1",
             state === "output-error"
-              ? "bg-destructive/10 text-destructive"
-              : state === "output-available"
-                ? "bg-success/10 text-success"
-                : "bg-muted text-muted-foreground"
+              ? "text-destructive"
+              : "text-muted-foreground"
           )}
         >
           <Icon
@@ -113,7 +108,7 @@ export function ToolInput({ className, input, ...props }: ToolInputProps) {
 
   return (
     <div className={cn("space-y-1.5 text-xs", className)} {...props}>
-      <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+      <p className="text-label font-semibold text-muted-foreground">
         Parameters
       </p>
       <pre className="overflow-x-auto rounded-md bg-muted/70 px-1 py-2 text-xs leading-5 text-foreground">
@@ -147,7 +142,7 @@ export function ToolOutput({
 
   return (
     <div className={cn("space-y-1.5 text-xs", className)} {...props}>
-      <p className="text-[11px] font-semibold tracking-wide text-muted-foreground uppercase">
+      <p className="text-label font-semibold text-muted-foreground">
         {errorText ? "Error" : "Result"}
       </p>
       {errorText ? <p className="text-destructive">{errorText}</p> : null}

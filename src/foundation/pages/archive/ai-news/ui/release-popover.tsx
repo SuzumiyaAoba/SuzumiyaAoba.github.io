@@ -9,7 +9,7 @@ import {
 } from "react";
 import type { ButtonHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
-import { Pin, X } from "lucide-react";
+import { X } from "lucide-react";
 import type { Locale } from "@/shared/lib/routing";
 import { cn } from "@/shared/lib/utils";
 import { formatReleaseDate } from "../model/release-calendar";
@@ -281,7 +281,7 @@ function ReleasePopover({
       tabIndex={active.pinned ? -1 : undefined}
       data-pagefind-ignore
       className={cn(
-        "font-noto fixed top-(--pp-y) left-(--pp-x) z-[60] flex max-h-[min(40rem,calc(100dvh-24px))] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border bg-popover [overflow-wrap:anywhere] text-popover-foreground shadow-xl focus-visible:outline-2 focus-visible:outline-ring",
+        "font-noto fixed top-(--pp-y) left-(--pp-x) z-[60] flex max-h-[min(40rem,calc(100dvh-24px))] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-xl border bg-popover [overflow-wrap:anywhere] text-popover-foreground shadow-lg focus-visible:outline-2 focus-visible:outline-ring",
         active.pinned ? "w-[26rem]" : "pointer-events-none w-72 p-4 text-xs"
       )}
       style={{
@@ -298,7 +298,7 @@ function ReleasePopover({
             active={active}
             onClose={onClose}
           />
-          <div className="min-h-0 space-y-3 overflow-y-auto overscroll-contain p-3">
+          <div className="min-h-0 divide-y overflow-y-auto overscroll-contain">
             {active.releases.length > 0 ? (
               active.releases.map((release) => (
                 <ReleaseCard
@@ -377,11 +377,7 @@ function ReleaseTooltip({
     <div className="space-y-2">
       <div className="flex items-center gap-2">
         {providers.map((provider) => (
-          <ProviderIcon
-            key={provider}
-            provider={provider}
-            className="size-7 rounded-lg"
-          />
+          <ProviderIcon key={provider} provider={provider} className="size-5" />
         ))}
         <p className="text-muted-foreground">
           {dateLabel}
@@ -427,10 +423,6 @@ function PinnedReleaseHeader({
   return (
     <div className="flex shrink-0 items-start justify-between gap-3 border-b p-4">
       <div className="min-w-0 space-y-1">
-        <p className="flex items-center gap-1.5 text-label text-muted-foreground">
-          <Pin className="size-3" aria-hidden="true" />
-          {en ? "Release details" : "リリースの詳細"}
-        </p>
         <h2 id={`${id}-title`} className="text-sm font-semibold">
           {dateLabel}
           {active.series && ` · ${active.series}`}

@@ -236,11 +236,7 @@ export function ClerkTOCItems({
   }, [items]);
 
   if (items.length === 0) {
-    return (
-      <div className="rounded-lg border bg-card p-3 text-xs text-muted-foreground">
-        {emptyText}
-      </div>
-    );
+    return <p className="text-xs text-muted-foreground">{emptyText}</p>;
   }
 
   return (

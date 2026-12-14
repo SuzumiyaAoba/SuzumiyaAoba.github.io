@@ -127,7 +127,7 @@ type ChartConfig = {
   yAxisMax?: number; // Y軸の最大値（デフォルト: 100）
   yAxisLabel?: string; // Y軸のラベル（デフォルト: "%"）
   startYear?: number; // 開始年（デフォルト: 2006）
-  colors?: string[]; // カスタムカラーパレット（デフォルト: d3.schemeCategory10）
+  colors?: string[]; // カスタムカラーパレット（デフォルト: サイトのグラフ色 --chart-1..5 と墨。series-colors.ts）
 };
 ```
 

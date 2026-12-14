@@ -1,16 +1,12 @@
 import { useMemo } from "react";
-import { cn } from "@/shared/lib/utils";
 import type { BenchmarkDataset } from "../model/schema";
 import type { ResultFilters } from "../model/comparison";
 import { createResultFilter } from "../model/comparison";
 import { createScoresOverview } from "../model/overview";
 import { formatScore } from "../model/score";
 
-const rankHighlights = [
-  { label: "1位", className: "bg-success/30" },
-  { label: "2位", className: "bg-success/20" },
-  { label: "3位", className: "bg-success/10" },
-] as const;
+/** 上位 3 位は地の色ではなく、順位の文字と太字で示す。 */
+const RANK_LABELS = ["1位", "2位", "3位"] as const;
 
 export function ScoresOverview({
   dataset,
@@ -31,21 +27,6 @@ export function ScoresOverview({
       <summary className="cursor-pointer py-4 text-sm font-medium">
         ベンチマーク横断のスコア一覧（{rows.length} モデル）
       </summary>
-      <div className="flex flex-wrap items-center gap-3 pb-4 text-xs">
-        <ul className="flex gap-2" aria-label="スコアの背景色の凡例">
-          {rankHighlights.map((highlight) => (
-            <li
-              key={highlight.label}
-              className={cn(
-                "rounded-sm px-2 py-1 font-medium",
-                highlight.className
-              )}
-            >
-              {highlight.label}
-            </li>
-          ))}
-        </ul>
-      </div>
       <section
         className="benchmark-table-scroll pb-4 focus-visible:outline-2 focus-visible:outline-ring"
         aria-label="ベンチマーク横断のスコア一覧"
@@ -103,29 +84,26 @@ export function ScoresOverview({
                       : overview.ranksByBenchmark
                           .get(benchmark.id)
                           ?.get(result.score);
-                  const highlight =
-                    rank === undefined ? undefined : rankHighlights[rank - 1];
+                  const rankLabel =
+                    rank === undefined ? undefined : RANK_LABELS[rank - 1];
                   return (
                     <td
                       key={benchmark.id}
-                      className={cn(
-                        "px-3 py-3 text-right font-mono tabular-nums",
-                        highlight?.className
-                      )}
+                      className="px-3 py-3 text-right font-mono tabular-nums"
                     >
                       {result === undefined ? (
                         <span className="text-muted-foreground">未掲載</span>
                       ) : (
                         <>
                           <span className="flex items-baseline justify-end gap-2">
-                            {highlight && (
+                            {rankLabel && (
                               <span className="font-sans text-mini font-medium">
-                                {highlight.label}
+                                {rankLabel}
                               </span>
                             )}
                             <span
                               className={
-                                highlight ? "font-semibold" : undefined
+                                rankLabel ? "font-semibold" : undefined
                               }
                             >
                               {formatScore(result.score, benchmark.scoreType)}

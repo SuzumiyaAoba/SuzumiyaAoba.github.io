@@ -39,12 +39,12 @@ export function ContactPageContent({ locale }: ContactPageContentProps) {
         </header>
 
         <section>
-          <div className="mx-auto max-w-3xl overflow-hidden rounded-lg border border-rule bg-card">
+          <div className="mx-auto max-w-3xl">
             <iframe
               // Google フォームの埋め込みは allow-scripts + allow-same-origin が必須。
               // react-doctor-disable-next-line iframe-missing-sandbox
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
-              title="Contact form"
+              title={locale === "en" ? "Contact form" : "お問い合わせフォーム"}
               src="https://docs.google.com/forms/d/e/1FAIpQLSeXOZA4Mriinisf4yXq8Y9XxfiSNvWjF_qhg5qFYY8af85bfQ/viewform?embedded=true"
               className="h-[1000px] w-full border-0"
             >

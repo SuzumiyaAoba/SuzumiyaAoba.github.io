@@ -8,35 +8,30 @@ const baseProviderStyles = {
   OpenAI: {
     icon: "logos:openai-icon",
     dot: "bg-provider-openai",
-    badge: "bg-provider-openai-soft text-provider-openai-ink",
     border: "border-provider-openai-border",
     ink: "text-provider-openai-ink",
   },
   Anthropic: {
     icon: "material-icon-theme:claude",
     dot: "bg-provider-anthropic",
-    badge: "bg-provider-anthropic-soft text-provider-anthropic-ink",
     border: "border-provider-anthropic-border",
     ink: "text-provider-anthropic-ink",
   },
   Google: {
     icon: "logos:google-icon",
     dot: "bg-provider-google",
-    badge: "bg-provider-google-soft text-provider-google-ink",
     border: "border-provider-google-border",
     ink: "text-provider-google-ink",
   },
   DeepSeek: {
     icon: "ri:deepseek-fill",
     dot: "bg-provider-deepseek",
-    badge: "bg-provider-deepseek-soft text-provider-deepseek-ink",
     border: "border-provider-deepseek-border",
     ink: "text-provider-deepseek-ink",
   },
   Other: {
     icon: null,
     dot: "bg-provider-other",
-    badge: "bg-provider-other-soft text-provider-other-ink",
     border: "border-provider-other-border",
     ink: "text-provider-other-ink",
   },
@@ -82,20 +77,18 @@ export const providerStyles = {
   {
     icon: string | null;
     dot: string;
-    badge: string;
     border: string;
     ink: string;
   }
 >;
 
+/** 提供元のロゴ。色付きの箱には入れず、ロゴだけを名前の横に置く。 */
 export function ProviderIcon({
   provider,
   className,
-  plain = false,
 }: {
   provider: Provider;
   className?: string;
-  plain?: boolean;
 }) {
   const style = providerStyles[provider];
   return (
@@ -103,15 +96,14 @@ export function ProviderIcon({
       aria-hidden="true"
       data-provider-icon={provider}
       className={cn(
-        "inline-flex size-9 shrink-0 items-center justify-center rounded-xl",
-        !plain && style.badge,
+        "inline-flex size-5 shrink-0 items-center justify-center",
         className
       )}
     >
       {style.icon ? (
-        <Icon icon={style.icon} className="h-[60%] w-[60%]" aria-hidden />
+        <Icon icon={style.icon} className="size-full" aria-hidden />
       ) : (
-        <Boxes className="h-[60%] w-[60%]" aria-hidden="true" />
+        <Boxes className="size-full" aria-hidden="true" />
       )}
     </span>
   );

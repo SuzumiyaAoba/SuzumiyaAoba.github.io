@@ -125,7 +125,7 @@ export const demo: DemoModule = {
     orbit: false,
     fov: 40,
   },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "select",

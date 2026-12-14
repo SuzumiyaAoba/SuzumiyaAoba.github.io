@@ -18,7 +18,7 @@ export default async function Image({
   const { slug } = await params;
   const note = await getNoteSummary(slug, { locale: "ja", fallback: true });
   return await renderContentOpengraphImage({
-    eyebrow: "ノート",
+    kind: "ノート",
     title: note?.frontmatter.title || slug,
     tags: note?.frontmatter.tags ?? [],
   });

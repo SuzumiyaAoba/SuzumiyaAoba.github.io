@@ -2,7 +2,6 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import type { KeyboardEvent } from "react";
-import { Button } from "@/shared/ui/button";
 import type { Locale } from "@/shared/lib/routing";
 import { audioEquipment } from "@/shared/ui/audio/definitions/equipment";
 import { EquipmentArticle } from "./equipment-article";
@@ -68,14 +67,12 @@ export function EquipmentTabs({ locale }: { locale: Locale }) {
       <p id={`${id}-label`} className="section-label">
         {locale === "ja" ? "製品ごとのモデル" : "Individual products"}
       </p>
-      <div
-        role="tablist"
-        aria-labelledby={`${id}-label`}
-        className="flex flex-wrap gap-1.5"
-      >
+      <div role="tablist" aria-labelledby={`${id}-label`} className="line-tabs">
         {audioEquipment.map((equipment, index) => (
-          <Button
+          <button
             key={equipment.id}
+            type="button"
+            className="line-tab"
             ref={(button) => {
               if (button) {
                 buttons.current.set(equipment.id, button);
@@ -88,8 +85,6 @@ export function EquipmentTabs({ locale }: { locale: Locale }) {
             aria-controls={`${id}-panel`}
             aria-selected={selected === equipment.id}
             tabIndex={focused === equipment.id ? 0 : -1}
-            variant={selected === equipment.id ? "secondary" : "outline"}
-            size="sm"
             onFocus={() => setFocused(equipment.id)}
             onKeyDown={(event) => moveFocus(event, index)}
             onClick={() => {
@@ -98,7 +93,7 @@ export function EquipmentTabs({ locale }: { locale: Locale }) {
             }}
           >
             {equipment.name}
-          </Button>
+          </button>
         ))}
       </div>
       <div
@@ -108,11 +103,7 @@ export function EquipmentTabs({ locale }: { locale: Locale }) {
         tabIndex={0}
       >
         {selectedEquipment && (
-          <EquipmentArticle
-            equipment={selectedEquipment}
-            index={selectedIndex}
-            locale={locale}
-          />
+          <EquipmentArticle equipment={selectedEquipment} locale={locale} />
         )}
       </div>
     </section>

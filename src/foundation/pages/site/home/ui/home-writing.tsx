@@ -39,7 +39,7 @@ export function HomeWriting({
   const [lead, ...rest] = toPostIndexEntries(latestPosts, locale);
   const hrefOf = (post: PostIndexEntry) =>
     toLocalePath(`/blog/post/${post.slug}`, locale);
-  // カテゴリと同じ名前のタグは見出し上の分類と重なるため省く。
+  // カテゴリと同じ名前のタグは、日付の横の分類と重なるため省く。
   const leadTags = (lead?.tags ?? [])
     .filter((tag) => tag !== lead?.category)
     .slice(0, LEAD_TAG_LIMIT);
@@ -54,14 +54,13 @@ export function HomeWriting({
         <h2 id="writing-title" className="section-title">
           {t("最新の記事", "Latest articles")}
         </h2>
-        <a href={toLocalePath("/blog", locale)} className="arrow-link">
-          {t(`すべての記事（${postCount}）`, `All ${postCount} articles`)}
+        <a href={toLocalePath("/blog", locale)} className="line-link">
+          {t(`記事の一覧（${postCount}）`, `Article list (${postCount})`)}
         </a>
       </div>
       {lead ? (
         <div className="home-latest">
           <article className="home-lead">
-            <EntryMeta post={lead} locale={locale} />
             <h3 className="home-lead-title">
               <a href={hrefOf(lead)} className="stretched-link">
                 {lead.title}
@@ -70,6 +69,7 @@ export function HomeWriting({
             {lead.description ? (
               <p className="home-lead-description">{lead.description}</p>
             ) : null}
+            <EntryMeta post={lead} locale={locale} />
             {leadTags.length > 0 ? (
               <ul className="home-lead-tags" aria-label={t("タグ", "Tags")}>
                 {leadTags.map((tag) => (
@@ -92,12 +92,12 @@ export function HomeWriting({
               {rest.map((post) => (
                 <li key={post.slug}>
                   <article className="home-entry">
-                    <EntryMeta post={post} locale={locale} />
                     <h3 className="home-entry-title">
                       <a href={hrefOf(post)} className="stretched-link">
                         {post.title}
                       </a>
                     </h3>
+                    <EntryMeta post={post} locale={locale} />
                   </article>
                 </li>
               ))}

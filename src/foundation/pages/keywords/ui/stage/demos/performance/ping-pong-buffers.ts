@@ -34,7 +34,7 @@ function makeTexture(pixels: Uint8Array) {
 export const demo: DemoModule = {
   alt: "前の状態を読みながら次の状態を書く計算で、読み元と書き先の 2 枚のバッファを毎回入れ替えるピンポンバッファのデモ。ライフゲームでは、各セルの次の状態を、周りの 8 つのセルの今の状態から決める。2 枚のバッファを使えば、全部のセルが同じ「今の状態」を読めるので、グライダー（斜めに進む形）が正しく進む。1 枚をその場で書き換えると、先に更新した隣のセルの「次の状態」を読んでしまい、形が崩れていく。右の 2 枚の小さな図で、どちらを読み（青）、どちらに書いているか（黄）がわかる。",
   camera: { position: [0, 0, 11.5], target: [0, 0, 0], fov: 42, orbit: false },
-  studio: { floor: false, fog: false, background: "#0a0f17" },
+  studio: { floor: false, fog: false, background: "#131211" },
   controls: [
     {
       type: "select",

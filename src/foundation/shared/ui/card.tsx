@@ -3,14 +3,14 @@ import * as React from "react";
 import { cn } from "@/shared/lib/utils";
 
 /**
- * カードのバリアント設定
+ * カードのバリアント設定。
+ * 影や角丸で面を浮かせず、罫線か紙の地色の差だけで囲む。
  */
 const cardVariants = {
   default: "",
-  soft: "border-transparent bg-card/40 shadow-none",
-  muted: "border-transparent bg-muted/40 shadow-none",
-  interactive:
-    "border-transparent bg-card/40 shadow-none transition-colors hover:bg-muted/20",
+  soft: "border-rule",
+  muted: "border-transparent bg-surface",
+  interactive: "transition-colors hover:border-rule-ink",
 } as const;
 
 type CardVariant = keyof typeof cardVariants;
@@ -28,7 +28,7 @@ function Card({
     <div
       data-slot="card"
       className={cn(
-        "rounded-xl border bg-card text-card-foreground shadow-xs",
+        "border border-rule-strong text-card-foreground",
         cardVariants[variant],
         className
       )}

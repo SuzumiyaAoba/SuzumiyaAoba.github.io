@@ -51,7 +51,6 @@
   --color-rule-ink: var(--rule-ink);
   --color-subtle-foreground: var(--subtle-foreground);
   --color-code-surface: var(--code-surface);
-  --color-mark: var(--mark);
   --color-callout-surface: var(--callout-surface);
   --color-callout-info: var(--callout-info);
   --color-callout-success: var(--callout-success);
@@ -66,30 +65,22 @@
   --color-column-surface: var(--column-surface);
   --color-column-ink: var(--column-ink);
   --color-ai-accent: var(--ai-accent);
-  --color-ai-accent-soft: var(--ai-accent-soft);
   --color-ai-accent-ink: var(--ai-accent-ink);
   --color-ai-accent-on-solid: var(--ai-accent-on-solid);
-  --color-ai-accent-marker: var(--ai-accent-marker);
-  --color-ai-accent-marker-ink: var(--ai-accent-marker-ink);
   --color-ai-accent-line: var(--ai-accent-line);
   --color-provider-openai: var(--provider-openai);
-  --color-provider-openai-soft: var(--provider-openai-soft);
   --color-provider-openai-ink: var(--provider-openai-ink);
   --color-provider-openai-border: var(--provider-openai-border);
   --color-provider-anthropic: var(--provider-anthropic);
-  --color-provider-anthropic-soft: var(--provider-anthropic-soft);
   --color-provider-anthropic-ink: var(--provider-anthropic-ink);
   --color-provider-anthropic-border: var(--provider-anthropic-border);
   --color-provider-google: var(--provider-google);
-  --color-provider-google-soft: var(--provider-google-soft);
   --color-provider-google-ink: var(--provider-google-ink);
   --color-provider-google-border: var(--provider-google-border);
   --color-provider-deepseek: var(--provider-deepseek);
-  --color-provider-deepseek-soft: var(--provider-deepseek-soft);
   --color-provider-deepseek-ink: var(--provider-deepseek-ink);
   --color-provider-deepseek-border: var(--provider-deepseek-border);
   --color-provider-other: var(--provider-other);
-  --color-provider-other-soft: var(--provider-other-soft);
   --color-provider-other-ink: var(--provider-other-ink);
   --color-provider-other-border: var(--provider-other-border);
   --color-bit-muted: var(--bit-muted);
@@ -112,8 +103,6 @@
   --text-micro: 0.5625rem;
   --text-mini: 0.625rem;
   --text-label: 0.6875rem;
-  --tracking-eyebrow: 0.08em;
-  --tracking-overlay: 0.36em;
   /* 面を浮かせる影は使わない。重なりを示す必要があるポップオーバー類だけ輪郭の濃い影を残す。 */
   --shadow-2xs: 0 0 #0000;
   --shadow-xs: 0 0 #0000;
@@ -122,16 +111,12 @@
   --shadow-lg: 0 1px 0 rgb(0 0 0 / 0.04), 0 18px 36px -18px rgb(0 0 0 / 0.32);
 }
 
-/* 目次・補足などの小さな見出しラベル。本の「目　次」のように明朝で字間を大きく空けて置く。 */
+/* 目次・仕様などの小さな見出し。明朝の太字にし、字間は空けない。 */
 @utility section-label {
   font-family: var(--font-display);
-  font-size: var(--text-xs);
+  font-size: var(--text-sm);
   font-weight: 700;
-  letter-spacing: 0.4em;
   color: var(--foreground);
-  &:lang(en) {
-    letter-spacing: 0.08em;
-  }
 }
 
 @utility benchmark-table-scroll {
@@ -293,12 +278,7 @@
   aspect-ratio: 1 / 1;
   overflow: hidden;
   border: 1px solid var(--rule);
-  border-radius: var(--radius-xl);
-  background: radial-gradient(
-    ellipse at 50% 35%,
-    var(--background),
-    var(--surface)
-  );
+  background: var(--surface);
   @media (width >= 40rem) {
     aspect-ratio: 16 / 9;
   }
@@ -332,7 +312,10 @@
   text-align: center;
 }
 
-/* キーワードの Three.js ステージ。サイトのテーマに関係なく暗い撮影台として表示する。 */
+/*
+ * キーワードの Three.js ステージ。サイトのテーマに関係なく暗い撮影台として表示する。
+ * 地は夜の配色と同じ墨、文字は生成り。紺やシアンの「画面の中の宇宙」には寄せない。
+ */
 @utility keyword-stage {
   position: relative;
   isolation: isolate;
@@ -340,9 +323,9 @@
   aspect-ratio: 4 / 3;
   overflow: hidden;
   border-radius: var(--radius);
-  background: #0a0f17;
+  background: #131211;
   box-shadow: 0 0 0 1px color-mix(in oklch, var(--rule-ink) 85%, transparent);
-  color: #e8eef6;
+  color: #e9e5df;
   @media (width >= 40rem) {
     aspect-ratio: 16 / 9;
   }
@@ -351,20 +334,19 @@
   }
 }
 
-/* ステージ上の半透明パネル（説明文・凡例・数値）。 */
+/* ステージ上の注記（説明文・凡例・数値）。すりガラスにせず、墨の地に置く。 */
 @utility keyword-stage-hud {
   border-radius: calc(var(--radius) - 2px);
-  border: 1px solid rgb(255 255 255 / 0.08);
-  background: rgb(9 14 22 / 0.66);
-  backdrop-filter: blur(8px);
+  border: 1px solid rgb(233 229 223 / 0.14);
+  background: rgb(19 18 17 / 0.9);
   padding: 0.4rem 0.65rem;
   font-size: 0.75rem;
   line-height: 1.5;
-  color: #e8eef6;
+  color: #e9e5df;
 }
 
 @utility keyword-stage-muted {
-  color: #8f9eb3;
+  color: #a39e96;
 }
 
 @utility keyword-stage-icon-button {
@@ -373,17 +355,16 @@
   width: 2.25rem;
   height: 2.25rem;
   border-radius: calc(var(--radius) - 2px);
-  border: 1px solid rgb(255 255 255 / 0.1);
-  background: rgb(9 14 22 / 0.66);
-  backdrop-filter: blur(8px);
-  color: #e8eef6;
+  border: 1px solid rgb(233 229 223 / 0.16);
+  background: rgb(19 18 17 / 0.9);
+  color: #e9e5df;
   cursor: pointer;
   transition: background-color var(--duration-fast, 120ms);
   &:hover {
-    background: rgb(40 52 70 / 0.85);
+    background: #2e2c29;
   }
   &:focus-visible {
-    outline: 2px solid #3fd6c6;
+    outline: 2px solid #ff6a48;
     outline-offset: 2px;
   }
   &:disabled {
@@ -400,7 +381,7 @@
   padding: 1.5rem;
   text-align: center;
   font-size: 0.875rem;
-  color: #8f9eb3;
+  color: #a39e96;
 }
 
 @utility keyword-stage-range {
@@ -423,8 +404,8 @@
   width: 2.25rem;
   height: 1.25rem;
   border-radius: 999px;
-  background: var(--muted);
-  box-shadow: inset 0 0 0 1px var(--border);
+  background: transparent;
+  box-shadow: inset 0 0 0 1px var(--rule-ink);
   transition: background-color var(--duration-fast, 120ms);
   &[data-checked="true"] {
     background: var(--brand);
@@ -439,36 +420,13 @@
   width: 1rem;
   height: 1rem;
   border-radius: 999px;
-  background: var(--background);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
-  transition: transform var(--duration-fast, 120ms);
+  background: var(--muted-foreground);
+  transition:
+    transform var(--duration-fast, 120ms),
+    background-color var(--duration-fast, 120ms);
   [data-checked="true"] > & {
     transform: translateX(1rem);
-  }
-}
-
-@utility keyword-stage-segment {
-  flex: 1 1 auto;
-  min-height: 2rem;
-  border-radius: calc(var(--radius) - 4px);
-  padding: 0.25rem 0.625rem;
-  font-size: 0.8125rem;
-  color: var(--muted-foreground);
-  cursor: pointer;
-  transition:
-    background-color var(--duration-fast, 120ms),
-    color var(--duration-fast, 120ms);
-  &:hover {
-    color: var(--foreground);
-  }
-  &[data-selected="true"] {
     background: var(--background);
-    color: var(--foreground);
-    box-shadow: 0 1px 2px rgb(0 0 0 / 0.12);
-  }
-  &:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: 1px;
   }
 }
 
@@ -568,13 +526,12 @@
   --rule-strong: #c9c4bc;
   --rule-ink: #161514;
   --code-surface: #f4f3f0;
-  /* 蛍光ペンの黄。強調（em）にだけ使う。 */
-  --mark: #f4e4a2;
   --callout-surface: #f4f3f0;
-  --callout-info: #2f5574;
-  --callout-success: #3c6646;
-  --callout-warning: #8a6417;
-  --callout-error: #b3261e;
+  /* 囲み記事の角印。補足は墨、注意と警告は朱。青や緑の色分けはしない。 */
+  --callout-info: #161514;
+  --callout-success: #161514;
+  --callout-warning: #c8361c;
+  --callout-error: #c8361c;
   --chart-1: oklch(0.6 0.19 35);
   --chart-2: oklch(0.55 0.09 200);
   --chart-3: oklch(0.38 0.05 250);
@@ -614,31 +571,23 @@
   --column-ink: #5c4a2a;
   /* AIニュースの強調（今日・選択・間隔）。サイトの朱に合わせる。 */
   --ai-accent: #c8361c;
-  --ai-accent-soft: #fbe8e2;
   --ai-accent-ink: #9a2a15;
   --ai-accent-on-solid: #ffffff;
-  --ai-accent-marker: #f4b6a6;
-  --ai-accent-marker-ink: #6e1d0e;
   --ai-accent-line: rgb(200 54 28 / 35%);
   /* AIニュースのプロバイダー色。各社の色を墨に寄せて彩度を落とす。 */
   --provider-openai: #2f7a5c;
-  --provider-openai-soft: #eaf3ee;
   --provider-openai-ink: #23604a;
   --provider-openai-border: #b9d6c7;
   --provider-anthropic: #b8582f;
-  --provider-anthropic-soft: #f8ece4;
   --provider-anthropic-ink: #8f4322;
   --provider-anthropic-border: #e6c4b1;
   --provider-google: #3a62a8;
-  --provider-google-soft: #ebf0f8;
   --provider-google-ink: #2c4d86;
   --provider-google-border: #c3d1e8;
   --provider-deepseek: #5b55a8;
-  --provider-deepseek-soft: #eeedf8;
   --provider-deepseek-ink: #47428a;
   --provider-deepseek-border: #cfcce9;
   --provider-other: #6b6760;
-  --provider-other-soft: #f2f1ee;
   --provider-other-ink: #46433e;
   --provider-other-border: #dcd8d1;
   /* ASCII コード表のビット桁色 */
@@ -708,12 +657,11 @@
   --rule-strong: #4a4640;
   --rule-ink: #9e998f;
   --code-surface: #1a1918;
-  --mark: #5a4a1e;
   --callout-surface: #1a1918;
-  --callout-info: #8fb3d1;
-  --callout-success: #9cc2a3;
-  --callout-warning: #d9b46a;
-  --callout-error: #f2857a;
+  --callout-info: #e9e5df;
+  --callout-success: #e9e5df;
+  --callout-warning: #ff6a48;
+  --callout-error: #ff6a48;
   --chart-1: oklch(0.7 0.17 35);
   --chart-2: oklch(0.7 0.09 200);
   --chart-3: oklch(0.78 0.04 250);
@@ -747,30 +695,22 @@
   --column-surface: #1a1918;
   --column-ink: #d5c39c;
   --ai-accent: #ff6a48;
-  --ai-accent-soft: #2c1712;
   --ai-accent-ink: #ff9a80;
   --ai-accent-on-solid: #131211;
-  --ai-accent-marker: #ff9a80;
-  --ai-accent-marker-ink: #3a1209;
   --ai-accent-line: rgb(255 106 72 / 40%);
   --provider-openai: #7cc3a2;
-  --provider-openai-soft: #15241e;
   --provider-openai-ink: #a5d9c0;
   --provider-openai-border: #2b4a3d;
   --provider-anthropic: #e39a74;
-  --provider-anthropic-soft: #2a1a12;
   --provider-anthropic-ink: #f0bea3;
   --provider-anthropic-border: #5a3624;
   --provider-google: #8fadde;
-  --provider-google-soft: #161c28;
   --provider-google-ink: #b9cdee;
   --provider-google-border: #2f3d58;
   --provider-deepseek: #a8a3e0;
-  --provider-deepseek-soft: #1c1a2c;
   --provider-deepseek-ink: #cac6f0;
   --provider-deepseek-border: #3b3760;
   --provider-other: #a39e96;
-  --provider-other-soft: #22201e;
   --provider-other-ink: #cfcac2;
   --provider-other-border: #3a3733;
   --bit-muted: #7a756e;
@@ -921,7 +861,7 @@
   .page-heading:has(> :nth-child(2))::after {
     grid-column: 1;
   }
-  .page-heading .arrow-link {
+  .page-heading .line-link {
     margin-top: 0.75rem;
   }
   .page-heading > :nth-child(2) {
@@ -1034,21 +974,29 @@
   .prose strong {
     @apply font-bold;
   }
-  /* 和文の斜体は崩れて読みにくいため、蛍光ペン風の淡い下線で強調する。 */
+  /* 強調は和文を傍点（朱の胡麻点）、欧文を斜体で組む。和文の斜体は崩れて読みにくいため使わない。
+     文字の種類は CSS で見分けられないため、em の中の欧文の連なりには rehype-emphasis-script が印を付ける。
+     英語版のページでも和文の強調は傍点にするため、:lang(en) では切り替えない。 */
   .prose em {
     font-style: normal;
-    background: linear-gradient(transparent 60%, var(--mark) 60%);
+    -webkit-text-emphasis: filled sesame var(--brand);
+    text-emphasis: filled sesame var(--brand);
   }
-  .prose :lang(en) em {
+  .prose em .emphasis-latin {
     font-style: italic;
-    background: none;
+    -webkit-text-emphasis: none;
+    text-emphasis: none;
+  }
+  .prose em :is(code, kbd) {
+    -webkit-text-emphasis: none;
+    text-emphasis: none;
   }
   .prose del {
     @apply text-muted-foreground line-through;
   }
   .prose mark {
     @apply rounded-sm px-0.5 text-inherit;
-    background: var(--mark);
+    background: color-mix(in oklch, var(--foreground) 12%, transparent);
   }
   .prose ul,
   .prose ol {
@@ -1330,7 +1278,7 @@
   }
 
   /*
-   * 囲み記事（注意・補足など）。細い罫で囲み、種類は題の前の角印の色で示す。
+   * 囲み記事（注意・補足など）。細い罫で囲み、題の前に墨か朱の角印を置く。
    */
   .callout,
   .inline-label {
@@ -1467,9 +1415,6 @@
     display: inline-flex;
     align-items: center;
     gap: 0.375rem;
-    padding: 0.0625rem 0.5rem;
-    border: 1px solid var(--rule-strong);
-    border-radius: var(--radius-sm);
     font-size: 0.75rem;
     font-weight: 600;
     line-height: 1.6;
@@ -1523,10 +1468,10 @@
   right: 12px;
   width: 30%;
   aspect-ratio: 16 / 9;
-  border: 1px solid rgb(255 255 255 / 0.4);
-  border-radius: 6px;
+  border: 1px solid rgb(233 229 223 / 0.4);
+  border-radius: 2px;
   padding: 0.3rem 0.5rem;
-  color: #e8eef6;
+  color: #e9e5df;
   font-family: var(--font-ui), system-ui, sans-serif;
   font-size: 0.6875rem;
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.8);
@@ -1534,11 +1479,10 @@
 
 .keyword-stage-graph {
   padding: 0.45rem 0.6rem 0.35rem;
-  border-radius: 0.5rem;
-  border: 1px solid rgb(255 255 255 / 0.08);
-  background: rgb(9 14 22 / 0.72);
-  backdrop-filter: blur(8px);
-  color: #8f9eb3;
+  border-radius: 2px;
+  border: 1px solid rgb(233 229 223 / 0.14);
+  background: rgb(19 18 17 / 0.9);
+  color: #a39e96;
   font-family: var(--font-ui), system-ui, sans-serif;
   font-size: 0.6875rem;
   line-height: 1.3;
@@ -1576,10 +1520,10 @@
 
 /* Three.js の CSS2DRenderer が配置する 3D ラベル。 */
 .keyword-stage-label {
-  --label-color: #e8eef6;
+  --label-color: #e9e5df;
   padding: 0.125rem 0.45rem;
-  border-radius: 0.375rem;
-  background: rgb(9 14 22 / 0.72);
+  border-radius: 2px;
+  background: rgb(19 18 17 / 0.82);
   border: 1px solid color-mix(in srgb, var(--label-color) 35%, transparent);
   color: var(--label-color);
   font-family: var(--font-ui), system-ui, sans-serif;

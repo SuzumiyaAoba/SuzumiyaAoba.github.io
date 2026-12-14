@@ -112,9 +112,9 @@ export async function KeywordDetailPage({
         >
           <a
             href={toLocalePath(keywordPath(categoryId, subcategoryId), locale)}
-            className="arrow-link"
+            className="line-link"
           >
-            ↑ {locale === "ja" ? "一覧へ戻る" : "Back to list"}
+            {locale === "ja" ? "一覧へ戻る" : "Back to list"}
           </a>
           {previous && (
             <a
@@ -122,9 +122,11 @@ export async function KeywordDetailPage({
                 keywordPath(categoryId, subcategoryId, previous.slug),
                 locale
               )}
-              className="arrow-link"
+              className="line-link"
             >
-              ← {locale === "ja" ? previous.name : previous.english}
+              {locale === "ja"
+                ? `前：${previous.name}`
+                : `Previous: ${previous.english}`}
             </a>
           )}
           {next && (
@@ -133,9 +135,9 @@ export async function KeywordDetailPage({
                 keywordPath(categoryId, subcategoryId, next.slug),
                 locale
               )}
-              className="arrow-link"
+              className="line-link"
             >
-              {locale === "ja" ? next.name : next.english} →
+              {locale === "ja" ? `次：${next.name}` : `Next: ${next.english}`}
             </a>
           )}
         </nav>

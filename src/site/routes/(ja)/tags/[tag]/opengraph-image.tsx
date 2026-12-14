@@ -14,7 +14,7 @@ export default async function Image({
 }) {
   const { tag } = await params;
   return await renderContentOpengraphImage({
-    eyebrow: "タグ",
+    kind: "タグ",
     title: `#${decodeTag(tag)}`,
   });
 }

@@ -134,7 +134,7 @@ export const demo: DemoModule = {
           {
             x: 10,
             y: 22 + i * 22,
-            fill: "#8f9eb3",
+            fill: "#a39e96",
             "font-size": 12,
             "font-family": "monospace",
           },
@@ -144,7 +144,7 @@ export const demo: DemoModule = {
       const value = svg("text", {
         x: 170,
         y: 22 + i * 22,
-        fill: "#e8eef6",
+        fill: "#e9e5df",
         "font-size": 12,
         "font-family": "monospace",
       });
@@ -198,7 +198,7 @@ export const demo: DemoModule = {
         const args = [INDEX_COUNT, used.length, 0, 0, 0];
         for (const [k, text] of values.entries()) {
           text.textContent = `${args[k] ?? 0}`;
-          text.setAttribute("fill", k === 1 ? palette.lime : "#e8eef6");
+          text.setAttribute("fill", k === 1 ? palette.lime : "#e9e5df");
         }
         writer.textContent = indirect
           ? "instanceCount は GPU のカリングが同じフレームで書き込む"

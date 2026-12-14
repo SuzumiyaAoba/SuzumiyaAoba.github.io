@@ -7,7 +7,6 @@ const meta: Meta<typeof Message> = {
   component: Message,
   args: {
     from: "assistant",
-    showAvatar: true,
     children: <MessageContent>Hello, this is a message.</MessageContent>,
   },
   argTypes: {
@@ -36,12 +35,5 @@ export const User: Story = {
         This is a user message.
       </MessageContent>
     ),
-  },
-};
-
-export const NoAvatar: Story = {
-  args: {
-    from: "assistant",
-    showAvatar: false,
   },
 };

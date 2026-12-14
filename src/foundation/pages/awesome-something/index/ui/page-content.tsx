@@ -10,7 +10,6 @@ import {
 import type { Locale } from "@/shared/lib/routing";
 import { Breadcrumbs } from "@/shared/ui/breadcrumbs";
 import { JsonLd } from "@/shared/ui/seo";
-import { CategoryIcon } from "./category-icon";
 
 export type AwesomeSomethingPageContentProps = {
   locale: Locale;
@@ -40,9 +39,9 @@ export function AwesomeSomethingPageContent({
             {items.length > 0 && (
               <a
                 href={toLocalePath(getAwesomePath("all"), locale)}
-                className="arrow-link"
+                className="line-link"
               >
-                {isEnglish ? "All items" : "すべての項目"}
+                {isEnglish ? "All items" : "全項目"}
               </a>
             )}
           </div>
@@ -65,12 +64,6 @@ export function AwesomeSomethingPageContent({
                 aria-labelledby={`category-${category.id}`}
                 className="index-column"
               >
-                <p className="index-column-meta index-column-meta-icon">
-                  <CategoryIcon category={category.id} />
-                  {isEnglish
-                    ? `${category.count} items`
-                    : `${category.count} 件`}
-                </p>
                 <h2
                   id={`category-${category.id}`}
                   className="index-column-title"
@@ -79,6 +72,11 @@ export function AwesomeSomethingPageContent({
                     {category.name[locale]}
                   </a>
                 </h2>
+                <p className="index-column-meta">
+                  {isEnglish
+                    ? `${category.count} items`
+                    : `${category.count} 件`}
+                </p>
                 <nav
                   aria-label={
                     isEnglish

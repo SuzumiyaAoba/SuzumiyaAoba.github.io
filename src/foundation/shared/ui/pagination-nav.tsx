@@ -39,8 +39,8 @@ export function PaginationNav({
       (currentPage <= 3 && page <= 5) ||
       (currentPage >= pageCount - 2 && page >= pageCount - 4)
   );
-  const prevLabel = en ? "← Previous" : "← 前へ";
-  const nextLabel = en ? "Next →" : "次へ →";
+  const prevLabel = en ? "Previous" : "前へ";
+  const nextLabel = en ? "Next" : "次へ";
 
   return (
     <nav aria-label={en ? "Pagination" : "ページ送り"} className="pagination">

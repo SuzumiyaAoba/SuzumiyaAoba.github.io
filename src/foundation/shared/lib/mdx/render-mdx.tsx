@@ -32,6 +32,7 @@ import {
   remarkMermaid,
   remarkUnwrapImages,
 } from "./remark-plugins";
+import { rehypeEmphasisScript } from "./rehype-emphasis-script";
 import { rehypeHeadingIdPrefix } from "./rehype-heading-id-prefix";
 
 type RenderOptions = {
@@ -210,6 +211,7 @@ function buildCompileOptions(
         rehypePlugins: [
           rehypeSlug,
           ...(idPrefix ? [rehypeHeadingIdPrefix(idPrefix)] : []),
+          rehypeEmphasisScript,
           [rehypeAutolinkHeadings, { behavior: "append" }],
           createRehypeAffiliateLinks(affiliateById),
           [
@@ -221,7 +223,7 @@ function buildCompileOptions(
             {
               output: "mathml",
               throwOnError: false,
-              errorColor: "#cc0000",
+              errorColor: "var(--destructive)",
               trust: true,
             },
           ],

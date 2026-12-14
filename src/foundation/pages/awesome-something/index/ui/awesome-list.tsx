@@ -13,7 +13,6 @@ import { toLocalePath } from "@/shared/lib/routing";
 import type { Locale } from "@/shared/lib/routing";
 import { Input } from "@/shared/ui/input";
 import { Tag } from "@/shared/ui/tag";
-import { CategoryIcon } from "./category-icon";
 
 function ResourceLink({ url, children }: { url: string; children: ReactNode }) {
   const external = !url.startsWith("/");
@@ -82,7 +81,6 @@ export function AwesomeList({
       ? entry.subcategories.map((subcategory) => ({
           id: `${entry.id}/${subcategory.id}`,
           name: subcategory.name[locale],
-          categoryId: entry.id,
           path: getAwesomePath(entry.id, subcategory.id),
           items: categoryItems.filter(
             (item) => item.subcategory === subcategory.id
@@ -92,7 +90,6 @@ export function AwesomeList({
           {
             id: entry.id,
             name: entry.name[locale],
-            categoryId: entry.id,
             path: getAwesomePath(entry.id),
             items: categoryItems,
           },
@@ -183,20 +180,18 @@ export function AwesomeList({
               type="button"
               aria-pressed={category === null}
               onClick={() => setCategory(null)}
-              className="inline-flex min-h-11 items-center gap-1.5 py-2 text-sm text-muted-foreground underline-offset-8 transition-colors hover:text-foreground aria-pressed:text-foreground aria-pressed:underline"
+              className="topic-chip"
             >
-              <CategoryIcon />
-              {isEnglish ? "All" : "すべて"}
+              {isEnglish ? "All" : "全件"}
             </button>
-            {categories.map(({ id, name, categoryId }) => (
+            {categories.map(({ id, name }) => (
               <button
                 key={id}
                 type="button"
                 aria-pressed={category === id}
                 onClick={() => setCategory(id)}
-                className="inline-flex min-h-11 max-w-full items-center gap-1.5 py-2 text-left text-sm text-muted-foreground underline-offset-8 transition-colors hover:text-foreground aria-pressed:text-foreground aria-pressed:underline"
+                className="topic-chip max-w-full text-left"
               >
-                <CategoryIcon category={categoryId} />
                 <span className="min-w-0 break-words">{name}</span>
               </button>
             ))}
@@ -213,9 +208,9 @@ export function AwesomeList({
                   : `タグ「${selectedTag}」の絞り込みを解除`
               }
               onClick={() => setSelectedTag(null)}
-              className="inline-flex min-h-9 min-w-0 items-center gap-2 rounded-sm border border-border bg-muted px-3 py-1 text-left text-foreground transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+              className="hash-tag-filter inline-flex min-h-9 min-w-0 items-center gap-1.5 text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
             >
-              <Tag tag={selectedTag} variant="bare" className="min-w-0" />
+              <Tag tag={selectedTag} className="min-w-0" />
               <X className="size-3.5 shrink-0" aria-hidden="true" />
             </button>
           </div>
@@ -230,118 +225,111 @@ export function AwesomeList({
         </p>
       ) : (
         <div className="space-y-8">
-          {filteredGroups.map(
-            ({ id, name, categoryId, path, items: categoryItems }) => {
-              const headingId = `awesome-category-${encodeURIComponent(id)}`;
+          {filteredGroups.map(({ id, name, path, items: categoryItems }) => {
+            const headingId = `awesome-category-${encodeURIComponent(id)}`;
 
-              return (
-                <section
-                  key={id}
-                  aria-labelledby={headingId}
-                  className="grid gap-4 border-t border-border pt-6 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-x-8 lg:grid-cols-[12rem_minmax(0,1fr)]"
-                >
-                  <div className="flex items-baseline gap-3">
-                    <h2
-                      id={headingId}
-                      className="flex min-w-0 items-center gap-2 text-sm leading-7 font-medium"
+            return (
+              <section
+                key={id}
+                aria-labelledby={headingId}
+                className="grid gap-4 border-t border-border pt-6 sm:grid-cols-[9rem_minmax(0,1fr)] sm:gap-x-8 lg:grid-cols-[12rem_minmax(0,1fr)]"
+              >
+                <div className="flex items-baseline gap-3">
+                  <h2
+                    id={headingId}
+                    className="min-w-0 text-sm leading-7 font-medium"
+                  >
+                    <a
+                      href={toLocalePath(path, locale)}
+                      className="min-w-0 break-words underline-offset-4 hover:underline"
                     >
-                      <CategoryIcon category={categoryId} />
-                      <a
-                        href={toLocalePath(path, locale)}
-                        className="min-w-0 break-words underline-offset-4 hover:underline"
+                      {name}
+                    </a>
+                  </h2>
+                  <span
+                    className="text-xs text-muted-foreground tabular-nums"
+                    data-pagefind-ignore
+                  >
+                    {categoryItems.length}
+                  </span>
+                </div>
+                <ul className="min-w-0 divide-y divide-border/60">
+                  {categoryItems.map((item) => (
+                    <li key={item.id} className="py-5 first:pt-0 last:pb-0">
+                      <article
+                        id={`awesome-${item.id}`}
+                        aria-labelledby={`awesome-${item.id}-title`}
+                        className="min-w-0 scroll-mt-24 space-y-2"
                       >
-                        {name}
-                      </a>
-                    </h2>
-                    <span
-                      className="text-xs text-muted-foreground tabular-nums"
-                      data-pagefind-ignore
-                    >
-                      {categoryItems.length}
-                    </span>
-                  </div>
-                  <ul className="min-w-0 divide-y divide-border/60">
-                    {categoryItems.map((item) => (
-                      <li key={item.id} className="py-5 first:pt-0 last:pb-0">
-                        <article
-                          id={`awesome-${item.id}`}
-                          aria-labelledby={`awesome-${item.id}-title`}
-                          className="min-w-0 scroll-mt-24 space-y-2"
-                        >
-                          <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
-                            <h3
-                              id={`awesome-${item.id}-title`}
-                              className="min-w-0 text-base leading-7 font-semibold tracking-tight break-words"
-                            >
-                              {item.name}
-                            </h3>
-                            {(item.websiteUrl || item.githubUrl) && (
-                              <div className="flex flex-wrap gap-x-4">
-                                {item.websiteUrl && (
-                                  <ResourceLink url={item.websiteUrl}>
-                                    {isEnglish
-                                      ? "Official website"
-                                      : "公式サイト"}
-                                  </ResourceLink>
-                                )}
-                                {item.githubUrl && (
-                                  <ResourceLink url={item.githubUrl}>
-                                    GitHub
-                                  </ResourceLink>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                          <p className="text-sm leading-7 break-words whitespace-pre-line text-muted-foreground">
-                            {item.description}
-                          </p>
-                          {item.tags.length > 0 && (
-                            <ul
-                              aria-label={isEnglish ? "Tags" : "タグ"}
-                              className="flex flex-wrap gap-2"
-                            >
-                              {item.tags.map((tag) => (
-                                <li key={tag} className="max-w-full min-w-0">
-                                  <button
-                                    type="button"
-                                    aria-pressed={selectedTag === tag}
-                                    onClick={() =>
-                                      setSelectedTag((current) =>
-                                        current === tag ? null : tag
-                                      )
-                                    }
-                                    className="group inline-flex min-h-9 max-w-full items-center rounded-sm text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
-                                  >
-                                    <Tag
-                                      tag={tag}
-                                      variant="toggle"
-                                      className="max-w-full"
-                                    />
-                                  </button>
-                                </li>
-                              ))}
-                            </ul>
+                        <div className="flex flex-wrap items-baseline justify-between gap-x-6 gap-y-1">
+                          <h3
+                            id={`awesome-${item.id}-title`}
+                            className="min-w-0 text-base leading-7 font-semibold tracking-tight break-words"
+                          >
+                            {item.name}
+                          </h3>
+                          {(item.websiteUrl || item.githubUrl) && (
+                            <div className="flex flex-wrap gap-x-4">
+                              {item.websiteUrl && (
+                                <ResourceLink url={item.websiteUrl}>
+                                  {isEnglish
+                                    ? "Official website"
+                                    : "公式サイト"}
+                                </ResourceLink>
+                              )}
+                              {item.githubUrl && (
+                                <ResourceLink url={item.githubUrl}>
+                                  GitHub
+                                </ResourceLink>
+                              )}
+                            </div>
                           )}
-                          <ArticleLinks
-                            title={isEnglish ? "Articles" : "紹介記事"}
-                            links={item.articles}
-                          />
-                          <ArticleLinks
-                            title={
-                              isEnglish
-                                ? "Related posts on this site"
-                                : "サイト内の関連記事"
-                            }
-                            links={item.relatedPosts}
-                          />
-                        </article>
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-              );
-            }
-          )}
+                        </div>
+                        <p className="text-sm leading-7 break-words whitespace-pre-line text-muted-foreground">
+                          {item.description}
+                        </p>
+                        {item.tags.length > 0 && (
+                          <ul
+                            aria-label={isEnglish ? "Tags" : "タグ"}
+                            className="flex flex-wrap gap-x-3"
+                          >
+                            {item.tags.map((tag) => (
+                              <li key={tag} className="max-w-full min-w-0">
+                                <button
+                                  type="button"
+                                  aria-pressed={selectedTag === tag}
+                                  onClick={() =>
+                                    setSelectedTag((current) =>
+                                      current === tag ? null : tag
+                                    )
+                                  }
+                                  className="inline-flex min-h-9 max-w-full items-center text-left focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+                                >
+                                  <Tag tag={tag} />
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        <ArticleLinks
+                          title={isEnglish ? "Articles" : "紹介記事"}
+                          links={item.articles}
+                        />
+                        <ArticleLinks
+                          title={
+                            isEnglish
+                              ? "Related posts on this site"
+                              : "サイト内の関連記事"
+                          }
+                          links={item.relatedPosts}
+                        />
+                      </article>
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })}
         </div>
       )}
     </div>

@@ -153,9 +153,10 @@ export const Filtering: Story = {
       canvas.getByRole("button", { name: "絞り込みを解除" })
     );
     await expect(search).toHaveValue("");
-    await expect(
-      canvas.getByRole("button", { name: "すべて" })
-    ).toHaveAttribute("aria-pressed", "true");
+    await expect(canvas.getByRole("button", { name: "全件" })).toHaveAttribute(
+      "aria-pressed",
+      "true"
+    );
     await expect(canvas.getAllByRole("article")).toHaveLength(4);
 
     await userEvent.type(search, "  ＥＸＡＭＰＬＥ  検証  ");
@@ -327,7 +328,7 @@ export const Subcategory: Story = {
       navigation.getByRole("link", { name: "AIコーディング 1" })
     ).toHaveAttribute("href", "/awesome-something/development/coding-agents/");
     await expect(
-      navigation.getByRole("link", { name: "このカテゴリのすべて 2" })
+      navigation.getByRole("link", { name: "全件 2" })
     ).toHaveAttribute("href", "/awesome-something/development/");
     await userEvent.type(canvas.getByRole("searchbox"), "no-match");
     await expect(canvas.queryAllByRole("article")).toHaveLength(0);

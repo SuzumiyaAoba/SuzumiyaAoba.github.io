@@ -21,7 +21,7 @@ type DirectoryEntry = {
 const RESOURCE_COUNT = 4;
 
 /**
- * ホームの冒頭。サイト名を推論図として大きく組み、右端に和訳を縦に添える。
+ * ホームの冒頭。サイト名を推論図として大きく組み、
  * その下に、このサイトに何があるかを目次の形で並べる。
  */
 export function HomeIntro({
@@ -58,12 +58,9 @@ export function HomeIntro({
       <h1 id="home-title" className="home-masthead-title">
         <SiteLockup size="lg" showRule />
       </h1>
-      <p className="home-masthead-gloss">
-        {t("偽からは、何でも導かれる。", "From falsehood, anything follows.")}
-      </p>
       <p className="home-masthead-byline">
         <span>SuzumiyaAoba</span>
-        <a href={toLocalePath("/about", locale)} className="arrow-link">
+        <a href={toLocalePath("/about", locale)} className="line-link">
           {t("このサイトについて", "About this site")}
         </a>
       </p>

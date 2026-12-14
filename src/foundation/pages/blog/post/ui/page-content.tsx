@@ -5,9 +5,9 @@ import { Comments } from "@/shared/ui/comments";
 import type { AffiliateProduct } from "@/shared/lib/affiliate-products";
 import { AmazonAssociate, AmazonProductSection } from "@/shared/ui/amazon";
 import { getSiteUrl, SITE_TITLE } from "@/shared/lib/site";
+import { Breadcrumbs } from "@/shared/ui/breadcrumbs";
 import { JsonLd } from "@/shared/ui/seo";
 import { Message, TwitterWidgets } from "@/shared/ui/mdx";
-import { Icon } from "@/shared/ui/icon";
 import { I18nText } from "@/shared/ui/i18n-text";
 import { formatDate, toIntlLocaleTag } from "@/shared/lib/presentation";
 import {
@@ -131,7 +131,7 @@ export function BlogPostPageContent({
   const seriesHref = series
     ? toLocalePath(`/series/${series.slug}`, locale)
     : null;
-  // カテゴリと同じ名前のタグは見出し上部と重複するため省く。
+  // カテゴリと同じ名前のタグはメタ情報の行と重複するため省く。
   const headerTags = tags.filter((tag) => tag !== category);
 
   return (
@@ -161,6 +161,9 @@ export function BlogPostPageContent({
       />
       <main className="article-page">
         <article>
+          <div className="reading-column mb-6">
+            <Breadcrumbs items={breadcrumbItems} />
+          </div>
           <BlogPostHeader
             locale={locale}
             category={category}
@@ -210,29 +213,14 @@ export function BlogPostPageContent({
                 {series && seriesHref ? (
                   <a href={seriesHref} className="article-series-note">
                     <span className="article-series-label">
-                      <I18nText
-                        locale={locale}
-                        ja="この記事は連載の一部です"
-                        en="Part of a series"
-                      />
+                      <I18nText locale={locale} ja="連載" en="Series" />
                     </span>
                     <span className="article-series-name">{series.name}</span>
-                    <span className="article-series-cta">
-                      <I18nText
-                        locale={locale}
-                        ja="連載の目次を見る"
-                        en="See all parts"
-                      />
-                    </span>
                   </a>
                 ) : null}
                 <div className="article-share">
                   <span>
-                    <I18nText
-                      locale={locale}
-                      ja="この記事をシェアする"
-                      en="Share this article"
-                    />
+                    <I18nText locale={locale} ja="共有" en="Share" />
                   </span>
                   <a
                     href={shareUrl}
@@ -240,12 +228,7 @@ export function BlogPostPageContent({
                     rel="noopener noreferrer"
                     className="article-share-link"
                   >
-                    <Icon
-                      icon="simple-icons:x"
-                      className="size-3.5"
-                      aria-hidden
-                    />
-                    <I18nText locale={locale} ja="ポストする" en="Post on X" />
+                    <I18nText locale={locale} ja="X でポスト" en="Post on X" />
                   </a>
                 </div>
               </footer>
@@ -306,15 +289,10 @@ function BlogPostHeader({
 }) {
   return (
     <header className="article-header reading-column">
-      <p className="article-kicker">
-        <a href={toLocalePath("/blog", locale)}>
-          <I18nText locale={locale} ja="記事" en="Articles" />
-        </a>
-        {category ? <span>{category}</span> : null}
-      </p>
       <h1 className="article-title">{postTitle}</h1>
       {description ? <p className="article-lead">{description}</p> : null}
       <div className="article-meta">
+        {category ? <span>{category}</span> : null}
         <time dateTime={postDate}>
           {formatDate(postDate, toIntlLocaleTag(locale))}
         </time>
@@ -322,14 +300,14 @@ function BlogPostHeader({
           <span>
             <I18nText
               locale={locale}
-              ja={`約 ${readingMinutes} 分で読めます`}
+              ja={`読了 約 ${readingMinutes} 分`}
               en={`${readingMinutes} min read`}
             />
           </span>
         ) : null}
         {series && seriesHref ? (
           <a href={seriesHref}>
-            <Icon icon="lucide:layers" className="size-3.5" aria-hidden />
+            <I18nText locale={locale} ja="連載：" en="Series: " />
             {series.name}
           </a>
         ) : null}

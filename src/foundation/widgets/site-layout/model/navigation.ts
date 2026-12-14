@@ -63,7 +63,7 @@ export const navigationGroups: NavigationGroup[] = [
       {
         href: "/ai/models",
         ja: "AI モデル",
-        en: "AI News",
+        en: "AI Models",
         japaneseOnly: true,
       },
       {

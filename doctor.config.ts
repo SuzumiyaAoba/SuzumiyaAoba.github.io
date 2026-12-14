@@ -11,14 +11,13 @@ export default {
       // コンポーネントと定数・ハンドラ等の混在 export が意図されたファイル。
       // - src/app/_shared: opengraph-image 用ヘルパー・レイアウトで
       //   Next.js 規約の size/contentType/metadata 等を併記する
-      // - badge/button: shadcn 由来で cva variants を併記する
+      // - button: shadcn 由来で cva variants を併記する
       // - codehike-*: MDX 統合用のハンドラ群を集約したモジュール
       // - provider-identity: プロバイダー表示のスタイル・ラベル・アイコンを
       //   一箇所にまとめる意図的なコロケーション
       {
         files: [
           "src/app/_shared/*.tsx",
-          "src/foundation/shared/ui/badge.tsx",
           "src/foundation/shared/ui/button.tsx",
           "src/foundation/shared/ui/mdx/codehike-*.tsx",
           "src/foundation/pages/archive/ai-news/ui/provider-identity.tsx",

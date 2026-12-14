@@ -4,9 +4,7 @@ export type EntryCardItem = {
   description?: string;
   /** 解決済みのリンク先(ロケール適用済み) */
   href: string;
-  /** カード下部に表示するCTA(固定文言・件数表示など呼び出し側で用意する) */
-  cta: React.ReactNode;
-  /** CTA の左に添える補足（件数など） */
+  /** 題の下に添える補足（件数など）。項目全体がリンクなので「開く」のような行き先の文言は置かない。 */
   meta?: React.ReactNode;
 };
 
@@ -17,7 +15,7 @@ export type EntryCardListProps = {
 
 /**
  * 説明付きの項目を 2 列で並べる一覧。archive/index・series/index で共有する。
- * 画像は使わず、タイトル・説明・行き先の 3 点だけで選べるようにする。
+ * 画像は使わず、題と説明だけで選べるようにする。
  */
 export function EntryCardList({ items, emptyState }: EntryCardListProps) {
   if (items.length === 0) {
@@ -36,12 +34,11 @@ export function EntryCardList({ items, emptyState }: EntryCardListProps) {
                   {item.description}
                 </p>
               ) : null}
-              <p className="collection-card-footer">
-                {item.meta === undefined ? null : (
+              {item.meta === undefined ? null : (
+                <p className="collection-card-footer">
                   <span className="collection-card-meta">{item.meta}</span>
-                )}
-                <span className="collection-card-cta">{item.cta}</span>
-              </p>
+                </p>
+              )}
             </a>
           </article>
         </li>

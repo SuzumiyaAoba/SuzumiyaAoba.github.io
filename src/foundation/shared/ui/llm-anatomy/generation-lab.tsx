@@ -40,7 +40,7 @@ export function LlmAnatomyLab() {
       <header className="flex flex-wrap items-center justify-between gap-x-6 gap-y-2 border-b px-3 py-3 sm:px-6">
         <div className="flex items-baseline gap-3">
           <h1 className="text-base font-semibold sm:text-xl">
-            数値が、次のトークンになるまで
+            入力から次のトークンまでの計算
           </h1>
           <span className="hidden text-xs text-muted-foreground md:inline">
             入力「私は猫」
@@ -96,29 +96,23 @@ export function LlmAnatomyLab() {
         data-cinema-chapter={frame.id}
       >
         <div className="flex items-baseline justify-between gap-3 px-3 pt-3 sm:px-8 sm:pt-4">
-          <div className="min-w-0">
-            <p className="font-mono text-xs text-muted-foreground">
-              {String(frame.chapterIndex + 1).padStart(2, "0")} /{" "}
-              {CINEMA_CHAPTERS.length}{" "}
-              <span className="ml-2 font-sans">
-                {playback.reducedMotion
-                  ? "静止表示"
-                  : completed
-                    ? "一巡が完了"
-                    : paused
-                      ? "停止中"
-                      : "自動再生中"}
-              </span>
-            </p>
-            <h2
-              className="mt-1 text-lg font-semibold tracking-tight sm:text-2xl"
-              data-cinema-title
-            >
-              {frame.title}
-            </h2>
-          </div>
-          <p className="hidden shrink-0 text-xs text-muted-foreground lg:block">
-            同じ回路を保ち、データに沿って連続追従
+          <h2
+            className="min-w-0 text-lg font-semibold tracking-tight sm:text-2xl"
+            data-cinema-title
+          >
+            {frame.title}
+          </h2>
+          <p className="shrink-0 text-xs text-muted-foreground tabular-nums">
+            {frame.chapterIndex + 1} / {CINEMA_CHAPTERS.length}
+            <span className="ml-2">
+              {playback.reducedMotion
+                ? "静止表示"
+                : completed
+                  ? "一巡が完了"
+                  : paused
+                    ? "停止中"
+                    : "自動再生中"}
+            </span>
           </p>
         </div>
         <div

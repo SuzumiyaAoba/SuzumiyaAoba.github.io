@@ -31,19 +31,30 @@ export function Mermaid({ code, className }: MermaidProps) {
       try {
         // mermaid は大きいため、実際に図を描画するときだけ動的に読み込む。
         const { default: mermaid } = await import("mermaid");
+        // サイトの紙・墨・罫の色に合わせる。mermaid は渡した色から別の色を計算して作るため、CSS 変数ではなく値で渡す。
         mermaid.initialize({
           startOnLoad: false,
-          theme: resolvedTheme === "dark" ? "dark" : "base",
+          theme: "base",
           themeVariables:
             resolvedTheme === "dark"
-              ? {}
+              ? {
+                  darkMode: true,
+                  background: "#131211",
+                  primaryColor: "#22201e",
+                  primaryTextColor: "#e9e5df",
+                  primaryBorderColor: "#4a4640",
+                  lineColor: "#a39e96",
+                  secondaryColor: "#191817",
+                  tertiaryColor: "#131211",
+                }
               : {
-                  primaryColor: "#f1f5f9",
-                  primaryTextColor: "#0f172a",
-                  primaryBorderColor: "#e2e8f0",
-                  lineColor: "#64748b",
-                  secondaryColor: "#f8fafc",
-                  tertiaryColor: "#ffffff",
+                  background: "#fcfcfb",
+                  primaryColor: "#f2f1ee",
+                  primaryTextColor: "#161514",
+                  primaryBorderColor: "#c9c4bc",
+                  lineColor: "#5c5852",
+                  secondaryColor: "#f4f3f0",
+                  tertiaryColor: "#fcfcfb",
                 },
         });
         const { svg: renderedSvg } = await mermaid.render(renderId, code);

@@ -22,7 +22,6 @@ export function NotFoundPageContent({ locale }: NotFoundPageContentProps) {
         <section className="not-found" aria-labelledby="not-found-title">
           <span className="not-found-falsum" aria-hidden="true" />
           <div className="not-found-body">
-            <p className="not-found-code">404</p>
             <h1 id="not-found-title" className="page-title">
               <I18nText
                 locale={locale}
@@ -30,22 +29,20 @@ export function NotFoundPageContent({ locale }: NotFoundPageContentProps) {
                 en="Page not found"
               />
             </h1>
+            <p className="not-found-code">404</p>
             <ul className="not-found-links">
               <li>
-                <a href={toLocalePath("/", locale)} className="arrow-link">
+                <a href={toLocalePath("/", locale)} className="line-link">
                   <I18nText locale={locale} ja="ホームへ" en="Home" />
                 </a>
               </li>
               <li>
-                <a href={toLocalePath("/blog", locale)} className="arrow-link">
-                  <I18nText locale={locale} ja="記事の一覧" en="All articles" />
+                <a href={toLocalePath("/blog", locale)} className="line-link">
+                  <I18nText locale={locale} ja="記事の一覧" en="Article list" />
                 </a>
               </li>
               <li>
-                <a
-                  href={toLocalePath("/search", locale)}
-                  className="arrow-link"
-                >
+                <a href={toLocalePath("/search", locale)} className="line-link">
                   <I18nText
                     locale={locale}
                     ja="サイト内を検索"

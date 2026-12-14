@@ -34,7 +34,6 @@ export function AssetFormationSimulator({
     <main className="site-main flex flex-col">
       <header className="page-heading mb-8">
         <div>
-          <p className="page-eyebrow">{t("ツール", "Tools")}</p>
           <h1 className="page-title">
             {t("資産形成シミュレーション", "Asset Formation Simulator")}
           </h1>
@@ -92,7 +91,7 @@ export function AssetFormationSimulator({
           </h2>
           <button
             type="button"
-            className="text-sm text-info hover:underline"
+            className="line-link"
             onClick={() => {
               syncScenarios((prev) => {
                 const nextIndex = prev.length + 1;
@@ -113,10 +112,7 @@ export function AssetFormationSimulator({
         </div>
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           {scenarioList.map((scenario, index) => (
-            <div
-              key={scenario.id}
-              className="space-y-3 rounded-md border bg-card p-4"
-            >
+            <div key={scenario.id} className="space-y-3 border-t pt-4">
               <div className="flex items-center justify-between">
                 <div className="text-sm font-semibold">
                   {defaultPatternName(index + 1)}
@@ -205,32 +201,32 @@ export function AssetFormationSimulator({
         </div>
       </div>
 
-      <div className="mb-6 grid grid-cols-1 gap-4 md:grid-cols-3">
-        <div className="rounded-md border bg-card p-4">
-          <p className="mb-1 text-xs text-foreground/60">
+      <dl className="mb-6 grid grid-cols-1 divide-y border-y md:grid-cols-3 md:gap-x-8 md:divide-y-0">
+        <div className="py-3">
+          <dt className="text-xs text-muted-foreground">
             {t("元本合計", "Total principal")}
-          </p>
-          <p className="text-xl font-semibold">
+          </dt>
+          <dd className="mt-1 text-xl font-semibold tabular-nums">
             {formatYenWithMan(summary.principal)}
-          </p>
+          </dd>
         </div>
-        <div className="rounded-md border bg-card p-4">
-          <p className="mb-1 text-xs text-foreground/60">
+        <div className="py-3">
+          <dt className="text-xs text-muted-foreground">
             {t("運用益", "Investment gain")}
-          </p>
-          <p className="text-xl font-semibold">
+          </dt>
+          <dd className="mt-1 text-xl font-semibold tabular-nums">
             {formatYenWithMan(summary.gain)}
-          </p>
+          </dd>
         </div>
-        <div className="rounded-md border bg-card p-4">
-          <p className="mb-1 text-xs text-foreground/60">
+        <div className="py-3">
+          <dt className="text-xs text-muted-foreground">
             {t("評価額", "Balance")}
-          </p>
-          <p className="text-xl font-semibold">
+          </dt>
+          <dd className="mt-1 text-xl font-semibold tabular-nums">
             {formatYenWithMan(summary.balance)}
-          </p>
+          </dd>
         </div>
-      </div>
+      </dl>
 
       <SimulationChart
         locale={locale}
@@ -242,7 +238,7 @@ export function AssetFormationSimulator({
       <div className="mb-6 flex justify-end">
         <button
           type="button"
-          className="inline-flex items-center gap-2 rounded-md bg-foreground px-3 py-2 text-sm text-background hover:bg-foreground/90"
+          className="line-link"
           onClick={() => {
             const url = globalThis.location.href;
             const text = t(
@@ -255,16 +251,7 @@ export function AssetFormationSimulator({
             window.open(shareUrl, "_blank", "noopener,noreferrer");
           }}
         >
-          <svg
-            aria-hidden="true"
-            width="16"
-            height="16"
-            viewBox="0 0 24 24"
-            fill="currentColor"
-          >
-            <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24h-6.66l-5.214-6.817-5.963 6.817H1.68l7.73-8.84L1.25 2.25h6.828l4.713 6.231 5.454-6.231Zm-1.161 17.52h1.833L7.084 4.126H5.117l11.966 15.644Z" />
-          </svg>
-          {t("ポスト", "Post")}
+          {t("X でポスト", "Post on X")}
         </button>
       </div>
 

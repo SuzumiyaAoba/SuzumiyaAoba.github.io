@@ -18,18 +18,30 @@ import type {
   VisibleState,
 } from "./types";
 
+/** 系列の既定色。サイトのグラフ用の色を順に使い、明暗どちらの配色でも読めるようにする。 */
 const scenarioPalette = [
-  "#5B4EAD",
-  "#2E8B8B",
-  "#D85C3A",
-  "#C2477D",
-  "#C9A227",
-  "#3E8E5C",
-  "#C8B53C",
-  "#2F7FB7",
-  "#4A4F7A",
-  "#C46A4A",
-];
+  "var(--chart-1)",
+  "var(--chart-2)",
+  "var(--chart-3)",
+  "var(--chart-4)",
+  "var(--chart-5)",
+  "var(--foreground)",
+] as const;
+
+/** 既定色を一巡したあとは地の色に混ぜて淡くする（12 本目までは色が重ならない）。 */
+const TINT_STEP_PERCENT = 35;
+const MIN_TINT_PERCENT = 30;
+
+const scenarioColor = (index: number): string => {
+  const base =
+    scenarioPalette[index % scenarioPalette.length] ?? "var(--chart-1)";
+  const round = Math.floor(index / scenarioPalette.length);
+  if (round === 0) {
+    return base;
+  }
+  const percent = Math.max(MIN_TINT_PERCENT, 100 - round * TINT_STEP_PERCENT);
+  return `color-mix(in oklab, ${base} ${percent}%, var(--background))`;
+};
 
 const defaultScenarios: ScenarioInput[] = [
   {
@@ -101,9 +113,7 @@ export function useAssetFormationSimulator(locale: Locale) {
         );
         const tableRows = toYearlyRows(schedule);
 
-        const baseColor =
-          scenarioPalette[index % scenarioPalette.length] ?? "#5B4EAD";
-        const color = colorOverrides[scenario.id] ?? baseColor;
+        const color = colorOverrides[scenario.id] ?? scenarioColor(index);
 
         return {
           id: scenario.id,

@@ -1,4 +1,5 @@
 import { SiteLayout } from "@/widgets/site-layout";
+import { I18nText } from "@/shared/ui/i18n-text";
 import { toLocalePath } from "@/shared/lib/routing";
 import type { Locale } from "@/shared/lib/routing";
 
@@ -15,22 +16,31 @@ export function PostsIndexPageContent({
 
   return (
     <SiteLayout locale={locale} path={pagePath}>
-      <main className="site-main">
-        <h1 className="text-2xl leading-snug font-semibold sm:text-3xl">
-          Posts
-        </h1>
-        <ul className="mt-6 space-y-2">
-          {slugs.map((slug) => (
-            <li key={slug}>
-              <a
-                className="underline underline-offset-4"
-                href={toLocalePath(`/posts/${slug}`, locale)}
-              >
-                {slug}
-              </a>
-            </li>
-          ))}
-        </ul>
+      <main className="site-main page-stack">
+        <header className="page-heading">
+          <div>
+            <h1 className="page-title">
+              <I18nText locale={locale} ja="投稿" en="Posts" />
+            </h1>
+          </div>
+        </header>
+        {slugs.length === 0 ? (
+          <p className="empty-state">
+            <I18nText
+              locale={locale}
+              ja="まだ投稿がありません。"
+              en="No posts yet."
+            />
+          </p>
+        ) : (
+          <ul className="link-list">
+            {slugs.map((slug) => (
+              <li key={slug}>
+                <a href={toLocalePath(`/posts/${slug}`, locale)}>{slug}</a>
+              </li>
+            ))}
+          </ul>
+        )}
       </main>
     </SiteLayout>
   );

@@ -18,7 +18,7 @@ export default async function Image({
   const { series: slug } = await params;
   const series = await getSeriesBySlug(slug, "en");
   return await renderContentOpengraphImage({
-    eyebrow: "Series",
+    kind: "Series",
     title: series?.name || slug,
   });
 }

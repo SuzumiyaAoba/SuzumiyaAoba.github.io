@@ -184,7 +184,7 @@ export function createStage(
     pmrem.dispose();
     scene.environment = environment;
     scene.environmentIntensity = 0.25;
-    const hemisphere = new HemisphereLight("#bcd4ff", "#1a1f2a", 0.55);
+    const hemisphere = new HemisphereLight("#e9e5df", "#1f1d1b", 0.55);
     const key = new DirectionalLight("#fff4e6", 1.6);
     key.position.set(5, 9, 4);
     key.castShadow = studio.shadows ?? true;
@@ -197,7 +197,7 @@ export function createStage(
     key.shadow.bias = -0.0004;
     key.shadow.normalBias = 0.02;
     key.shadow.radius = 4;
-    const rim = new DirectionalLight(palette.sky, 0.9);
+    const rim = new DirectionalLight(palette.ink, 0.9);
     rim.position.set(-6, 4, -7);
     scene.add(hemisphere, key, rim);
     if (studio.floor ?? true) {

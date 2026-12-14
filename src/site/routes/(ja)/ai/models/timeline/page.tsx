@@ -3,7 +3,7 @@ import AiNewsPage from "@/pages/archive/ai-news";
 import { buildLocaleAlternates } from "@/app/_shared/locale-alternates";
 
 export const metadata: Metadata = {
-  title: "AIニュース（タイムライン）",
+  title: "AIモデルのタイムライン",
   description: "AIモデルのリリース情報を年ごとに並べたタイムライン。",
   alternates: buildLocaleAlternates("/ai/models/timeline", "ja", {
     availability: { ja: true },

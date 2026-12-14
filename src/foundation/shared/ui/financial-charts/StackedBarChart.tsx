@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef } from "react";
-import { schemeCategory10 } from "d3-scale-chromatic";
+import { DEFAULT_SERIES_COLORS, FALLBACK_SERIES_COLOR } from "./series-colors";
 import { scaleBand, scaleLinear } from "d3-scale";
 import { select } from "d3-selection";
 import { appendChartAxes } from "./chart-axes";
@@ -26,7 +26,7 @@ export const StackedBarChart: React.FC<Props> = ({
   excludeHeaders,
 }) => {
   const svgRefs = useRef<(SVGSVGElement | null)[]>([]);
-  const colors = config.colors ?? schemeCategory10;
+  const colors = config.colors ?? DEFAULT_SERIES_COLORS;
 
   const { yAxisMin = 0, yAxisMax = 100, yAxisLabel = "%", labelMap } = config;
 
@@ -103,7 +103,8 @@ export const StackedBarChart: React.FC<Props> = ({
       for (const layer of stackedData) {
         const metricIndex = availableMetrics.indexOf(layer.key);
         const colorIndex = Math.max(metricIndex, 0);
-        const barColor = colors[colorIndex % colors.length] ?? "#000";
+        const barColor =
+          colors[colorIndex % colors.length] ?? FALLBACK_SERIES_COLOR;
 
         g.selectAll(`.bar-${metricIndex}`)
           .data(layer)
@@ -114,9 +115,9 @@ export const StackedBarChart: React.FC<Props> = ({
           .attr("y", (d) => y(d[1]))
           .attr("height", (d) => y(d[0]) - y(d[1]))
           .attr("width", x.bandwidth())
-          .attr("fill", barColor)
+          .style("fill", barColor)
           .attr("fill-opacity", 0.7)
-          .attr("stroke", barColor)
+          .style("stroke", barColor)
           .attr("stroke-width", 1);
       }
     },
@@ -151,7 +152,7 @@ export const StackedBarChart: React.FC<Props> = ({
           {group.name && (
             <button
               type="button"
-              className="mb-2 w-full cursor-pointer border-none bg-transparent p-0 text-center text-sm font-semibold hover:text-info"
+              className="mb-2 w-full cursor-pointer border-none bg-transparent p-0 text-center text-sm font-semibold hover:text-brand"
               onClick={() => toggleGroup(group.metrics)}
             >
               {group.name}

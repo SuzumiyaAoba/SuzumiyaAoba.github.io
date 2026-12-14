@@ -8,12 +8,6 @@ const meta: Meta<typeof Tag> = {
   args: {
     tag: "Next.js",
   },
-  argTypes: {
-    variant: {
-      control: "select",
-      options: ["default", "secondary", "outline", "destructive"],
-    },
-  },
 };
 
 export default meta;
@@ -23,12 +17,6 @@ type Story = StoryObj<typeof Tag>;
 export const Default: Story = {
   args: {
     tag: "Next.js",
-  },
-};
-
-export const WithIcon: Story = {
-  args: {
-    tag: "React",
   },
 };
 
@@ -43,12 +31,5 @@ export const CustomLabel: Story = {
   args: {
     tag: "next.js",
     label: "NEXT.JS",
-  },
-};
-
-export const Outline: Story = {
-  args: {
-    tag: "Outline",
-    variant: "outline",
   },
 };

@@ -39,7 +39,7 @@ const KEYWORD_PICKS: ExploreLink[] = [
 ];
 
 const RESOURCES: ExploreLink[] = [
-  { href: "/ai/models", ja: "AI モデル", en: "AI News", japaneseOnly: true },
+  { href: "/ai/models", ja: "AI モデル", en: "AI Models", japaneseOnly: true },
   {
     href: "/ai/benchmarks",
     ja: "AIベンチマーク",
@@ -99,10 +99,10 @@ export function HomeExplore({
             </li>
           ))}
         </ul>
-        <a href={toLocalePath("/keywords", locale)} className="arrow-link">
+        <a href={toLocalePath("/keywords", locale)} className="line-link">
           {t(
-            `すべてのキーワード（${keywordCount}）`,
-            `All ${keywordCount} keywords`
+            `キーワードの一覧（${keywordCount}）`,
+            `Keyword list (${keywordCount})`
           )}
         </a>
       </section>
@@ -126,8 +126,8 @@ export function HomeExplore({
             </li>
           ))}
         </ul>
-        <a href={toLocalePath("/archive", locale)} className="arrow-link">
-          {t("資料の一覧", "All resources")}
+        <a href={toLocalePath("/archive", locale)} className="line-link">
+          {t("資料の一覧", "Resource list")}
         </a>
       </section>
 
@@ -153,8 +153,8 @@ export function HomeExplore({
               </li>
             ))}
           </ul>
-          <a href={toLocalePath("/tags", locale)} className="arrow-link">
-            {t("すべてのタグ", "All tags")}
+          <a href={toLocalePath("/tags", locale)} className="line-link">
+            {t("タグの一覧", "Tag list")}
           </a>
         </nav>
       )}

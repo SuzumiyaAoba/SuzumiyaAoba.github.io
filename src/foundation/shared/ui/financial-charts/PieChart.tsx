@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { schemeCategory10 } from "d3-scale-chromatic";
+import { DEFAULT_SERIES_COLORS, FALLBACK_SERIES_COLOR } from "./series-colors";
 import { select } from "d3-selection";
 import { arc, pie } from "d3-shape";
 import type { PieArcDatum } from "d3-shape";
@@ -28,7 +28,7 @@ export const PieChart: React.FC<Props> = ({
   config = DEFAULT_CONFIG,
 }) => {
   const svgRef = useRef<SVGSVGElement>(null);
-  const colors = config.colors ?? schemeCategory10;
+  const colors = config.colors ?? DEFAULT_SERIES_COLORS;
 
   // 返すクリーンアップが tooltip.hide() と .on(name, null) + remove() で
   // 登録済みハンドラとツールチップを解放する(検出器の既知の誤検知)。
@@ -71,8 +71,11 @@ export const PieChart: React.FC<Props> = ({
     arcs
       .append("path")
       .attr("d", arcGenerator)
-      .attr("fill", (_d, i) => colors[i % colors.length] ?? "#000")
-      .attr("stroke", "var(--card)")
+      .style(
+        "fill",
+        (_d, i) => colors[i % colors.length] ?? FALLBACK_SERIES_COLOR
+      )
+      .style("stroke", "var(--card)")
       .attr("stroke-width", 2)
       .on("mouseover", function handleMouseOver(event: MouseEvent, d) {
         select(this).transition().duration(200).attr("opacity", 0.7);

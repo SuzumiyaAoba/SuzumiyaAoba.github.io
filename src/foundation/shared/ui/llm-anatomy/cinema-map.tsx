@@ -206,7 +206,7 @@ export function CinemaMap({
               aria-current={active ? "step" : undefined}
               className={
                 active
-                  ? "rounded bg-primary px-1 py-2 font-medium text-primary-foreground"
+                  ? "px-1 py-2 font-semibold text-foreground underline decoration-brand underline-offset-4"
                   : "px-1 py-2 text-muted-foreground"
               }
             >

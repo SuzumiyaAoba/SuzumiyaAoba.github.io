@@ -154,7 +154,7 @@ export function LlmGenerationFlow() {
         }}
       >
         <summary className="cursor-pointer text-sm font-medium">
-          数値と計算を詳しく見る
+          数値と計算の詳細
         </summary>
         {inspecting && (
           <div className="mt-4 space-y-4">

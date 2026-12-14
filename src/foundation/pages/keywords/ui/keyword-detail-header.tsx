@@ -20,9 +20,6 @@ export function KeywordDetailHeader({
   return (
     <header className="page-heading">
       <div>
-        <p className="page-eyebrow">
-          {locale === "ja" ? subcategory.name : subcategory.english}
-        </p>
         <div className="keyword-title">
           <h1 className="page-title">{displayName}</h1>
           <p

@@ -299,7 +299,7 @@ export const demo: DemoModule = {
     const handleMesh = new Mesh(new CylinderGeometry(0.02, 0.02, 0.5), wood);
     const head = new Mesh(
       new BoxGeometry(0.14, 0.1, 0.03),
-      standard("#cfd6e2", { metalness: 0.7 })
+      standard("#d6d1c8", { metalness: 0.7 })
     );
     head.position.set(0.06, 0.22, 0);
     axe.add(handleMesh, head);
@@ -334,7 +334,7 @@ export const demo: DemoModule = {
       const text = svg("text", {
         x: 8,
         y: 18 + i * 23,
-        fill: "#e8eef6",
+        fill: "#e9e5df",
         "font-size": 11,
       });
       root.append(text);
@@ -390,9 +390,9 @@ export const demo: DemoModule = {
             ? palette.lime
             : i >= 3
               ? i === 3
-                ? "#e8eef6"
-                : "#8f9eb3"
-              : "#8f9eb3"
+                ? "#e9e5df"
+                : "#a39e96"
+              : "#a39e96"
         );
       }
     };

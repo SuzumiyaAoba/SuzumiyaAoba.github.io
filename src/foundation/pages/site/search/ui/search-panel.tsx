@@ -4,7 +4,6 @@ import { useRef } from "react";
 import { parseAsString, useQueryState } from "nuqs";
 import { Search, X } from "lucide-react";
 
-import { Badge } from "@/shared/ui/badge";
 import { Card } from "@/shared/ui/card";
 import { Input } from "@/shared/ui/input";
 import { Button } from "@/shared/ui/button";
@@ -50,7 +49,7 @@ export function SearchPanel({ locale }: SearchPanelProps) {
           onChange={(event) => {
             void setQuery(event.target.value);
           }}
-          placeholder={t("キーワードで検索...", "Search by keyword...")}
+          placeholder={t("キーワードで検索", "Search by keyword")}
           aria-label={t("検索キーワード", "Search keyword")}
           disabled={!pagefindLoaded}
           variant="search"
@@ -108,27 +107,24 @@ function SearchResults({
   if (!pagefindLoaded) {
     return (
       <output className="block text-sm text-muted-foreground">
-        {t("検索エンジンを読み込み中...", "Loading search...")}
+        {t("検索の準備中…", "Loading search…")}
       </output>
     );
   }
   if (isLoading) {
     return (
       <output className="block text-sm text-muted-foreground">
-        {t("検索中...", "Searching...")}
+        {t("検索中…", "Searching…")}
       </output>
     );
   }
   if (results.length > 0) {
     return (
       <div className="space-y-4">
-        <output className="flex items-center gap-2 text-sm text-muted-foreground">
-          <Badge variant="muted">
-            {locale === "en"
-              ? `${results.length} results`
-              : `${results.length} 件`}
-          </Badge>
-          <span>{t("検索結果", "Results")}</span>
+        <output className="block text-sm text-muted-foreground">
+          {locale === "en"
+            ? `${results.length} results`
+            : `検索結果 ${results.length} 件`}
         </output>
         <ul className="search-results">
           {results.map((result) => (
@@ -137,7 +133,7 @@ function SearchResults({
                 href={toLocalePath(result.url, locale)}
                 className="index-link flex flex-col gap-1.5 py-5"
               >
-                <h2 className="text-base font-bold">
+                <h2 className="simple-entry-title">
                   {result.meta.title ?? t("タイトルなし", "Untitled")}
                 </h2>
                 {result.excerpt ? (
@@ -159,10 +155,7 @@ function SearchResults({
   if (query.trim()) {
     return (
       <output className="block text-sm text-muted-foreground">
-        {t(
-          "検索結果が見つかりませんでした。別のキーワードをお試しください。",
-          "No results found. Try another keyword."
-        )}
+        {t("一致する結果はありません。", "No results.")}
       </output>
     );
   }
@@ -175,8 +168,8 @@ function searchErrorMessage(
 ) {
   return pagefindErrorKey === "notLoaded"
     ? t(
-        "検索エンジンがまだ読み込まれていません。しばらく待つか、ページを更新してください。",
-        "Search is not ready yet. Please wait or reload the page."
+        "検索の読み込みが終わっていません。",
+        "Search has not finished loading."
       )
     : pagefindErrorKey === "searchError"
       ? t(
@@ -188,8 +181,5 @@ function searchErrorMessage(
             "検索エンジンの読み込みがタイムアウトしました。",
             "Search loading timed out."
           )
-        : t(
-            "検索の読み込みに失敗しました。ページを再読み込みしてください。",
-            "Search could not load. Please reload the page."
-          );
+        : t("検索を読み込めませんでした。", "Search could not load.");
 }

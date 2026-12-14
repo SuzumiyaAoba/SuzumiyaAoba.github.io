@@ -1,12 +1,5 @@
 import { useState } from "react";
-import {
-  ArrowUpRight,
-  Activity,
-  Check,
-  ChevronDown,
-  Layers3,
-  X,
-} from "lucide-react";
+import { Check, ChevronDown, X } from "lucide-react";
 import type { Locale } from "@/shared/lib/routing";
 import { cn } from "@/shared/lib/utils";
 import { Button } from "@/shared/ui/button";
@@ -35,66 +28,67 @@ export function ReleaseHighlights({
   const en = locale === "en";
   const { recent, change, latest } = getReleaseActivity(releases, today);
   return (
-    <div className="grid divide-y border-b bg-muted/20 sm:grid-cols-[auto_minmax(0,1fr)] sm:divide-x sm:divide-y-0">
-      <div className="flex items-center gap-3 px-4 py-3 sm:px-6">
-        <Activity className="size-4 text-ai-accent-ink" aria-hidden="true" />
-        <span className="text-xs text-muted-foreground">
-          {en ? "Last 30 days" : "直近30日"}
-        </span>
-        <span className="text-sm">
-          <strong className="text-xl font-semibold tabular-nums">
-            {today ? recent.length : "—"}
-          </strong>{" "}
-          <span className="text-xs text-muted-foreground">
-            {en ? "releases" : "件"}
-          </span>
-        </span>
-        <span
-          className="text-label text-muted-foreground"
-          title={
-            en ? "Compared with the previous 30 days" : "その前の30日との比較"
-          }
-        >
-          {en ? "vs. prior: " : "前期比 "}
-          <span className="font-medium tabular-nums">
-            {today ? (change > 0 ? `+${change}` : change) : "—"}
-          </span>
-        </span>
-      </div>
+    <div className="flex flex-wrap items-center justify-between gap-x-6 border-b px-4 text-xs text-muted-foreground sm:px-6">
+      <p className="py-3 tabular-nums">
+        {recentActivityLabel(
+          today ? { count: recent.length, change } : null,
+          en
+        )}
+      </p>
       {latest?.date ? (
         <button
           type="button"
           onClick={(event) => onSelectDate(latest.date, event.currentTarget)}
           aria-haspopup="dialog"
-          aria-label={
-            en ? "Latest release details" : "最新リリースの詳細を見る"
-          }
-          className="group flex min-w-0 items-center gap-2.5 px-4 py-3 text-left transition-colors hover:bg-muted/50 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring sm:px-6"
+          className="flex min-h-11 min-w-0 cursor-pointer items-center gap-2 text-left transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring"
         >
-          <span className="shrink-0 text-label text-muted-foreground">
-            {en ? "Latest" : "最新"}
-          </span>
-          <ProviderIcon
-            provider={latest.provider}
-            className="size-6 rounded-md"
-          />
-          <span className="min-w-0 flex-1 truncate text-xs font-semibold sm:text-sm">
+          <span className="shrink-0">{en ? "Latest" : "最新"}</span>
+          <ProviderIcon provider={latest.provider} className="size-4" />
+          <span className="min-w-0 truncate font-medium text-foreground">
             {latest.title}
           </span>
-          <time
-            dateTime={latest.date}
-            className="shrink-0 text-mini text-muted-foreground tabular-nums sm:text-xs"
-          >
+          <time dateTime={latest.date} className="shrink-0 tabular-nums">
             {latest.date.replaceAll("-", ".")}
           </time>
-          <ArrowUpRight
-            className="size-4 shrink-0 text-ai-accent-ink"
-            aria-hidden="true"
-          />
         </button>
       ) : null}
     </div>
   );
+}
+
+/** 直近30日の件数と、その前の30日との差を一文で示す。日付の取得前は数を伏せる。 */
+function recentActivityLabel(
+  activity: { count: number; change: number } | null,
+  en: boolean
+) {
+  if (!activity) {
+    return en ? "Releases in the last 30 days: —" : "直近 30 日のリリース —";
+  }
+  const { count, change } = activity;
+  if (en) {
+    return `${count} releases in the last 30 days (${previousPeriodEn(change)})`;
+  }
+  return `直近 30 日のリリース ${count} 件（${previousPeriodJa(change)}）`;
+}
+
+function previousPeriodJa(change: number) {
+  if (change > 0) {
+    return `その前の 30 日より ${change} 件多い`;
+  }
+  if (change < 0) {
+    return `その前の 30 日より ${Math.abs(change)} 件少ない`;
+  }
+  return "その前の 30 日と同数";
+}
+
+function previousPeriodEn(change: number) {
+  if (change > 0) {
+    return `${change} more than the previous 30 days`;
+  }
+  if (change < 0) {
+    return `${Math.abs(change)} fewer than the previous 30 days`;
+  }
+  return "same as the previous 30 days";
 }
 
 export function ProviderFilters({
@@ -120,36 +114,19 @@ export function ProviderFilters({
   return (
     <fieldset
       aria-label={en ? "Filter by provider" : "提供元で絞り込み"}
-      className="scrollbar-hide grid min-w-0 auto-cols-[7rem] grid-flow-col gap-1.5 overflow-x-auto pb-2 sm:auto-cols-[9rem] sm:gap-2 lg:auto-cols-[11rem]"
+      className="scrollbar-hide flex min-w-0 gap-x-5 overflow-x-auto"
     >
       <button
         type="button"
-        aria-label={en ? "Show all releases" : "すべてのリリースを表示"}
+        aria-label={en ? "Show all releases" : "全件を表示"}
         aria-pressed={allSelected}
         onClick={onSelectAll}
-        className={cn(
-          "relative flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-lg border px-1 py-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring lg:flex-row lg:justify-start lg:gap-2 lg:px-3",
-          allSelected
-            ? "border-ai-accent bg-ai-accent-soft text-ai-accent-ink"
-            : "border-transparent bg-muted/30 hover:border-border hover:bg-muted/50"
-        )}
+        className="topic-chip shrink-0 whitespace-nowrap"
       >
-        <span className="flex size-6 items-center justify-center sm:size-7">
-          <Layers3
-            className="size-5 text-muted-foreground"
-            aria-hidden="true"
-          />
-        </span>
-        <span className="min-w-0 truncate text-micro font-medium sm:text-xs">
-          {en ? "All" : "すべて"}
-        </span>
-        <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-label whitespace-nowrap text-muted-foreground tabular-nums xl:flex">
-          {allSelected && <Check className="size-3" aria-hidden="true" />}
-          {releases.length}
-        </span>
+        {en ? "All" : "全件"}
+        <span className="topic-chip-count">{releases.length}</span>
       </button>
       {providers.map((provider) => {
-        const active = selectedSet.has(provider);
         const count = releases.filter(
           (release) => release.provider === provider
         ).length;
@@ -158,26 +135,13 @@ export function ProviderFilters({
             key={provider}
             type="button"
             aria-label={providerLabel(provider, locale)}
-            aria-pressed={active}
+            aria-pressed={selectedSet.has(provider)}
             onClick={() => onToggle(provider)}
-            className={cn(
-              "relative flex min-w-0 flex-col items-center justify-center gap-1.5 rounded-lg border px-1 py-2.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-ring lg:flex-row lg:justify-start lg:gap-2 lg:px-3",
-              active
-                ? "border-ai-accent bg-ai-accent-soft text-ai-accent-ink"
-                : "border-transparent bg-muted/30 hover:border-border hover:bg-muted/50"
-            )}
+            className="topic-chip shrink-0 whitespace-nowrap"
           >
-            <ProviderIcon
-              provider={provider}
-              className="size-6 rounded-md sm:size-7"
-            />
-            <span className="min-w-0 truncate text-micro font-medium sm:text-xs">
-              {providerLabel(provider, locale)}
-            </span>
-            <span className="ml-auto hidden shrink-0 items-center gap-1.5 text-label whitespace-nowrap text-muted-foreground tabular-nums xl:flex">
-              {active && <Check className="size-3" aria-hidden="true" />}
-              {count}
-            </span>
+            <ProviderIcon provider={provider} className="size-3.5" />
+            {providerLabel(provider, locale)}
+            <span className="topic-chip-count">{count}</span>
           </button>
         );
       })}
@@ -234,13 +198,13 @@ function ModelFilterSelect({
       <PopoverTrigger asChild>
         <Button
           type="button"
-          variant={selected.length > 0 ? "secondary" : "flat"}
+          variant="flat"
           size="xl"
           aria-label={labels.trigger}
         >
           {labels.label}
           <span className="text-xs text-muted-foreground tabular-nums">
-            {selected.length > 0 ? selected.length : en ? "All" : "すべて"}
+            {selected.length > 0 ? selected.length : en ? "All" : "全件"}
           </span>
           <ChevronDown
             className="size-4 text-muted-foreground"
@@ -282,10 +246,7 @@ function ModelFilterSelect({
                   active && "font-medium"
                 )}
               >
-                <ProviderIcon
-                  provider={provider}
-                  className="size-5 rounded-md"
-                />
+                <ProviderIcon provider={provider} className="size-4" />
                 <span className="min-w-0 flex-1 truncate">{name}</span>
                 <span className="shrink-0 text-mini text-muted-foreground tabular-nums">
                   {count}
@@ -357,7 +318,7 @@ export function ModelFilters({
   return (
     <fieldset
       aria-label={en ? "Filter by model" : "モデルで絞り込み"}
-      className="flex min-w-0 flex-wrap items-center gap-1.5 pb-2"
+      className="flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1.5"
     >
       {seriesOptions.length > 0 && (
         <ModelFilterSelect
@@ -392,14 +353,11 @@ export function ModelFilters({
           aria-pressed="true"
           aria-label={removeLabel}
           onClick={() => onToggle(option.name)}
-          className="flex h-8 min-w-0 cursor-pointer items-center gap-1.5 rounded-sm border border-ai-accent bg-ai-accent-soft px-2.5 text-xs font-medium whitespace-nowrap text-ai-accent-ink transition-colors focus-visible:outline-2 focus-visible:outline-ring"
+          className="topic-chip shrink-0 whitespace-nowrap"
         >
-          <ProviderIcon
-            provider={option.provider}
-            className="size-5 rounded-full"
-          />
+          <ProviderIcon provider={option.provider} className="size-3.5" />
           {option.name}
-          <X className="size-3" aria-hidden="true" />
+          <X className="size-3 self-center" aria-hidden="true" />
         </button>
       ))}
     </fieldset>

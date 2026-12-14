@@ -63,7 +63,7 @@ export const demo: DemoModule = {
   legend: [
     { color: palette.amber, label: "弾" },
     { color: palette.lime, label: "使っている枠" },
-    { color: "#2b3748", label: "空いている枠" },
+    { color: "#3a3733", label: "空いている枠" },
     { color: palette.coral, label: "ガベージコレクション（止まる）" },
   ],
   setup(context) {
@@ -102,7 +102,7 @@ export const demo: DemoModule = {
           y: Math.floor(i / SLOT_COLUMNS) * cell,
           width: 7,
           height: Math.max(1, cell - 1),
-          fill: "#2b3748",
+          fill: "#3a3733",
         });
         root.append(rect);
         rects.push(rect);
@@ -198,7 +198,7 @@ export const demo: DemoModule = {
         for (const [i, rect] of rects.entries()) {
           rect.setAttribute(
             "fill",
-            pool[i]?.active === true ? palette.lime : "#2b3748"
+            pool[i]?.active === true ? palette.lime : "#3a3733"
           );
         }
       } else {

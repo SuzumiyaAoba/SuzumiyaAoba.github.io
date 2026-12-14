@@ -174,9 +174,7 @@ export function PostIndex({
           dateInMeta={layout === "numbered"}
           aside={
             layout === "numbered" ? (
-              <span aria-hidden="true">
-                {String(index + 1).padStart(2, "0")}
-              </span>
+              <span aria-hidden="true">{index + 1}</span>
             ) : entry.date ? (
               <time dateTime={entry.date}>
                 {formatDate(entry.date, intlLocale)}

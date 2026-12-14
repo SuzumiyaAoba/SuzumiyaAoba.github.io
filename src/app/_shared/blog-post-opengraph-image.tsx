@@ -32,7 +32,7 @@ export async function renderBlogPostOpengraphImage(
 
   return await renderOpengraphImage(
     <ArticleOpengraphImage
-      kicker={locale === "en" ? "Article" : "記事"}
+      kind={locale === "en" ? "Article" : "記事"}
       meta={meta}
       title={title}
       tags={tags.filter((tag) => tag !== category)}

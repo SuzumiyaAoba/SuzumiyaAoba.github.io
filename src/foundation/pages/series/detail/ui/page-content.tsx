@@ -38,9 +38,6 @@ export function SeriesDetailPageContent({
         <Breadcrumbs items={breadcrumbItems} />
         <header className="page-heading">
           <div>
-            <p className="page-eyebrow">
-              <I18nText locale={locale} ja="連載" en="Series" />
-            </p>
             <h1 className="page-title">{series.name}</h1>
             {series.description ? (
               <p className="page-lead">{series.description}</p>
@@ -48,7 +45,7 @@ export function SeriesDetailPageContent({
             {first ? (
               <a
                 href={toLocalePath(`/blog/post/${first.slug}`, locale)}
-                className="arrow-link"
+                className="line-link"
               >
                 <I18nText
                   locale={locale}

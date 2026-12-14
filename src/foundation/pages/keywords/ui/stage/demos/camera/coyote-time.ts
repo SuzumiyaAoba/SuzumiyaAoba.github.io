@@ -16,7 +16,7 @@ const COUNT = 7;
 export const demo: DemoModule = {
   alt: "足場の端から落ち始めた直後でも、少しの間だけジャンプを受け付けるコヨーテタイムのデモ。プレイヤーは足場の端でわざと少し遅れてジャンプボタンを押す。コヨーテタイムがないと、押したときにはもう足が離れているのでジャンプできず、穴に落ちる。猶予があると、押すのが少し遅れても跳べる。漫画のコヨーテが崖の外で一瞬止まってから落ちる様子が名前の由来。",
   camera: { position: [0, 2, 20], target: [0, 0.5, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1a2433" },
+  studio: { floor: false, fog: false, background: "#1f1d1b" },
   controls: [
     {
       type: "range",

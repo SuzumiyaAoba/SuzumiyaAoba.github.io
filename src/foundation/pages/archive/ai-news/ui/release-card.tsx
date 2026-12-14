@@ -1,16 +1,10 @@
 import type { ReactNode } from "react";
 import { useId, useMemo } from "react";
-import { ArrowRight, ChevronDown, Clock3 } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import type { Locale } from "@/shared/lib/routing";
-import { cn } from "@/shared/lib/utils";
 import { dateTimestamp, formatReleaseDate } from "../model/release-calendar";
 import type { Release, ReleaseInterval } from "../model/release-calendar";
-import {
-  ProviderIcon,
-  providerStyles,
-  providerLabel,
-  kindLabel,
-} from "./provider-identity";
+import { ProviderIcon, providerLabel, kindLabel } from "./provider-identity";
 
 export function ReleaseCard({
   release,
@@ -31,7 +25,6 @@ export function ReleaseCard({
       }),
     [locale]
   );
-  const providerStyle = providerStyles[release.provider];
   const dateLabel = release.date
     ? formatReleaseDate(release.date, locale)
     : `${release.entry.date || release.entry.year} · ${en ? "Exact date unknown" : "日付未詳"}`;
@@ -50,9 +43,7 @@ export function ReleaseCard({
     </div>
   );
   const modelSpecs = <ModelSpecs specs={release.entry.model_specs} en={en} />;
-  const intervals = (
-    <ReleaseIntervals release={release} providerStyle={providerStyle} en={en} />
-  );
+  const intervals = <ReleaseIntervals release={release} en={en} />;
   const tags =
     (release.entry.tags?.length ?? 0) > 0 ? (
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-mini text-muted-foreground">
@@ -69,7 +60,6 @@ export function ReleaseCard({
         release={release}
         weekdayFormatter={weekdayFormatter}
         dateLabel={dateLabel}
-        providerStyle={providerStyle}
         locale={locale}
         primaryInterval={primaryInterval}
         en={en}
@@ -82,17 +72,11 @@ export function ReleaseCard({
   }
 
   return (
-    <article
-      aria-labelledby={titleId}
-      className="min-w-0 overflow-hidden rounded-xl border bg-background"
-    >
+    <article aria-labelledby={titleId} className="min-w-0">
       <div className="space-y-5 p-5 sm:p-6">
         <div className="flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <ProviderIcon
-              provider={release.provider}
-              className="size-11 rounded-xl"
-            />
+            <ProviderIcon provider={release.provider} className="size-7" />
             <div>
               <p className="text-sm font-semibold">
                 {providerLabel(release.provider, locale)}
@@ -121,10 +105,7 @@ export function ReleaseCard({
         {release.intervals.length > 0 ? (
           intervals
         ) : (
-          <div className="flex items-center gap-2 rounded-xl bg-muted/40 px-4 py-3 text-xs text-muted-foreground">
-            <Clock3 className="size-4" aria-hidden="true" />
-            {noIntervalLabel}
-          </div>
+          <p className="text-xs text-muted-foreground">{noIntervalLabel}</p>
         )}
         {description}
         {modelSpecs}
@@ -134,31 +115,16 @@ export function ReleaseCard({
   );
 }
 
-function ReleaseIntervals({
-  release,
-  providerStyle,
-  en,
-}: {
-  release: Release;
-  providerStyle: (typeof providerStyles)[Release["provider"]];
-  en: boolean;
-}) {
+function ReleaseIntervals({ release, en }: { release: Release; en: boolean }) {
   return (
     <div className="space-y-3">
       {release.intervals.map((interval) => (
-        <div
-          key={interval.series}
-          className={cn(
-            "rounded-xl border p-4",
-            providerStyle.badge,
-            providerStyle.border
-          )}
-        >
+        <div key={interval.series} className="border-t pt-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <span className="text-xs font-semibold">{interval.series}</span>
             <span className="inline-flex items-baseline gap-1.5 text-xs">
               {en ? "After " : "前回から "}
-              <strong className="text-3xl font-semibold tracking-tight tabular-nums">
+              <strong className="text-xl font-semibold tabular-nums">
                 {interval.days}
               </strong>
               {en ? " days" : " 日"}
@@ -171,11 +137,7 @@ function ReleaseIntervals({
             <time dateTime={interval.previousDate}>
               {interval.previousDate.replaceAll("-", ".")}
             </time>
-            <span
-              className="h-px flex-1 bg-current opacity-25"
-              aria-hidden="true"
-            />
-            <ArrowRight className="size-3" aria-hidden="true" />
+            <span aria-hidden="true">{en ? "–" : "〜"}</span>
             <time dateTime={release.date ?? undefined}>
               {release.date?.replaceAll("-", ".")}
             </time>
@@ -191,7 +153,6 @@ function CompactReleaseCard({
   release,
   weekdayFormatter,
   dateLabel,
-  providerStyle,
   locale,
   primaryInterval,
   en,
@@ -204,7 +165,6 @@ function CompactReleaseCard({
   release: Release;
   weekdayFormatter: Intl.DateTimeFormat;
   dateLabel: string;
-  providerStyle: (typeof providerStyles)[Release["provider"]];
   locale: Locale;
   primaryInterval: ReleaseInterval | undefined;
   en: boolean;
@@ -237,13 +197,10 @@ function CompactReleaseCard({
             <span>{dateLabel}</span>
           )}
         </div>
-        <ProviderIcon
-          provider={release.provider}
-          className="size-11 rounded-xl"
-        />
+        <ProviderIcon provider={release.provider} className="size-7" />
         <div className="min-w-0 space-y-2">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-muted-foreground">
-            <span className={cn("font-semibold", providerStyle.ink)}>
+            <span className="font-semibold text-foreground">
               {providerLabel(release.provider, locale)}
             </span>
             <span aria-hidden="true">/</span>
@@ -261,7 +218,6 @@ function CompactReleaseCard({
         </div>
         <ReleaseIntervalBadge
           primaryInterval={primaryInterval}
-          providerStyle={providerStyle}
           en={en}
           release={release}
         />
@@ -321,7 +277,7 @@ function ModelSpecs({
         {en ? "Model size" : "モデル規模"}
       </h4>
       {specs.map((spec) => (
-        <div key={spec.name} className="rounded-lg border bg-muted/20 p-4">
+        <div key={spec.name} className="border-t pt-3">
           <h5 className="text-sm font-semibold">{spec.name}</h5>
           {spec.architecture && (
             <p className="mt-1 text-xs text-muted-foreground">
@@ -372,24 +328,17 @@ function ModelSpecs({
 
 function ReleaseIntervalBadge({
   primaryInterval,
-  providerStyle,
   en,
   release,
 }: {
   primaryInterval: ReleaseInterval | undefined;
-  providerStyle: (typeof providerStyles)[Release["provider"]];
   en: boolean;
   release: Release;
 }) {
   return (
     <div className="col-start-2 sm:col-start-auto sm:pt-1 sm:text-right">
       {primaryInterval ? (
-        <div
-          className={cn(
-            "inline-flex items-baseline gap-1.5 rounded-lg px-3 py-1.5 text-label",
-            providerStyle.badge
-          )}
-        >
+        <div className="inline-flex items-baseline gap-1.5 text-label">
           {en ? "After " : "前回から "}
           <strong className="text-xl font-semibold tabular-nums">
             {primaryInterval.days}
@@ -400,7 +349,7 @@ function ReleaseIntervalBadge({
           )}
         </div>
       ) : (
-        <span className="rounded-lg bg-muted px-3 py-2 text-label text-muted-foreground">
+        <span className="text-label text-muted-foreground">
           {release.date && release.series.length > 0
             ? en
               ? "First recorded"
