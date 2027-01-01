@@ -72,6 +72,15 @@ describe("MDX rendering", () => {
     expect(headings).toStrictEqual([{ id: "audio", text: "Audio", level: 2 }]);
   });
 
+  it("数式の太字を、太字の字形の文字で出力する", async () => {
+    const content = await renderMdx(
+      "位置 $\\mathbf{p}$ と圧力 $p$ を区別します。"
+    );
+    const html = renderToStaticMarkup(content);
+    expect(html).toContain('<mi mathvariant="normal">𝐩</mi>');
+    expect(html).toContain("<mi>p</mi>");
+  });
+
   it("本文と目次付き本文で同じHTMLを生成する", async () => {
     const source = "## Hello\n\nA **bold** paragraph.\n\n### Details";
     const plain = await renderMdx(source);

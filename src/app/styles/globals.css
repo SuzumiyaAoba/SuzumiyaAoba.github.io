@@ -1083,6 +1083,36 @@
   .prose .katex:has(> math[display="block"]) {
     @apply block max-w-full overflow-x-auto py-1;
   }
+  /* 数式の分数・場合分け・行列と、文字の上の記号。初期化で消えたブラウザ既定の余白を戻し、
+     ブラウザが解釈しない KaTeX の columnalign を、列ごとの寄せ方に置き換える。
+     cases（左寄せ）と aligned（右・左の繰り返し）だけに対応し、array の列ごとの指定は見ていない。 */
+  .prose mfrac {
+    padding-inline: 0.12em;
+  }
+  .prose mover[accent="true"] > mo[stretchy="false"],
+  .prose mover[accent="true"] > mo:not([stretchy]) {
+    padding-block-end: 0.1em;
+  }
+  .prose mtd {
+    padding: 0.5ex 0.5em;
+  }
+  .prose mtd:first-child {
+    padding-inline-start: 0.2em;
+  }
+  .prose mtd:last-child {
+    padding-inline-end: 0.2em;
+  }
+  .prose mtable[columnalign^="left"] > mtr > mtd {
+    text-align: left;
+  }
+  .prose mtable[columnalign^="right"] > mtr > mtd:nth-child(odd) {
+    padding-inline-end: 0;
+    text-align: right;
+  }
+  .prose mtable[columnalign^="right"] > mtr > mtd:nth-child(even) {
+    padding-inline-start: 0;
+    text-align: left;
+  }
   .prose kbd {
     @apply rounded-sm px-1.5 py-0.5 text-[0.8125em];
     border: 1px solid var(--rule-strong);

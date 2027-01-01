@@ -34,6 +34,8 @@ import {
 } from "./remark-plugins";
 import { rehypeEmphasisScript } from "./rehype-emphasis-script";
 import { rehypeHeadingIdPrefix } from "./rehype-heading-id-prefix";
+import { rehypeMathLayout } from "./rehype-math-layout";
+import { rehypeMathVariant } from "./rehype-math-variant";
 
 type RenderOptions = {
   basePath?: string;
@@ -227,6 +229,8 @@ function buildCompileOptions(
               trust: true,
             },
           ],
+          rehypeMathVariant,
+          rehypeMathLayout,
         ],
       },
     },
