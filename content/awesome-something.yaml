@@ -815,6 +815,14 @@ items:
     description: 複数の AI エージェントに役割や目標を割り当て、チームとして運用する管理アプリ。組織構成・タスク・予算・進捗・コストを一つのダッシュボードで管理できる。
     websiteUrl: https://paperclip.ing/
     githubUrl: https://github.com/paperclipai/paperclip
+  - id: orkas
+    name: Orkas
+    category: ai-agents
+    subcategory: automation
+    tags: [AIエージェント, マルチエージェント, デスクトップ, オープンソース]
+    description: 複数の AI エージェントに調査・文書作成・開発などの作業を割り当てられる、オープンソースのデスクトップアプリ。プロジェクト内のファイルや履歴を参照でき、Codex や Claude Code などの対応エージェントも接続できる。
+    websiteUrl: https://orkas.ai/?lang=ja&source=gh_suzumiya
+    githubUrl: https://github.com/Orkas-AI/Orkas
   - id: unsloth
     name: Unsloth
     category: ai-research
