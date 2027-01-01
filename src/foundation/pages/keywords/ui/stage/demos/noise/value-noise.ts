@@ -1,4 +1,5 @@
 import {
+  Color,
   CylinderGeometry,
   InstancedMesh,
   Matrix4,
@@ -6,7 +7,7 @@ import {
   SphereGeometry,
   Vector3,
 } from "three";
-import { hash3, palette, ramp, smoothstep, standard } from "../../kit";
+import { hash3, palette, smoothstep, standard } from "../../kit";
 import { gridTerrain } from "../../surface";
 import type { DemoModule } from "../../types";
 
@@ -14,7 +15,23 @@ const SIZE = 8;
 const MAX_CELLS = 10;
 const HEIGHT = 1.8;
 
-const interpolate = (a: number, b: number, t: number, mode: string) => {
+const surfaceColors = ["#1e2a5a", "#2c6f8f", palette.cyan, "#e9f1e6"].map(
+  (color) => new Color(color)
+);
+
+const captions = {
+  nearest:
+    "最近傍：一番近い格子点の値をそのまま使う。値は連続せず、段差のブロックになる。",
+  linear:
+    "線形補間：値はつながるが、傾きが格子線で急に変わり、折れ目が見える。",
+  smooth:
+    "スムーズ補間：格子点で傾きが 0 になる重みを使い、折れ目のない柔らかな起伏になる。",
+} as const;
+type Mode = keyof typeof captions;
+const isMode = (value: unknown): value is Mode =>
+  typeof value === "string" && Object.hasOwn(captions, value);
+
+const interpolate = (a: number, b: number, t: number, mode: Mode) => {
   if (mode === "nearest") {
     return t < 0.5 ? a : b;
   }
@@ -52,7 +69,11 @@ export const demo: DemoModule = {
     { type: "button", key: "reseed", label: "乱数を振り直す" },
   ],
   legend: [
-    { color: palette.amber, label: "格子点の乱数値" },
+    {
+      color: palette.amber,
+      label: "格子点の乱数値",
+      when: [{ key: "pins", is: [true] }],
+    },
     { color: palette.cyan, label: "補間された面" },
   ],
   setup(context) {
@@ -97,7 +118,7 @@ export const demo: DemoModule = {
         }
       },
       update({ dt }) {
-        const mode = String(params["mode"]);
+        const mode = isMode(params["mode"]) ? params["mode"] : "smooth";
         const cells = Number(params["cells"]);
         if (params["animate"] === true) {
           clock += dt * 0.35;
@@ -128,9 +149,14 @@ export const demo: DemoModule = {
           return interpolate(top, bottom, fv, mode) * HEIGHT;
         };
         terrain.update(height, (_x, _z, h, out) => {
-          out.copy(
-            ramp(h / HEIGHT, ["#1e2a5a", "#2c6f8f", palette.cyan, "#e9f1e6"])
-          );
+          const level =
+            Math.min(0.999, h / HEIGHT) * (surfaceColors.length - 1);
+          const index = Math.floor(level);
+          const from = surfaceColors[index];
+          const to = surfaceColors[index + 1];
+          if (from && to) {
+            out.copy(from).lerp(to, level - index);
+          }
         });
 
         const showPins = params["pins"] === true;
@@ -160,13 +186,7 @@ export const demo: DemoModule = {
 
         context.readout("格子点の数", `${(cells + 1) ** 2} 個`);
         context.readout("格子点 (0,0) の値", at(0, 0).toFixed(3));
-        context.caption(
-          mode === "nearest"
-            ? "最近傍：一番近い格子点の値をそのまま使う。値は連続せず、段差のブロックになる。"
-            : mode === "linear"
-              ? "線形補間：値はつながるが、傾きが格子線で急に変わり、折れ目が見える。"
-              : "スムーズ補間：格子点で傾きが 0 になる重みを使い、折れ目のない柔らかな起伏になる。"
-        );
+        context.caption(captions[mode]);
       },
     };
   },

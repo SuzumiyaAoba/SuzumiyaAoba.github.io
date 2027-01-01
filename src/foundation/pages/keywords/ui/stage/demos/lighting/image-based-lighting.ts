@@ -18,6 +18,20 @@ import { palette } from "../../kit";
 import type { DemoModule } from "../../types";
 
 const ROUGHNESS = [0, 0.15, 0.35, 0.6, 0.9] as const;
+const RADIUS = 0.36;
+/** 奥の列を載せる段の高さ。手前の列に隠れないようにする。 */
+const STEP = 0.72;
+const ROWS = [
+  { metal: true, y: RADIUS, z: 1.05, text: "金属" },
+  { metal: false, y: STEP + RADIUS, z: -0.1, text: "非金属" },
+] as const;
+const columnX = (column: number) => -2.35 + column * 0.84;
+
+const surroundings: Record<string, string> = {
+  studio: "天井の照明パネルが、滑らかな球に四角く映る。",
+  sunset: "空の青と地平線の橙が、滑らかな球にそのまま映る。",
+  neon: "周りの発光パネルの色が、球の向き合う側を染める。",
+};
 
 /** 夕暮れ：空のグラデーションと太陽。 */
 function sunsetScene() {
@@ -71,6 +85,16 @@ function neonScene() {
     scene.add(panel);
   }
   return scene;
+}
+
+function describe(environment: string, intensity: number, direct: boolean) {
+  if (direct) {
+    return "環境マップに通常のライトを足した状態。影と小さなハイライトは、ライトのほうが受け持つ。";
+  }
+  if (intensity < 0.05) {
+    return "環境光を 0 にすると、ほかに光源がないので、何も見えなくなる。";
+  }
+  return `${surroundings[environment] ?? ""}粗い球ほど、ぼかした画像を読むので、映り込みがにじむ。`;
 }
 
 export const demo: DemoModule = {
@@ -128,8 +152,8 @@ export const demo: DemoModule = {
       (child): child is Light => child instanceof Light
     );
 
-    const sphere = new SphereGeometry(0.36, 64, 32);
-    for (const [row, metal] of [true, false].entries()) {
+    const sphere = new SphereGeometry(RADIUS, 64, 32);
+    for (const { metal, y, z, text } of ROWS) {
       for (const [column, roughness] of ROUGHNESS.entries()) {
         const mesh = new Mesh(
           sphere,
@@ -139,30 +163,43 @@ export const demo: DemoModule = {
             roughness,
           })
         );
-        mesh.position.set(-1.9 + column * 0.95, 0.36, row === 0 ? 1.1 : 0.05);
+        mesh.position.set(columnX(column), y, z);
+        mesh.castShadow = true;
+        mesh.receiveShadow = true;
         scene.add(mesh);
       }
+      const label = context.label(text);
+      label.position.set(columnX(0) - 0.8, y, z);
+      scene.add(label);
     }
+    for (const [column, roughness] of ROUGHNESS.entries()) {
+      const label = context.label(`粗さ ${roughness}`, {
+        tone: "muted",
+        // 狭い画面では隣と重なるので、1 つおきに出す
+        short: column % 2 === 0 ? String(roughness) : "",
+      });
+      label.position.set(columnX(column), STEP + RADIUS * 2 + 0.2, -0.1);
+      scene.add(label);
+    }
+    const step = new Mesh(
+      new BoxGeometry(4.5, STEP, 0.8),
+      new MeshStandardMaterial({ color: "#8f8a83", roughness: 0.9 })
+    );
+    step.position.set(columnX(2), STEP / 2, -0.1);
+    step.receiveShadow = true;
+    step.castShadow = true;
+    scene.add(step);
     const statue = new Mesh(
-      new TorusKnotGeometry(0.5, 0.17, 256, 32),
+      new TorusKnotGeometry(0.56, 0.19, 256, 32),
       new MeshStandardMaterial({
         color: "#e8b86a",
         metalness: 1,
         roughness: 0.2,
       })
     );
-    statue.position.set(0, 1.55, -1.3);
+    statue.position.set(2.7, 0.98, 0.2);
+    statue.castShadow = true;
     scene.add(statue);
-    const labels = [
-      { text: "金属", at: [-2.75, 0.36, 1.1] },
-      { text: "非金属", at: [-2.75, 0.36, 0.05] },
-      { text: "粗さ 0 → 0.9", at: [0, 0.95, 1.1] },
-    ] as const;
-    for (const { text, at } of labels) {
-      const label = context.label(text, { tone: "muted" });
-      label.position.set(at[0], at[1], at[2]);
-      scene.add(label);
-    }
     let angle = 0;
 
     return {
@@ -170,15 +207,15 @@ export const demo: DemoModule = {
         if (params["rotate"] === true) {
           angle += dt * 0.25;
         }
+        const selected = String(params["environment"]);
         const environment =
-          environments[String(params["environment"])] ??
-          environments["studio"] ??
-          null;
+          environments[selected] ?? environments["studio"] ?? null;
         scene.environment = environment;
+        const intensity = Number(params["intensity"]);
         scene.background = environment;
         scene.backgroundBlurriness = 0.12;
-        scene.backgroundIntensity = 0.4;
-        scene.environmentIntensity = Number(params["intensity"]);
+        scene.backgroundIntensity = 0.4 * intensity;
+        scene.environmentIntensity = intensity;
         scene.environmentRotation.y = angle;
         scene.backgroundRotation.y = angle;
         const direct = params["direct"] === true;
@@ -190,9 +227,7 @@ export const demo: DemoModule = {
           "光源",
           direct ? "環境マップ + 直接光" : "環境マップのみ"
         );
-        context.caption(
-          "周囲の景色を全方向の画像として持ち、あらゆる方向からの光として使う。粗い面では、あらかじめぼかしておいた画像を読むので、映り込みが柔らかくにじむ。"
-        );
+        context.caption(describe(selected, intensity, direct));
       },
       dispose() {
         scene.environment = previous.environment;

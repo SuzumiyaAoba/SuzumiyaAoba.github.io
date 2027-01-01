@@ -1,77 +1,106 @@
 import { Mesh, SphereGeometry, Vector3 } from "three";
-import { arrow, palette, polyline, segments, standard } from "../../kit";
-import type { DemoModule } from "../../types";
+import {
+  arrow,
+  arrowSegments,
+  palette,
+  pointCloud,
+  polyline,
+  segments,
+  standard,
+} from "../../kit";
+import type { DemoContext, DemoModule } from "../../types";
 
 type Vec2 = { x: number; z: number };
+type Flow = (at: Vec2) => Vec2;
 type Method = "euler" | "rk2" | "rk4";
+type FieldKey = "single" | "double";
+
+/** 1 周にかける表示上の時間（秒）。 */
+const LAP_SECONDS = 6.5;
+/** 正解の道筋を求めるときの刻み。 */
+const FINE = 0.005;
+/** これより遠くへ離れた粒は、正解の位置から出し直す。 */
+const LOST = 5.2;
+const HISTORY = 160;
+const HEIGHT = 0.16;
+const VORTEX_X = 2;
 
 const METHODS: readonly {
   key: Method;
   color: string;
-  label: string;
+  name: string;
+  /** 数値の欄の見出し。 */
+  gapLabel: string;
   evaluations: number;
 }[] = [
   {
     key: "euler",
     color: palette.coral,
-    label: "オイラー法（1 回評価）",
+    name: "オイラー法",
+    gapLabel: "オイラー法のずれ",
     evaluations: 1,
   },
   {
     key: "rk2",
     color: palette.amber,
-    label: "RK2・中点法（2 回評価）",
+    name: "RK2（中点法）",
+    gapLabel: "RK2 のずれ",
     evaluations: 2,
   },
-  { key: "rk4", color: palette.cyan, label: "RK4（4 回評価）", evaluations: 4 },
+  {
+    key: "rk4",
+    color: palette.cyan,
+    name: "RK4",
+    gapLabel: "RK4 のずれ",
+    evaluations: 4,
+  },
 ];
-const START: Vec2 = { x: 0, z: 2.6 };
-const HISTORY = 700;
 
-/** 流れの速度：1 つの渦なら円、2 つの渦なら 8 の字のような道筋になる。 */
-function velocity(field: string, p: Vec2): Vec2 {
-  if (field === "single") {
-    return { x: -p.z * 0.9, z: p.x * 0.9 };
-  }
-  let vx = 0;
-  let vz = 0;
-  for (const [cx, spin] of [
-    [-1.8, 1],
-    [1.8, -1],
-  ] as const) {
-    const dx = p.x - cx;
-    const dz = p.z;
-    const falloff = 2.4 / (1 + (dx * dx + dz * dz) * 0.35);
-    vx += -dz * falloff * spin;
-    vz += dx * falloff * spin;
-  }
-  return { x: vx, z: vz };
-}
+const FIELDS: Record<FieldKey, { flow: Flow; start: Vec2 }> = {
+  single: {
+    flow: ({ x, z }) => ({ x: -z, z: x }),
+    start: { x: 0, z: 2.5 },
+  },
+  // 同じ向きに回る 2 つの渦。まとめて囲む道筋は、くびれのある輪になる
+  double: {
+    flow: ({ x, z }) => {
+      const velocity = { x: 0, z: 0 };
+      for (const center of [-VORTEX_X, VORTEX_X]) {
+        const dx = x - center;
+        const spin = 2.6 / (1 + (dx * dx + z * z) * 1.2);
+        velocity.x -= z * spin;
+        velocity.z += dx * spin;
+      }
+      return velocity;
+    },
+    start: { x: 0, z: 1.2 },
+  },
+};
 
 const add = (p: Vec2, v: Vec2, k: number): Vec2 => ({
   x: p.x + v.x * k,
   z: p.z + v.z * k,
 });
 
-/** 1 ステップ進め、途中で傾きを評価した位置と傾きも返す。 */
-function advance(field: string, method: Method, p: Vec2, h: number) {
-  const samples: { at: Vec2; slope: Vec2 }[] = [];
+type Sample = { at: Vec2; slope: Vec2 };
+
+/** 1 ステップ進め、途中で向きを調べた位置とその向きも返す。 */
+function advance(flow: Flow, method: Method, p: Vec2, h: number) {
+  const samples: Sample[] = [];
   const f = (at: Vec2) => {
-    const slope = velocity(field, at);
+    const slope = flow(at);
     samples.push({ at, slope });
     return slope;
   };
+  const k1 = f(p);
   if (method === "euler") {
-    const k1 = f(p);
     return { next: add(p, k1, h), samples };
   }
+  const k2 = f(add(p, k1, h / 2));
   if (method === "rk2") {
-    const k1 = f(p);
-    const k2 = f(add(p, k1, h / 2)); // 半歩進んだ所（中点）の傾きで 1 歩進む
+    // 半歩進んだ所（中点）の向きで 1 歩進む
     return { next: add(p, k2, h), samples };
   }
-  const k1 = f(p);
-  const k2 = f(add(p, k1, h / 2));
   const k3 = f(add(p, k2, h / 2));
   const k4 = f(add(p, k3, h));
   return {
@@ -83,11 +112,109 @@ function advance(field: string, method: Method, p: Vec2, h: number) {
   };
 }
 
-const toVector = (p: Vec2, y = 0.15) => new Vector3(p.x, y, p.z);
+const toVector = (p: Vec2, y = HEIGHT) => new Vector3(p.x, y, p.z);
+
+/** 正解の道筋を 1 周分たどる。どちらの流れも、道筋は閉じた輪になる。 */
+function traceLap({ flow, start }: (typeof FIELDS)[FieldKey]) {
+  const points = [toVector(start, 0.06)];
+  let p = start;
+  let period = 0;
+  let passedFarSide = false;
+  while (period < 60) {
+    const { next } = advance(flow, "rk4", p, FINE);
+    period += FINE;
+    passedFarSide ||= next.z < 0;
+    const isBack = passedFarSide && next.z > 0 && p.x * next.x <= 0;
+    p = next;
+    if (points.length * 0.05 < period) {
+      points.push(toVector(p, 0.06));
+    }
+    if (isBack) {
+      break;
+    }
+  }
+  points.push(toVector(start, 0.06));
+  return { points, period };
+}
+
+/** 流れの向きを示す小さな矢印の格子。 */
+function flowArrows(flow: Flow) {
+  const up = new Vector3(0, 1, 0);
+  const points: Vector3[] = [];
+  for (let x = -5.4; x <= 5.41; x += 0.9) {
+    for (let z = -3.6; z <= 3.61; z += 0.9) {
+      const v = flow({ x, z });
+      const speed = Math.hypot(v.x, v.z);
+      if (speed > 1e-3) {
+        const length = Math.min(0.62, 0.22 + speed * 0.16);
+        points.push(
+          ...arrowSegments(
+            new Vector3(x, 0.03, z),
+            new Vector3(v.x, 0, v.z).multiplyScalar(length / speed),
+            up
+          )
+        );
+      }
+    }
+  }
+  return points;
+}
+
+function createTracer(context: DemoContext, spec: (typeof METHODS)[number]) {
+  const { scene } = context;
+  const ball = new Mesh(
+    new SphereGeometry(0.15, 28, 18),
+    standard(spec.color, { emissive: 0.5 })
+  );
+  ball.castShadow = true;
+  const path = polyline([], spec.color, { width: 2.6 });
+  const dots = pointCloud(HISTORY, { size: 16, color: spec.color });
+  scene.add(ball, path, dots);
+  const history: Vector3[] = [];
+  return {
+    ...spec,
+    position: { x: 0, z: 0 },
+    restart(at: Vec2) {
+      this.position = { ...at };
+      history.length = 0;
+      history.push(toVector(at));
+    },
+    moveTo(at: Vec2) {
+      this.position = at;
+      history.push(toVector(at));
+      if (history.length > HISTORY) {
+        history.shift();
+      }
+    },
+    draw() {
+      ball.position.copy(toVector(this.position));
+      path.setPoints(history);
+      dots.sizes.fill(0);
+      for (const [index, point] of history.entries()) {
+        point.toArray(dots.positions, index * 3);
+        dots.sizes[index] = 1;
+      }
+      dots.commit();
+    },
+  };
+}
+
+function describe(h: number, sameCost: boolean) {
+  if (sameCost) {
+    return "向きを調べる回数を、どの方法も同じにしてある。オイラー法は RK4 の 1 歩を 4 歩に分けて進むが、それでもずれは大きい。";
+  }
+  if (h < 0.15) {
+    return "刻みが細かいと、RK2 と RK4 は白い点線に重なる。オイラー法だけは、細かくしても 1 周ごとに外へずれていく。";
+  }
+  if (h > 0.6) {
+    return "刻みが粗いと、オイラー法は 1 周もせずに飛び去り、RK2 も目に見えてずれる。RK4 は、白い点線のそばに残っている。";
+  }
+  return "オイラー法は、今いる所の向きにまっすぐ進むので外へ外れる。RK4 は、1 歩の間に 4 か所（矢印）で向きを調べ、平均して進む。";
+}
 
 export const demo: DemoModule = {
-  alt: "渦を巻く流れに乗せた 3 つの粒を、オイラー法、2 次のルンゲ・クッタ法（中点法）、4 次のルンゲ・クッタ法で動かして比べるデモ。本当の道筋は白い点線の円だが、今いる場所の傾きだけで進むオイラー法は外へ外へとずれていく。途中の何か所かで傾きを調べて平均する RK4 は、大きな時間刻みでもほとんど円からずれない。",
-  camera: { position: [0, 10, 6.5], target: [0, 0, 0.3] },
+  alt: "渦を巻く流れに乗せた粒を、オイラー法、2 次のルンゲ・クッタ法（中点法）、4 次のルンゲ・クッタ法で動かして比べるデモ。正しい道筋は白い点線の輪。今いる場所の向きだけで進むオイラー法は外へずれて飛び去る。1 歩の途中の 4 か所で向きを調べて平均する 4 次の方法は、大きな刻みでも点線に重なったまま回り続ける。",
+  camera: { position: [0, 8.6, 6.1], target: [0, 0, 0.55] },
   controls: [
     {
       type: "select",
@@ -95,7 +222,7 @@ export const demo: DemoModule = {
       label: "流れ",
       value: "single",
       options: [
-        { value: "single", label: "1 つの渦（正解は円）" },
+        { value: "single", label: "1 つの渦" },
         { value: "double", label: "2 つの渦" },
       ],
     },
@@ -105,159 +232,133 @@ export const demo: DemoModule = {
       label: "時間刻み h",
       min: 0.05,
       max: 0.8,
-      step: 0.01,
-      value: 0.35,
+      step: 0.05,
+      value: 0.4,
+    },
+    {
+      type: "toggle",
+      key: "sameCost",
+      label: "計算の回数をそろえる",
+      value: false,
+      hint: "RK4 の 1 歩の間に、RK2 は 2 歩、オイラー法は 4 歩進めます。",
     },
     {
       type: "toggle",
       key: "samples",
-      label: "RK4 が傾きを調べる場所",
+      label: "RK4 が向きを調べる場所",
       value: true,
     },
-    { type: "button", key: "reset", label: "最初から" },
   ],
   legend: [
-    ...METHODS.map(({ color, label }) => ({ color, label })),
-    { color: palette.ink, label: "本当の道筋" },
+    ...METHODS.map(({ color, name }) => ({ color, label: name })),
+    { color: palette.ink, label: "正しい道筋" },
   ],
   setup(context) {
     const { scene, params } = context;
-    const tracers = METHODS.map((method) => {
-      const ball = new Mesh(
-        new SphereGeometry(0.13, 24, 16),
-        standard(method.color, { emissive: 0.7 })
-      );
-      ball.castShadow = true;
-      const path = polyline([], method.color, { width: 2.5 });
-      scene.add(ball, path);
-      return {
-        ...method,
-        ball,
-        path,
-        position: { ...START },
-        history: [] as Vector3[],
-      };
-    });
-    const reference = polyline([], palette.ink, {
-      width: 1.5,
-      dashed: true,
-      opacity: 0.8,
-    });
-    scene.add(reference);
-    const field = segments([], "#51607a", { width: 1.5 });
-    scene.add(field);
+    const tracers = METHODS.map((spec) => createTracer(context, spec));
+    const reference = polyline([], palette.ink, { width: 1.8, dashed: true });
+    const arrows = segments([], "#8792a8", { width: 1.5, opacity: 0.65 });
+    scene.add(reference, arrows);
     const probes = Array.from({ length: 4 }, () => {
-      const probe = arrow(palette.cyan, {
-        radius: 0.02,
-        headLength: 0.14,
-        emissive: 0.8,
+      const probe = arrow(palette.ink, {
+        radius: 0.028,
+        headLength: 0.16,
+        emissive: 0.6,
+        overlay: true,
       });
       scene.add(probe);
       return probe;
     });
 
-    let currentField = "";
-    let lastSamples: { at: Vec2; slope: Vec2 }[] = [];
-    let accumulator = 0;
-    const reset = (kind: string) => {
-      currentField = kind;
-      accumulator = 0;
+    let field = FIELDS.single;
+    let period = 1;
+    let exact: Vec2 = field.start;
+    let samples: Sample[] = [];
+    let pending = 0;
+
+    const stepAll = (h: number) => {
+      const sameCost = params["sameCost"] === true;
+      for (let rest = Math.round(h / FINE); rest > 0; rest--) {
+        exact = advance(field.flow, "rk4", exact, FINE).next;
+      }
       for (const tracer of tracers) {
-        tracer.position = { ...START };
-        tracer.history = [toVector(START)];
-      }
-      // 正解の道筋：ごく小さな刻みの RK4
-      const points: Vector3[] = [];
-      let p = { ...START };
-      for (let index = 0; index < 1600; index++) {
-        if (index % 4 === 0) {
-          points.push(toVector(p, 0.05));
-        }
-        p = advance(kind, "rk4", p, 0.01).next;
-      }
-      reference.setPoints(points);
-      // 流れの向きを示す短い線
-      const arrows: Vector3[] = [];
-      for (let x = -5; x <= 5; x += 0.8) {
-        for (let z = -3.6; z <= 3.6; z += 0.8) {
-          const v = velocity(kind, { x, z });
-          const length = Math.hypot(v.x, v.z);
-          const scale = Math.min(0.32, length * 0.2) / Math.max(length, 1e-4);
-          arrows.push(
-            new Vector3(x, 0.02, z),
-            new Vector3(x + v.x * scale, 0.02, z + v.z * scale)
+        const count = sameCost ? 4 / tracer.evaluations : 1;
+        for (let index = 0; index < count; index++) {
+          const result = advance(
+            field.flow,
+            tracer.key,
+            tracer.position,
+            h / count
           );
+          tracer.moveTo(result.next);
+          if (tracer.key === "rk4") {
+            ({ samples } = result);
+          }
+        }
+        if (Math.hypot(tracer.position.x, tracer.position.z) > LOST) {
+          tracer.restart(exact);
         }
       }
-      field.setPoints(arrows);
     };
 
+    const restart = () => {
+      field = params["field"] === "double" ? FIELDS.double : FIELDS.single;
+      const lap = traceLap(field);
+      ({ period } = lap);
+      reference.setPoints(lap.points);
+      arrows.setPoints(flowArrows(field.flow));
+      exact = field.start;
+      samples = [];
+      pending = 0;
+      for (const tracer of tracers) {
+        tracer.restart(field.start);
+      }
+      // 開いた時点でずれが見えるよう、1 周近くまで先に進めておく
+      const h = Number(params["h"]);
+      for (let time = h; time < period * 0.85; time += h) {
+        stepAll(h);
+      }
+    };
+    restart();
+
     return {
-      action(key) {
-        if (key === "reset") {
-          reset(String(params["field"]));
+      change(key) {
+        if (key !== "samples") {
+          restart();
         }
       },
       update({ dt }) {
-        const kind = String(params["field"]);
-        if (kind !== currentField) {
-          reset(kind);
-        }
         const h = Number(params["h"]);
-        // どの刻みでも同じ速さで進んで見えるよう、1 秒あたり 1.2 単位時間ずつ進める
-        accumulator += dt * 1.2;
-        advanceTracers(h, kind);
+        pending += (dt * period) / LAP_SECONDS;
+        while (pending >= h) {
+          pending -= h;
+          stepAll(h);
+        }
         for (const tracer of tracers) {
-          tracer.ball.position.copy(toVector(tracer.position));
-          tracer.path.setPoints(tracer.history);
+          tracer.draw();
+          const gap = Math.hypot(
+            tracer.position.x - exact.x,
+            tracer.position.z - exact.z
+          );
+          context.readout(
+            tracer.gapLabel,
+            gap < 0.0005 ? "0.001 m 未満" : `${gap.toFixed(3)} m`
+          );
         }
-        const showSamples = params["samples"] === true;
         for (const [index, probe] of probes.entries()) {
-          const sample = lastSamples[index];
-          probe.visible = showSamples && sample !== undefined;
-          if (showSamples && sample) {
+          const sample = samples[index];
+          probe.visible = params["samples"] === true && sample !== undefined;
+          if (sample && probe.visible) {
             probe.set(
-              toVector(sample.at, 0.3),
-              new Vector3(sample.slope.x, 0, sample.slope.z).multiplyScalar(h)
+              toVector(sample.at, HEIGHT + 0.1),
+              new Vector3(sample.slope.x, 0, sample.slope.z).multiplyScalar(
+                Math.max(0.2, h * 0.6)
+              )
             );
           }
         }
-        if (kind === "single") {
-          for (const tracer of tracers) {
-            const error =
-              Math.hypot(tracer.position.x, tracer.position.z) /
-                Math.hypot(START.x, START.z) -
-              1;
-            context.readout(
-              tracer.label.split("（")[0] ?? tracer.label,
-              `半径のずれ ${(error * 100).toFixed(1)}%`
-            );
-          }
-        }
-        context.caption(
-          "オイラー法は今いる場所の向きにまっすぐ進むので、曲がった道では必ず外へはみ出す。RK4 は 1 歩の間に 4 か所（青緑の矢印）で向きを調べ、重み付きで平均して進むので、同じ刻みでもずっと正確。計算は 4 倍だが、刻みを何倍にも大きくできる。"
-        );
+        context.caption(describe(h, params["sameCost"] === true));
       },
     };
-
-    function advanceTracers(h: number, kind: string) {
-      while (accumulator >= h) {
-        accumulator -= h;
-        for (const tracer of tracers) {
-          if (Math.hypot(tracer.position.x, tracer.position.z) > 12) {
-            continue;
-          }
-          const result = advance(kind, tracer.key, tracer.position, h);
-          tracer.position = result.next;
-          tracer.history.push(toVector(result.next));
-          if (tracer.history.length > HISTORY) {
-            tracer.history.shift();
-          }
-          if (tracer.key === "rk4") {
-            lastSamples = result.samples;
-          }
-        }
-      }
-    }
   },
 };

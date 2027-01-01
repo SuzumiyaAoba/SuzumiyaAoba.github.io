@@ -1,16 +1,20 @@
 import {
   CylinderGeometry,
   DataTexture,
+  ExtrudeGeometry,
   Group,
   Mesh,
   MeshPhysicalMaterial,
   PointLight,
   RepeatWrapping,
   RGBAFormat,
+  Shape,
   SphereGeometry,
   Vector2,
 } from "three";
+import type { Material } from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
+import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
 import { marker, palette, perlin2, rng, standard } from "../../kit";
 import type { DemoModule } from "../../types";
 
@@ -63,6 +67,66 @@ function orangePeel() {
   return texture;
 }
 
+const WHEEL_X = 0.98;
+const WHEEL_RADIUS = 0.3;
+
+/** 横から見た輪郭を車幅の方向へ押し出し、角を丸める。 */
+function extruded(shape: Shape, width: number, bevel: number) {
+  const geometry = new ExtrudeGeometry(shape, {
+    depth: width - bevel * 2,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelOffset: -bevel,
+    bevelSegments: 8,
+    curveSegments: 32,
+  });
+  geometry.translate(0, 0, bevel - width / 2);
+  return toCreasedNormals(geometry, Math.PI / 5);
+}
+
+/** 車体の下半分。ホイールアーチを切り欠き、ボンネットとトランクに丸みを付ける。 */
+function lowerBody() {
+  const bottom = 0.26;
+  const arch = WHEEL_RADIUS + 0.08;
+  const shape = new Shape();
+  shape.moveTo(-1.6, bottom);
+  shape.lineTo(-WHEEL_X - arch, bottom);
+  shape.absarc(-WHEEL_X, bottom, arch, Math.PI, 0, true);
+  shape.lineTo(WHEEL_X - arch, bottom);
+  shape.absarc(WHEEL_X, bottom, arch, Math.PI, 0, true);
+  shape.lineTo(1.62, bottom);
+  shape.quadraticCurveTo(1.78, 0.42, 1.68, 0.58);
+  shape.quadraticCurveTo(1.35, 0.8, 0.66, 0.86);
+  shape.lineTo(-1.15, 0.9);
+  shape.quadraticCurveTo(-1.66, 0.88, -1.7, 0.66);
+  shape.quadraticCurveTo(-1.74, 0.4, -1.6, bottom);
+  return extruded(shape, 1.36, 0.1);
+}
+
+/** 窓の部分。前後のガラスを寝かせる。 */
+function greenhouse() {
+  const shape = new Shape();
+  shape.moveTo(0.78, 0.8);
+  shape.quadraticCurveTo(0.42, 1.18, 0.12, 1.26);
+  shape.quadraticCurveTo(-0.35, 1.34, -0.72, 1.24);
+  shape.quadraticCurveTo(-1.1, 1.08, -1.34, 0.8);
+  shape.lineTo(0.78, 0.8);
+  return extruded(shape, 1.12, 0.08);
+}
+
+/** 屋根。窓の上にかぶせる薄い板。 */
+function roof() {
+  const shape = new Shape();
+  shape.moveTo(0.26, 1.2);
+  shape.quadraticCurveTo(0.2, 1.28, 0.1, 1.3);
+  shape.quadraticCurveTo(-0.35, 1.385, -0.73, 1.285);
+  shape.quadraticCurveTo(-0.9, 1.23, -0.98, 1.12);
+  shape.lineTo(-0.9, 1.08);
+  shape.quadraticCurveTo(-0.35, 1.28, 0.2, 1.17);
+  shape.lineTo(0.26, 1.2);
+  return extruded(shape, 1.17, 0.025);
+}
+
 const colors = {
   red: "#b3131b",
   blue: "#0f3d8c",
@@ -73,14 +137,23 @@ type ColorKey = keyof typeof colors;
 const isColor = (value: unknown): value is ColorKey =>
   typeof value === "string" && Object.hasOwn(colors, value);
 
+function describe(coat: number, coatRoughness: number) {
+  if (coat < 0.05) {
+    return "車体を塗装だけにした状態。メタリックの下地は粗いので、ハイライトが広くぼんやりして艶がない。";
+  }
+  return coatRoughness > 0.35
+    ? "塗膜まで粗くすると、くっきりした反射がにじむ。下地のハイライトと重なり、2 層の違いが見えなくなる。"
+    : "透明な塗膜がくっきり反射し、塗膜を通り抜けた光が下地で広くぼんやり反射する。2 層の反射の足し算が艶になる。";
+}
+
 export const demo: DemoModule = {
   alt: "車の塗装を題材にしたクリアコートのデモ。下地のメタリック塗装は粗く、細かな粒子がきらめく広いハイライトを作る。その上に透明で滑らかな塗膜を 1 層重ねると、鏡のようにくっきりしたハイライトと映り込みが加わり、深い艶が出る。手前の 3 つの球で、塗装のみ・クリアコート・ゆず肌（塗膜のうねり）を比べられる。",
-  camera: { position: [3.6, 2.4, 5.6], target: [0, 0.7, 0.3] },
+  camera: { position: [3.2, 2.2, 5.4], target: [0.1, 0.55, 0.3] },
   controls: [
     {
       type: "range",
       key: "clearcoat",
-      label: "クリアコートの強さ",
+      label: "クリアコートの強さ（車体）",
       min: 0,
       max: 1,
       step: 0.01,
@@ -129,47 +202,47 @@ export const demo: DemoModule = {
     const carPaint = paint();
 
     const car = new Group();
-    const body = new Mesh(
-      new RoundedBoxGeometry(3, 0.55, 1.35, 8, 0.24),
-      carPaint
+    const glass = new MeshPhysicalMaterial({
+      color: "#0b0f16",
+      metalness: 0,
+      roughness: 0.05,
+      clearcoat: 1,
+    });
+    car.add(
+      new Mesh(lowerBody(), carPaint),
+      new Mesh(greenhouse(), glass),
+      new Mesh(roof(), carPaint)
     );
-    body.position.y = 0.55;
-    const cabin = new Mesh(
-      new RoundedBoxGeometry(1.5, 0.5, 1.15, 8, 0.22),
-      carPaint
-    );
-    cabin.position.set(-0.2, 0.98, 0);
-    const glass = new Mesh(
-      new RoundedBoxGeometry(1.35, 0.36, 1.18, 6, 0.16),
-      new MeshPhysicalMaterial({
-        color: "#0b0f16",
-        metalness: 0,
-        roughness: 0.05,
-        clearcoat: 1,
-      })
-    );
-    glass.position.set(-0.2, 1.02, 0);
     const tire = standard("#141414", { roughness: 0.9 });
     const hub = standard("#9aa3ad", { metalness: 0.9, roughness: 0.3 });
-    const wheels = [
-      [-0.95, 0.66],
-      [0.95, 0.66],
-      [-0.95, -0.66],
-      [0.95, -0.66],
-    ].map(([x = 0, z = 0]) => {
-      const wheel = new Group();
-      const rubber = new Mesh(new CylinderGeometry(0.3, 0.3, 0.22, 32), tire);
-      const cap = new Mesh(new CylinderGeometry(0.17, 0.17, 0.24, 24), hub);
-      wheel.add(rubber, cap);
-      wheel.rotation.x = Math.PI / 2;
-      wheel.position.set(x, 0.3, z);
-      return wheel;
-    });
-    car.add(body, cabin, glass, ...wheels);
+    const rubber = new CylinderGeometry(WHEEL_RADIUS, WHEEL_RADIUS, 0.2, 40);
+    const cap = new CylinderGeometry(0.19, 0.19, 0.215, 32);
+    const lampGeometry = new RoundedBoxGeometry(0.06, 0.09, 0.26, 4, 0.03);
+    const add = (
+      geometry: CylinderGeometry | RoundedBoxGeometry,
+      material: Material,
+      at: readonly [number, number, number]
+    ) => {
+      const mesh = new Mesh(geometry, material);
+      mesh.position.set(at[0], at[1], at[2]);
+      car.add(mesh);
+      return mesh;
+    };
+    const headlight = standard("#fff3d6", { emissive: 0.9 });
+    const taillight = standard("#ff3b30", { emissive: 0.7 });
+    for (const side of [-1, 1]) {
+      for (const x of [-WHEEL_X, WHEEL_X]) {
+        add(rubber, tire, [x, WHEEL_RADIUS, side * 0.57]).rotation.x =
+          Math.PI / 2;
+        add(cap, hub, [x, WHEEL_RADIUS, side * 0.57]).rotation.x = Math.PI / 2;
+      }
+      add(lampGeometry, headlight, [1.66, 0.6, side * 0.46]).rotation.z = 0.7;
+      add(lampGeometry, taillight, [-1.71, 0.68, side * 0.46]);
+    }
     car.traverse((object) => {
       object.castShadow = true;
     });
-    car.position.set(0, 0, -0.5);
+    car.position.set(0, 0, -0.6);
     scene.add(car);
 
     // 比較用の球
@@ -180,17 +253,21 @@ export const demo: DemoModule = {
     peeled.clearcoatNormalMap = peel;
     peeled.clearcoatNormalScale = new Vector2(0.22, 0.22);
     const swatches = [
-      { material: baseOnly, label: "塗装のみ" },
-      { material: coated, label: "クリアコート" },
-      { material: peeled, label: "ゆず肌の塗膜" },
+      { material: baseOnly, label: "塗装のみ", short: "塗装" },
+      { material: coated, label: "クリアコート", short: "塗膜" },
+      { material: peeled, label: "ゆず肌の塗膜", short: "ゆず肌" },
     ];
     const sphere = new SphereGeometry(0.34, 96, 64);
     for (const [index, swatch] of swatches.entries()) {
       const mesh = new Mesh(sphere, swatch.material);
-      mesh.position.set(-1.2 + index * 1.2, 0.34, 1.55);
+      mesh.position.set(-1.3 + index * 1.2, 0.34, 1.5);
       mesh.castShadow = true;
-      const label = context.label(swatch.label, { tone: "muted" });
-      label.position.set(-1.2 + index * 1.2, 0.95, 1.55);
+      // 車体に重ならないよう、球の手前の床に置く
+      const label = context.label(swatch.label, {
+        tone: "muted",
+        short: swatch.short,
+      });
+      label.position.set(-1.3 + index * 1.2, 0, 2.1);
       scene.add(mesh, label);
     }
 
@@ -221,13 +298,9 @@ export const demo: DemoModule = {
           material.clearcoatRoughness = coatRoughness;
         }
         carPaint.clearcoat = coat;
-        context.readout("クリアコート", coat.toFixed(2));
+        context.readout("車体のクリアコート", coat.toFixed(2));
         context.readout("塗膜の粗さ", coatRoughness.toFixed(2));
-        context.caption(
-          coat < 0.05
-            ? "塗装だけだと、メタリックの下地は粗いので、ハイライトは広くぼんやりして艶がない。"
-            : "透明な塗膜で一度反射し（くっきりしたハイライトと映り込み）、塗膜を通り抜けた光が下地で反射する（色の付いた広いハイライト）。2 層の反射を足し合わせて深い艶を出す。"
-        );
+        context.caption(describe(coat, coatRoughness));
       },
     };
   },

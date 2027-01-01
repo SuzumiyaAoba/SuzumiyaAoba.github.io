@@ -40,7 +40,13 @@ export const demo: DemoModule = {
     },
     { type: "toggle", key: "scroll", label: "模様をスクロール", value: false },
   ],
-  legend: [{ color: palette.amber, label: "タイルの境目" }],
+  legend: [
+    {
+      color: palette.amber,
+      label: "タイルの境目",
+      when: [{ key: "borders", is: [true] }],
+    },
+  ],
   setup(context) {
     const { scene, params } = context;
     const uniforms = {
@@ -56,7 +62,9 @@ export const demo: DemoModule = {
         ${glslHash}
         ${glslPerlin}
         float tileNoise(vec2 p) {
-          vec2 uv = fract(p / ${TILE.toFixed(1)} + vec2(uOffset, 0.0)) * uPeriod;
+          // 面の左奥の角を 1 枚目のタイルの原点にそろえる
+          vec2 tile = (p + ${(SIZE / 2).toFixed(2)}) / ${TILE.toFixed(1)};
+          vec2 uv = fract(tile + vec2(uOffset, 0.0)) * uPeriod;
           float sum = 0.0;
           float amp = 0.55;
           float scale = 1.0;

@@ -15,7 +15,7 @@ import type { DemoModule } from "../../types";
 
 const SIZE = 256;
 
-/** 異方性の向き（接空間の RG）と強さ（B）を書いたテクスチャ。 */
+/** ハイライトを伸ばす向き（接空間の RG。筋と直角）と強さ（B）を書いたテクスチャ。 */
 function directionMap(mode: string) {
   const data = new Uint8Array(SIZE * SIZE * 4);
   for (let y = 0; y < SIZE; y++) {
@@ -23,14 +23,15 @@ function directionMap(mode: string) {
       const u = (x + 0.5) / SIZE - 0.5;
       const v = (y + 0.5) / SIZE - 0.5;
       const length = Math.hypot(u, v) || 1;
-      let dx = 1;
-      let dy = 0;
+      // 一方向の筋は u に沿って走るので、伸びるのは v の向き
+      let dx = 0;
+      let dy = 1;
       if (mode === "circular") {
-        dx = -v / length;
-        dy = u / length;
-      } else if (mode === "radial") {
         dx = u / length;
         dy = v / length;
+      } else if (mode === "radial") {
+        dx = -v / length;
+        dy = u / length;
       }
       const index = (y * SIZE + x) * 4;
       data[index] = (dx * 0.5 + 0.5) * 255;
@@ -46,21 +47,26 @@ function directionMap(mode: string) {
   return texture;
 }
 
+/** 筋を横切る座標（細かく変わる）と、筋に沿った座標。 */
+const grooveAxes: Record<string, (u: number, v: number) => [number, number]> = {
+  circular: (u, v) => [Math.hypot(u, v) * 400, 0.5],
+  radial: (u, v) => [Math.atan2(v, u) * 60, 0.5],
+  linear: (u, v) => [v * 400, u * 3],
+  /** 円柱の長さ（v）方向の筋。 */
+  lengthwise: (u, v) => [u * 400, v * 3],
+};
+
 /** ヘアラインの細かな筋（色のわずかなむら）。 */
 function brushedColor(mode: string) {
+  const axes = grooveAxes[mode] ?? (() => [0, 0]);
   const data = new Uint8Array(SIZE * SIZE * 4);
   for (let y = 0; y < SIZE; y++) {
     for (let x = 0; x < SIZE; x++) {
-      const u = (x + 0.5) / SIZE - 0.5;
-      const v = (y + 0.5) / SIZE - 0.5;
-      const along =
-        mode === "circular"
-          ? Math.hypot(u, v) * 400
-          : mode === "radial"
-            ? Math.atan2(v, u) * 60
-            : v * 400;
-      const streak =
-        perlin2(along, mode === "linear" ? u * 3 : 0.5) * 0.5 + 0.5;
+      const [across, along] = axes(
+        (x + 0.5) / SIZE - 0.5,
+        (y + 0.5) / SIZE - 0.5
+      );
+      const streak = perlin2(across, along) * 0.5 + 0.5;
       const value = 120 + streak * 60;
       const index = (y * SIZE + x) * 4;
       data[index] = value;
@@ -76,8 +82,17 @@ function brushedColor(mode: string) {
   return texture;
 }
 
+const captions: Record<string, string> = {
+  circular:
+    "円周方向の筋では、筋と直角の、中心へ向かう向きが粗くなる。ハイライトは円盤の中心を通る帯になる。",
+  radial:
+    "放射方向の筋では、筋と直角の、円周の向きが粗くなる。ハイライトは円周の向きに伸びて弧を描く。",
+  linear:
+    "筋が一方向にそろうと、円盤のどこでも、ハイライトは筋と直角の同じ向きに伸びる。",
+};
+
 export const demo: DemoModule = {
-  alt: "ヘアライン加工の金属のように、細かな筋が一方向にそろった表面では、ハイライトが筋と直角の向きに長く伸びる異方性反射のデモ。円盤は筋を円周方向にそろえた鍋底や時計の文字盤、手前の棒は筋が長さ方向にそろった金属棒。等方性（普通の金属）の球と比べると違いがよく分かる。",
+  alt: "ヘアライン加工の金属のように、細かな筋が一方向にそろった表面では、ハイライトが筋と直角の向きに長く伸びる異方性反射のデモ。円盤は筋を円周方向にそろえた鍋底や時計の文字盤、手前の棒は筋が長さ方向にそろった金属棒。等方性（普通の金属）の球と見比べられる。",
   camera: { position: [0, 3.6, 5.2], target: [0, 0.7, 0] },
   bloom: { strength: 0.35, radius: 0.3, threshold: 0.95 },
   controls: [
@@ -109,7 +124,7 @@ export const demo: DemoModule = {
       min: 0.1,
       max: 0.8,
       step: 0.01,
-      value: 0.35,
+      value: 0.24,
     },
     { type: "toggle", key: "orbit", label: "光を動かす", value: true },
   ],
@@ -153,11 +168,12 @@ export const demo: DemoModule = {
     scene.add(disc, rim);
 
     const rodMaterial = new MeshPhysicalMaterial({
-      color: "#b89a62",
+      color: "#ffdf9a",
       metalness: 1,
       roughness: 0.35,
+      // 円柱の接線は周方向なので、向きを回さなくても筋と直角に伸びる
       anisotropy: 0.85,
-      anisotropyRotation: Math.PI / 2,
+      map: context.track(brushedColor("lengthwise")),
     });
     const rod = new Mesh(
       new CylinderGeometry(0.22, 0.22, 2.6, 96, 1),
@@ -189,7 +205,7 @@ export const demo: DemoModule = {
     }
 
     const lights = [0, Math.PI].map((phase) => {
-      const light = new PointLight("#fff1dc", 2.2, 8, 1.6);
+      const light = new PointLight("#fff1dc", 2.8, 8, 1.6);
       const bulb = marker(palette.amber, 0.05);
       scene.add(light, bulb);
       return { light, bulb, phase };
@@ -229,8 +245,8 @@ export const demo: DemoModule = {
         context.readout("異方性", strength.toFixed(2));
         context.caption(
           strength < 0.05
-            ? "異方性が 0 だと、ハイライトは丸く広がる普通の金属になる。"
-            : "筋に沿った方向では表面が滑らか、筋と直角な方向では粗い。そのためハイライトは筋と直角の向きに細長く伸びる。円周方向の筋なら、光の点が放射状の帯になる。"
+            ? "異方性が 0 だと、どの向きにも同じ粗さになる。ハイライトは、右の球と同じように丸く広がる。"
+            : (captions[pattern] ?? "")
         );
       },
     };

@@ -61,7 +61,11 @@ export const demo: DemoModule = {
     { type: "toggle", key: "drift", label: "ゆっくり流す", value: true },
   ],
   legend: [
-    { color: palette.amber, label: "格子線" },
+    {
+      color: palette.amber,
+      label: "格子線",
+      when: [{ key: "lattice", is: [true] }],
+    },
     { color: palette.coral, label: "値の計算に使う格子点" },
   ],
   hint: "面の上にポインターを置くと、その点の値に寄与する格子点が表示されます。",

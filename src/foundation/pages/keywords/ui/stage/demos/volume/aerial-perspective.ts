@@ -1,66 +1,96 @@
-import {
-  BackSide,
-  DirectionalLight,
-  HemisphereLight,
-  Mesh,
-  MeshStandardMaterial,
-  PlaneGeometry,
-  ShaderMaterial,
-  SphereGeometry,
-  Vector3,
-} from "three";
-import { fbm2, palette } from "../../kit";
-import type { DemoModule } from "../../types";
+import { ShaderMaterial, Vector3 } from "three";
+import { glslHash, glslPerlin } from "../../glsl";
+import { palette } from "../../kit";
+import { glslLandscape, glslViewRay, landscape } from "../../landscape";
+import { fullscreenPass, fullscreenVertex } from "../../post";
+import type { DemoModule, DemoParams } from "../../types";
 
-const RIDGES = 7;
+/** 濃さ 1 倍のときに 1 km で弱まる割合（赤・緑・青）。空気の分子と、少しのちり。 */
+const EXTINCTION = [0.0138, 0.0215, 0.0411] as const;
+const AVERAGE = (EXTINCTION[0] + EXTINCTION[1] + EXTINCTION[2]) / 3;
+
+/** 距離を示す 3 つの山。単位は km。 */
+const PEAKS = [
+  { name: "手前の山", x: -1.55, z: -4.4, height: 0.75, radius: 1.7, top: 1.52 },
+  { name: "中ほどの山", x: 4.3, z: -13.5, height: 1.7, radius: 4.2, top: 3 },
+  { name: "奥の山", x: -5.2, z: -34, height: 2.6, radius: 8, top: 5.8 },
+] as const;
 
 const times = {
   day: {
-    zenith: [0.22, 0.42, 0.78],
-    horizon: [0.72, 0.82, 0.92],
-    sun: [1, 0.95, 0.85],
-    sunDirection: [0.5, 0.6, 0.55],
+    zenith: [0.08, 0.22, 0.62],
+    horizon: [0.46, 0.62, 0.8],
+    glow: [0.5, 0.45, 0.35],
+    sunLight: [4.6, 4.1, 3.4],
+    skyLight: [0.5, 0.72, 1.1],
+    sunDirection: [-0.72, 0.52, 0.3],
   },
   dusk: {
-    zenith: [0.16, 0.2, 0.42],
-    horizon: [0.98, 0.62, 0.38],
-    sun: [1, 0.55, 0.25],
-    sunDirection: [0.1, 0.08, -1],
+    zenith: [0.07, 0.11, 0.27],
+    horizon: [0.62, 0.36, 0.3],
+    glow: [1.7, 0.72, 0.2],
+    sunLight: [3.4, 1.4, 0.5],
+    skyLight: [0.42, 0.4, 0.55],
+    sunDirection: [0.3, 0.12, -1],
   },
 } as const;
 type TimeKey = keyof typeof times;
 const isTime = (value: unknown): value is TimeKey =>
   typeof value === "string" && Object.hasOwn(times, value);
 
-/** 視線方向の空の色（空のドームと、遠景に混ぜる空気の色で共有する）。 */
+const describe = (params: DemoParams) => {
+  const density = Number(params["density"]);
+  if (params["enabled"] !== true) {
+    return "空気の効果を切った状態。30 km 以上先の山も手前の山と同じ濃さで描かれ、どちらが遠いかを色から判断できない。";
+  }
+  if (params["chromatic"] !== true) {
+    return "全色を同じ割合で散乱させた状態。遠い山は青くならず、霧の中のように白っぽくかすむ。";
+  }
+  if (density >= 3.5) {
+    return "空気が濃いと、数 km 先の山も空の色に溶け込む。奥の山は見えなくなり、見渡せる範囲が狭くなる。";
+  }
+  if (density <= 0.5) {
+    return "空気が薄いと、奥の山まで元の色に近いまま届く。距離の違いが色に表れにくくなる。";
+  }
+  if (params["time"] === "dusk") {
+    return "太陽の方向では空気が橙に光り、遠い山ほどその色に近づく。太陽から離れた側の山は、青みがかった色にかすむ。";
+  }
+  return "遠い山の光は空気の中で弱まり、代わりに空気が散乱した光が加わる。青い光ほど散乱しやすいので、遠い山は青くかすむ。";
+};
+
+/** 視線方向の空の色。空の描画と、遠景に混ぜる空気の色で共有する。 */
 const skyGlsl = /* glsl */ `
   uniform vec3 uZenith;
   uniform vec3 uHorizon;
-  uniform vec3 uSunColor;
+  uniform vec3 uGlow;
   uniform vec3 uSunDirection;
-  vec3 skyColor(vec3 dir) {
-    float up = clamp(dir.y, 0.0, 1.0);
-    vec3 color = mix(uHorizon, uZenith, pow(up, 0.45));
-    float toward = max(dot(dir, normalize(uSunDirection)), 0.0);
-    color += uSunColor * (pow(toward, 8.0) * 0.35 + pow(toward, 400.0) * 6.0);
-    return color;
+  vec3 skyColor(vec3 ray) {
+    float up = max(ray.y, 0.0);
+    vec3 color = mix(uHorizon, uZenith, 1.0 - exp(-up * 4.5));
+    float toward = max(dot(ray, uSunDirection), 0.0);
+    return color + uGlow * (pow(toward, 7.0) * 0.22 + pow(toward, 60.0) * 0.55);
   }
 `;
 
 export const demo: DemoModule = {
-  alt: "奥へ向かって重なる山並みで、遠くの景色ほど空気の色に近づいていく空気遠近法のデモ。視線が空気の中を長く通るほど、景色の光は弱まり、代わりに空気が散乱した空の光が加わる。青い光ほど強く散乱するので、遠くの山は青くかすむ。オフにすると、遠くの山まで同じ濃さに見えて奥行きが分からなくなる。",
-  camera: { position: [0, 4.5, 10], target: [0, 6, -30], fov: 50 },
+  alt: "奥へ 30 km 以上続く山並みで、遠くの山ほど空気の色に近づく空気遠近法のデモ。山から届く光は空気の中を長く通るほど弱まり、代わりに空気が散乱した光が加わる。青い光ほど強く散乱するので、遠くの山は青くかすむ。効果を切ると、奥の山も手前と同じ濃さになる。",
+  camera: {
+    position: [0, 1.35, 0],
+    target: [0, 0.98, -10],
+    fov: 34,
+    orbit: false,
+  },
   studio: false,
   controls: [
     { type: "toggle", key: "enabled", label: "空気遠近法", value: true },
     {
       type: "range",
       key: "density",
-      label: "空気の濃さ",
-      min: 0.002,
-      max: 0.06,
-      step: 0.001,
-      value: 0.013,
+      label: "空気の濃さ（倍率）",
+      min: 0,
+      max: 8,
+      step: 0.1,
+      value: 1,
     },
     {
       type: "toggle",
@@ -79,143 +109,112 @@ export const demo: DemoModule = {
       ],
     },
   ],
-  legend: [{ color: palette.sky, label: "遠景ほど空の色に近づく" }],
+  legend: [{ color: palette.sky, label: "遠い山ほど空の色に近づく" }],
   setup(context) {
-    const { scene, params } = context;
-    const sky = {
+    const { params, renderer } = context;
+    const land = landscape(context, {
+      offset: [3.7, 1.2],
+      relief: [0.5, 0.11],
+      peaks: PEAKS,
+    });
+    const uniforms = {
+      ...land.view,
+      uLandscape: { value: land.texture },
       uZenith: { value: new Vector3() },
       uHorizon: { value: new Vector3() },
-      uSunColor: { value: new Vector3() },
+      uGlow: { value: new Vector3() },
       uSunDirection: { value: new Vector3() },
+      uSunLight: { value: new Vector3() },
+      uSkyLight: { value: new Vector3() },
+      uExtinction: { value: new Vector3() },
     };
-    const aerial = {
-      uEnabled: { value: 1 },
-      uDensity: { value: 0.013 },
-      uChromatic: { value: 1 },
-    };
-    const dome = new Mesh(
-      new SphereGeometry(170, 48, 24),
+    const composite = fullscreenPass(
+      context,
       new ShaderMaterial({
-        uniforms: sky,
-        side: BackSide,
+        uniforms,
+        depthTest: false,
         depthWrite: false,
-        vertexShader: /* glsl */ `
-          varying vec3 vDirection;
-          void main() {
-            vDirection = normalize(position);
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-          }
-        `,
+        vertexShader: fullscreenVertex,
         fragmentShader: /* glsl */ `
+          ${glslHash}
+          ${glslPerlin}
+          ${glslViewRay}
+          ${glslLandscape}
           ${skyGlsl}
-          varying vec3 vDirection;
+          uniform sampler2D uLandscape;
+          uniform vec3 uSunLight;
+          uniform vec3 uSkyLight;
+          uniform vec3 uExtinction;
+          varying vec2 vUv;
+          const int SAMPLES = ${land.samplesPerAxis};
           void main() {
-            gl_FragColor = vec4(skyColor(normalize(vDirection)), 1.0);
+            vec3 ray = viewRay(vUv);
+            vec3 air = skyColor(ray);
+            float disc = smoothstep(0.99985, 0.99993, dot(ray, uSunDirection));
+            vec3 sum = vec3(0.0);
+            ivec2 corner = ivec2(gl_FragCoord.xy) * SAMPLES;
+            for (int j = 0; j < SAMPLES; j++) {
+              for (int i = 0; i < SAMPLES; i++) {
+                vec4 land = texelFetch(uLandscape, corner + ivec2(i, j), 0);
+                if (land.a <= 0.0) {
+                  sum += air + uGlow * disc * 6.0;
+                  continue;
+                }
+                vec3 p = uCameraWorld[3].xyz + ray * land.a;
+                vec3 color = landscapeColor(p, land.xyz, land.a, uSunDirection, uSunLight, uSkyLight);
+                // 届く光を弱め、その分だけ空気の色を加える
+                vec3 transmittance = exp(-uExtinction * land.a);
+                sum += color * transmittance + air * (1.0 - transmittance);
+              }
+            }
+            gl_FragColor = vec4(sum / float(SAMPLES * SAMPLES), 1.0);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
           }
         `,
       })
     );
-    dome.renderOrder = -10;
-    scene.add(dome);
-    const sunLight = new DirectionalLight("#fff2dc", 3.2);
-    const skyLight = new HemisphereLight("#9cb8e8", "#3a4a2a", 0.45);
-    scene.add(sunLight, skyLight);
-
-    // 奥へ重なる山並み
-    for (let index = 0; index < RIDGES; index++) {
-      const distance = 2 + index ** 1.6 * 7.5;
-      const width = 60 + distance * 2.4;
-      const height = 2.5 + index * 3.2;
-      const geometry = new PlaneGeometry(width, 40, 160, 1);
-      const position = geometry.getAttribute("position");
-      for (let vertex = 0; vertex < position.count; vertex++) {
-        const x = position.getX(vertex);
-        const top = position.getY(vertex) > 0;
-        const ridge =
-          (0.55 +
-            0.45 *
-              fbm2(
-                x * (0.05 / (1 + index * 0.3)) + index * 13.7,
-                index * 3.1,
-                5
-              )) *
-          height;
-        position.setY(vertex, top ? ridge : -20);
-      }
-      geometry.computeVertexNormals();
-      const tone = 0.34 - index * 0.015;
-      const material = new MeshStandardMaterial({
-        color: `rgb(${Math.round(tone * 255 * 0.62)}, ${Math.round(tone * 255 * 0.95)}, ${Math.round(tone * 255 * 0.5)})`,
-        roughness: 1,
+    context.setRender(() => {
+      land.prepare();
+      composite.render(renderer, null);
+    });
+    for (const { name, x, z, top } of PEAKS) {
+      const distance = Math.hypot(x, z);
+      const label = context.label(`${name} ${distance.toFixed(1)} km`, {
+        size: "md",
+        short: `${Math.round(distance)} km`,
       });
-      material.onBeforeCompile = (shader) => {
-        Object.assign(shader.uniforms, sky, aerial);
-        shader.vertexShader = shader.vertexShader
-          .replace(
-            "#include <common>",
-            "#include <common>\nvarying vec3 vAerialWorld;"
-          )
-          .replace(
-            "#include <worldpos_vertex>",
-            "#include <worldpos_vertex>\nvAerialWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;"
-          );
-        shader.fragmentShader = shader.fragmentShader
-          .replace(
-            "#include <common>",
-            `#include <common>
-            ${skyGlsl}
-            uniform float uEnabled;
-            uniform float uDensity;
-            uniform float uChromatic;
-            varying vec3 vAerialWorld;`
-          )
-          .replace(
-            "#include <tonemapping_fragment>",
-            `if (uEnabled > 0.5) {
-              vec3 toPoint = vAerialWorld - cameraPosition;
-              float distance = length(toPoint);
-              // 青ほど強く散乱・減衰させる（色によらない場合は全色同じ）
-              vec3 sigma = uDensity * mix(vec3(1.0), vec3(0.55, 0.85, 1.5), uChromatic);
-              vec3 transmittance = exp(-sigma * distance);
-              vec3 inscatter = skyColor(normalize(normalize(toPoint) * vec3(1.0, 0.0, 1.0) + vec3(0.0, 0.04, 0.0)));
-              gl_FragColor.rgb = gl_FragColor.rgb * transmittance + inscatter * (1.0 - transmittance);
-            }
-            #include <tonemapping_fragment>`
-          );
-      };
-      material.customProgramCacheKey = () => "aerial-perspective";
-      const ridge = new Mesh(geometry, material);
-      ridge.position.set(index % 2 === 0 ? -8 : 8, 0, -distance);
-      scene.add(ridge);
+      label.position.set(x, top, z);
+      context.scene.add(label);
     }
 
     return {
       update() {
         const time: TimeKey = isTime(params["time"]) ? params["time"] : "day";
         const preset = times[time];
-        sky.uZenith.value.fromArray(preset.zenith);
-        sky.uHorizon.value.fromArray(preset.horizon);
-        sky.uSunColor.value.fromArray(preset.sun);
-        sky.uSunDirection.value.fromArray(preset.sunDirection).normalize();
-        sunLight.position.copy(sky.uSunDirection.value).multiplyScalar(50);
-        sunLight.color.fromArray(preset.sun);
-        aerial.uEnabled.value = params["enabled"] === true ? 1 : 0;
-        aerial.uDensity.value = Number(params["density"]);
-        aerial.uChromatic.value = params["chromatic"] === true ? 1 : 0;
-        const farthest = 2 + (RIDGES - 1) ** 1.6 * 7.5;
-        const remaining = Math.exp(-aerial.uDensity.value * farthest);
-        context.readout("いちばん奥の山", `${Math.round(farthest)} m`);
-        context.readout(
-          "その山の光が届く割合",
-          `${Math.round(remaining * 100)}%`
+        uniforms.uZenith.value.fromArray(preset.zenith);
+        uniforms.uHorizon.value.fromArray(preset.horizon);
+        uniforms.uGlow.value.fromArray(preset.glow);
+        uniforms.uSunLight.value.fromArray(preset.sunLight);
+        uniforms.uSkyLight.value.fromArray(preset.skyLight);
+        uniforms.uSunDirection.value.fromArray(preset.sunDirection).normalize();
+        const density =
+          params["enabled"] === true ? Number(params["density"]) : 0;
+        const extinction = EXTINCTION.map(
+          (value) => density * (params["chromatic"] === true ? value : AVERAGE)
         );
-        context.caption(
-          params["enabled"] === true
-            ? "遠くの景色から届く光は、途中の空気で散らされて弱まり、代わりに空気が散乱した空の光が加わる。奥の山ほど空の色に溶け込み、手前と奥の距離感が生まれる。"
-            : "空気遠近法がないと、奥の山まで手前と同じ濃さで描かれ、どれが近くてどれが遠いのか分かりにくい。"
-        );
+        uniforms.uExtinction.value.fromArray(extinction);
+        for (const { name, x, z } of PEAKS) {
+          const distance = Math.hypot(x, z);
+          const arriving = extinction.map((value) =>
+            Math.round(Math.exp(-value * distance) * 100)
+          );
+          context.readout(
+            `${name}の光が届く割合（R/G/B）`,
+            `${arriving.join(" / ")}%`
+          );
+        }
+        context.caption(describe(params));
       },
     };
   },

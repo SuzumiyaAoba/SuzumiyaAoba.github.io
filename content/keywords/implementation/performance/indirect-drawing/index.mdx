@@ -4,69 +4,100 @@ related:
   - performance/compute-shader
   - performance/frustum
   - performance/parallel-prefix-sum
+sources:
+  - title: "GPU-Driven Rendering Pipelines"
+    by: "Ulrich Haar, Sebastian Aaltonen (2015)"
+    url: "https://advances.realtimerendering.com/s2015/aaltonenhaar_siggraph2015_combined_final_footer_220dpi.pdf"
+  - title: "Compute based Culling"
+    by: "Vulkan Guide"
+    url: "https://vkguide.dev/docs/gpudriven/compute_culling/"
+  - title: "GPURenderPassEncoder: drawIndexedIndirect() method"
+    by: "MDN"
+    url: "https://developer.mozilla.org/en-US/docs/Web/API/GPURenderPassEncoder/drawIndexedIndirect"
 ---
 
 ## ひとことで
 
-描画命令の引数（何個描くか、どこから描くか）を、**CPU ではなく GPU のバッファから読み込んで描く**方法です。GPU のコンピュートシェーダーで「見える物体」を選び出すと、その数は GPU のメモリの中にあります。CPU がそれを読み戻してから命令を出すと、GPU の処理が終わるのを待つか、数フレーム古い結果を使うことになります。インダイレクト描画では、GPU が引数バッファに数を書き込み、描画命令はそのバッファを参照するだけなので、待ちも遅れもありません。
+描画命令の引数（何個描くか、どこから描くか）を、**GPU のバッファから読む**描き方です。見える物体を GPU のコンピュートシェーダーで選ぶと、その数は GPU のメモリにあります。CPU が数を読み戻してから命令を出すと、GPU の計算が終わるのを待つか、数フレーム前の数を使うことになります。インダイレクト描画では、GPU が引数のバッファに数を書き、CPU は数を知らないまま命令を出します。
+
+## デモで試すこと
+
+1. 「CPU が数を読み戻してから描く」では、カメラを回した先に、見えるのに描かれない物体（赤）が出ます。反対側には、もう見えないのに描いた物体（黄）が残ります。
+2. 「読み戻しの遅れ（フレーム）」と「カメラを回す速さ」を上げると、赤も黄も増えます。遅れが 6 フレーム、速さが 2.4 のときは、約 100 個ずつになります。
+3. 「インダイレクト描画（GPU が数を書く）」にすると、同じフレームで数えた個数を使うので、赤も黄も 0 になります。
+4. 引数の表で、毎フレーム変わるのは instanceCount だけです。
+
+このデモは WebGL で動くので、GPU で行う選別を CPU で再現しています。
 
 ## ゲームでの使いどころ
 
-- **GPU カリング**：数万〜数百万の物体の視錐台・遮蔽カリングを GPU で行い、残った物体だけを描く（GPU ドリブンレンダリング）。
+- **GPU での選別**：[カリング](/keywords/implementation/performance/frustum/)を GPU で行い、残った物体だけを描く。『Assassin's Creed Unity』の開発者は、前作の約 10 倍の物体を、約 75% の CPU 時間で描けたと報告している。
 - **GPU の粒子**：生きている粒子の数が GPU の中で変わるので、その数だけ描く。
-- **大量の異なるメッシュ**：多数の描画命令の引数を 1 本のバッファに並べ、1 回の命令でまとめて実行する（マルチドローインダイレクト）。
-- **Nanite のような仕組み**：細かく分けたメッシュのかたまりを GPU が選び、描く数を自分で決める。
+- **種類の違う物体**：形ごとの引数を 1 本のバッファに並べ、1 回の命令でまとめて描く（マルチドローインダイレクト）。
+- **草や小物**：カメラの周りに置く物を GPU で決め、置いた数だけ描く。
 
 ## しくみ
 
-インデックス付きの描画の引数は、5 つの整数の組です。
+番号（インデックス）を使って三角形を描く命令の引数は、32 ビット整数 5 個の組です。
 
-| 値            | 意味                         |
-| ------------- | ---------------------------- |
-| indexCount    | 1 個の形のインデックスの数   |
-| instanceCount | 描く個数                     |
-| firstIndex    | インデックスの読み始める位置 |
-| baseVertex    | 頂点番号に足す値             |
-| firstInstance | インスタンスの番号の始まり   |
+| 名前          | 意味                   |
+| ------------- | ---------------------- |
+| indexCount    | 1 個の形が使う番号の数 |
+| instanceCount | 描く個数               |
+| firstIndex    | 番号の配列の読み始め   |
+| baseVertex    | 頂点の番号に足す値     |
+| firstInstance | 個体の番号の始まり     |
 
-**流れ**：
+1 フレームの流れは、次のとおりです。
 
-1. コンピュートシェーダーで、各物体が見えるかを判定します。
-2. 見えた物体の番号を、[プレフィックスサム](/keywords/implementation/performance/parallel-prefix-sum/)やアトミックな加算で、詰めた配列に書き込み、同時に instanceCount を数えます。
-3. `drawIndexedIndirect(argumentBuffer)` のように、引数バッファを指定して描画命令を出します。CPU は描く数を知る必要がありません。
+1. instanceCount を 0 に戻します。
+2. コンピュートシェーダーで、物体ごとに見えるかを調べます。
+3. 見えた物体は、instanceCount に 1 を足し、足す前の値の場所に自分の番号を書きます。
+4. `drawIndexedIndirect` で、引数のバッファを指定して描きます。
+5. 頂点シェーダーは、何番目の個体かをもとに物体の番号を引き、位置や向きを読みます。
 
-CPU と GPU は並行して動いているので、GPU の結果を CPU が読むには、GPU の仕事の完了を待つ必要があります。待つと CPU が止まり、待たなければ数フレーム前の結果を使うことになります。インダイレクト描画は、この「読み戻し」をなくすための仕組みです。
+CPU と GPU は、ずれて並行に進んでいます。CPU が出した命令を GPU が実行するのは、少しあとです。結果を CPU で読むには、GPU がそこまで進むのを待つか、待たずに前のフレームの結果で済ませることになります。インダイレクト描画では、数が GPU の外へ出ないので、どちらも要りません。
 
 ## 実装のポイント
 
 ```wgsl
-// カリングのシェーダー：見えたら番号を詰めて書き、個数を数える
-if (visible(bounds[i])) {
-  let slot = atomicAdd(&args.instanceCount, 1u);
+struct DrawArgs {
+  indexCount: u32,
+  instanceCount: atomic<u32>,
+  firstIndex: u32,
+  baseVertex: i32,
+  firstInstance: u32,
+}
+@group(0) @binding(0) var<storage, read> spheres: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> args: DrawArgs;
+@group(0) @binding(2) var<storage, read_write> visibleIds: array<u32>;
+
+@compute @workgroup_size(64)
+fn cull(@builtin(global_invocation_id) id: vec3u) {
+  let i = id.x;
+  if (i >= arrayLength(&spheres) || !isVisible(spheres[i])) { return; }
+  let slot = atomicAdd(&args.instanceCount, 1u); // 足す前の値が返る
   visibleIds[slot] = i;
 }
 ```
 
 ```ts
-// CPU 側：数は知らないまま描く
-pass.setVertexBuffer(0, mesh);
-pass.drawIndexedIndirect(argumentBuffer, 0);
+// CPU 側：個数は知らないまま、選別と描画を命じる
+encoder.clearBuffer(args, 4, 4); // instanceCount を 0 に戻す
+// ……選別の計算……
+pass.setVertexBuffer(0, vertices);
+pass.setIndexBuffer(indices, "uint32");
+pass.drawIndexedIndirect(args, 0);
 ```
 
-- **毎フレーム数を 0 に戻す**：カリングの前に、instanceCount を 0 に戻す処理（クリア）を忘れないようにします。
-- **描く物体の番号の配列**：頂点シェーダーは、`visibleIds[instance_index]` から本当の物体の番号を引き、その行列を読みます。
-- **WebGL には無い**：WebGL にはインダイレクト描画の命令がありません。WebGPU や、DirectX 12・Vulkan・Metal で使えます。
-- **デバッグ**：引数バッファの中身は CPU から見えないので、開発中は読み戻して表示できる仕組みを用意すると、問題を見つけやすくなります。
+- **バッファの用途**：引数のバッファは、`STORAGE`（選別で書く）、`INDIRECT`（描画で読む）、`COPY_DST`（0 に戻す）を指定して作ります。
+- **並ぶ順番**：`atomicAdd` で詰めると、物体の順番は実行のたびに変わることがあります。奥から順に描きたい半透明の物には向きません。もとの順番を残すなら、[プレフィックスサム](/keywords/implementation/performance/parallel-prefix-sum/)で書き込み先を決めます。
+- **番号の配列の大きさ**：すべての物体が見えた場合の数だけ用意します。
+- **使える環境**：WebGL には、引数をバッファから読む命令がありません。WebGPU、Direct3D 12、Vulkan、Metal で使えます。
 
 ## つまずきやすい点
 
-- **引数の並びや型の間違い**：5 つの値の順番や、32 ビット整数であることを取り違えると、何も描かれないか、おかしな物が描かれます。
-- **CPU で数を使いたくなる**：「何個描いたか」をゲームの処理で使いたくなることがありますが、読み戻すと利点が消えます。必要なら数フレーム遅れの値で済ませます。
-- **小さな規模では効果が薄い**：物体が数百個程度なら、CPU でカリングしても十分です。インダイレクト描画は、物体が非常に多い場合に効きます。
-
-## デモで試すこと
-
-1. 上から見た地図の中心にゲームのカメラがあり、青い扇形の中の物体（緑）だけを描きます。右下が、描画命令の引数バッファです。
-2. 「CPU が数を読み戻してから描く」では、数フレーム前のカリングの結果で描くので、カメラを回すと扇形の先の方で描き漏れ（赤）が出て、後ろではもう見えない物をむだに描きます。
-3. 「読み戻しの遅れ」を大きくするほど、描き漏れが増えます。「カメラを回す速さ」を上げても増えます。
-4. 「インダイレクト描画」に切り替えると、GPU がそのフレームのカリング結果で instanceCount を書くので、描き漏れもむだもなくなります（このデモは WebGL で流れを再現したものです）。
+- **0 に戻し忘れる**：instanceCount がフレームごとに増え続け、古い番号まで描きます。
+- **引数の順番の間違い**：値を 1 つずらして書くと、何も描かれないか、でたらめな三角形が出ます。番号を使わない `drawIndirect` では、引数は 4 個です。
+- **firstInstance の制限**：WebGPU では、`indirect-first-instance` という機能を有効にしないと、firstInstance が 0 以外の命令は何も描きません。
+- **数がいつまでも分からない**：何個描いたかは、CPU からは見えません。開発中は、数フレーム遅れで読み戻して画面に出すと、選別の間違いに気付けます。

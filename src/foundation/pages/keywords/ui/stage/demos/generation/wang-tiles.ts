@@ -1,107 +1,160 @@
+import { Vector3 } from "three";
+import { palette, polyline, rng, smoothstep, TAU } from "../../kit";
 import {
-  BufferAttribute,
-  BufferGeometry,
-  CanvasTexture,
-  Mesh,
-  MeshStandardMaterial,
-  SRGBColorSpace,
-  Vector3,
-} from "three";
-import { palette, rng, segments } from "../../kit";
+  EAST,
+  NORTH,
+  riversOf,
+  riverTiles,
+  SIDES,
+  sidesOf,
+  SOUTH,
+  TILE_KINDS,
+  WEST,
+} from "../../river-tiles";
 import type { DemoModule } from "../../types";
+import { HUD_FONT, hudCanvas } from "../../widgets";
 
-const COLS = 24;
-const ROWS = 15;
-const TILE = 0.5;
-const PX = 128;
+const COLUMNS = 16;
+const ROWS = 9;
+const TILE = 0.78;
+const TILES = COLUMNS * ROWS;
+/** 「1 枚をくり返す」で使うタイル。 */
+const REPEATED = NORTH + SOUTH;
+/** 置いたタイルが、上から降りてくる時間（秒）と高さ（m）。 */
+const LANDING = 0.35;
+const DROP = 0.7;
 
-/** タイル番号のビット：上 1、右 2、下 4、左 8。ビットが立った辺には川が通る。 */
-const EDGE = { top: 1, right: 2, bottom: 4, left: 8 } as const;
+const ALL_TILES = Array.from({ length: TILE_KINDS }, (_, mask) => mask);
+/** 川の通る辺が偶数本のタイル。川がタイルの中で終わらない。 */
+const THROUGH_TILES = ALL_TILES.filter(
+  (mask) => sidesOf(mask).length % 2 === 0
+);
 
-/** 16 枚のタイルを 4×4 に並べた画像を描く。辺の中点どうしを川でつなぐので、同じ色の辺どうしは必ずつながる。 */
-function drawAtlas(showEdges: boolean) {
-  const canvas = document.createElement("canvas");
-  canvas.width = PX * 4;
-  canvas.height = PX * 4;
-  const context = canvas.getContext("2d");
-  if (!context) {
-    return canvas;
-  }
-  const mid: Record<number, [number, number]> = {
-    [EDGE.top]: [PX / 2, 0],
-    [EDGE.right]: [PX, PX / 2],
-    [EDGE.bottom]: [PX / 2, PX],
-    [EDGE.left]: [0, PX / 2],
-  };
-  for (let tile = 0; tile < 16; tile++) {
-    const ox = (tile % 4) * PX;
-    const oy = Math.floor(tile / 4) * PX;
-    context.save();
-    context.translate(ox, oy);
-    context.beginPath();
-    context.rect(0, 0, PX, PX);
-    context.clip();
-    // 草地：タイルの内側だけに模様を置くので、どのタイルと並べても境目がそろう
-    context.fillStyle = "#6fa04e";
-    context.fillRect(0, 0, PX, PX);
-    const random = rng(tile * 17 + 3);
-    for (let n = 0; n < 26; n++) {
-      const x = 10 + random() * (PX - 20);
-      const y = 10 + random() * (PX - 20);
-      context.fillStyle = random() < 0.5 ? "#80b25c" : "#5e8e42";
-      context.beginPath();
-      context.arc(x, y, 2 + random() * 4, 0, Math.PI * 2);
-      context.fill();
+type Plan = {
+  tiles: number[];
+  /** 置くときに合っていた候補。 */
+  choices: (readonly number[])[];
+};
+
+/** 重みに比例した確率で 1 つを選ぶ。重みは、川の通る右と手前の辺の数で決める。 */
+function pick(
+  choices: readonly number[],
+  chance: number,
+  random: () => number
+): number {
+  const weight = (mask: number) =>
+    ((mask & EAST) === 0 ? 1 - chance : chance) *
+    ((mask & SOUTH) === 0 ? 1 - chance : chance);
+  const total = choices.reduce((sum, mask) => sum + weight(mask), 0);
+  let rest = random() * total;
+  for (const mask of choices) {
+    rest -= weight(mask);
+    if (rest <= 0) {
+      return mask;
     }
-    // 川：川の通る辺の中点から、タイルの中心へ曲線で結ぶ
-    const edges = [EDGE.top, EDGE.right, EDGE.bottom, EDGE.left].filter(
-      (bit) => (tile & bit) !== 0
-    );
-    const drawRiver = (width: number, color: string) => {
-      context.strokeStyle = color;
-      context.lineWidth = width;
-      context.lineCap = "round";
-      if (edges.length === 2) {
-        const [a, b] = edges;
-        const [ax, ay] = mid[a ?? 1] ?? [0, 0];
-        const [bx, by] = mid[b ?? 1] ?? [0, 0];
-        context.beginPath();
-        context.moveTo(ax, ay);
-        context.quadraticCurveTo(PX / 2, PX / 2, bx, by);
-        context.stroke();
-      } else {
-        for (const bit of edges) {
-          const [x, y] = mid[bit] ?? [0, 0];
-          context.beginPath();
-          context.moveTo(x, y);
-          context.lineTo(PX / 2, PX / 2);
-          context.stroke();
-        }
-        if (edges.length === 1) {
-          // 行き止まりは池にする
-          context.fillStyle = color;
-          context.beginPath();
-          context.arc(PX / 2, PX / 2, width * 0.9, 0, Math.PI * 2);
-          context.fill();
-        }
-      }
-    };
-    if (edges.length > 0) {
-      drawRiver(46, "#d8c58f");
-      drawRiver(30, "#3b7fc4");
-      drawRiver(10, "#6fb2ec");
-    }
-    // 岩：川と重ならない角のあたりに
-    drawTileCorner(random, context);
-    drawTileEdges(showEdges, context, tile);
-    context.restore();
   }
-  return canvas;
+  return choices.at(-1) ?? 0;
 }
 
+/**
+ * 左奥から 1 枚ずつ、左と奥の辺の色が合うタイルを候補にして選ぶ。
+ * isClosed なら、地図の外周の辺には川を通さない。
+ */
+function lay(
+  set: readonly number[],
+  chance: number,
+  isClosed: boolean,
+  random: () => number
+): Plan {
+  const plan: Plan = { tiles: [], choices: [] };
+  const edge = () => !isClosed && random() < chance;
+  for (let index = 0; index < TILES; index++) {
+    const column = index % COLUMNS;
+    const left = plan.tiles[index - 1] ?? 0;
+    const above = plan.tiles[index - COLUMNS] ?? 0;
+    const west = column > 0 ? (left & EAST) !== 0 : edge();
+    const north = index >= COLUMNS ? (above & SOUTH) !== 0 : edge();
+    const isLastColumn = isClosed && column === COLUMNS - 1;
+    const isLastRow = isClosed && index >= TILES - COLUMNS;
+    const choices = set.filter(
+      (mask) =>
+        ((mask & WEST) !== 0) === west &&
+        ((mask & NORTH) !== 0) === north &&
+        !(isLastColumn && (mask & EAST) !== 0) &&
+        !(isLastRow && (mask & SOUTH) !== 0)
+    );
+    plan.choices.push(choices);
+    plan.tiles.push(pick(choices, chance, random));
+  }
+  return plan;
+}
+
+/** 隣り合う辺の片方だけに川が通る所を数える。 */
+function countBreaks(tiles: readonly number[], placed: number) {
+  let breaks = 0;
+  for (const [index, mask] of tiles.slice(0, placed).entries()) {
+    const right = (index + 1) % COLUMNS === 0 ? undefined : tiles[index + 1];
+    const below = tiles[index + COLUMNS];
+    if (right !== undefined && index + 1 < placed) {
+      breaks += Number(((mask & EAST) !== 0) !== ((right & WEST) !== 0));
+    }
+    if (below !== undefined && index + COLUMNS < placed) {
+      breaks += Number(((mask & SOUTH) !== 0) !== ((below & NORTH) !== 0));
+    }
+  }
+  return breaks;
+}
+
+const middleOf = (index: number) => ({
+  x: ((index % COLUMNS) - (COLUMNS - 1) / 2) * TILE,
+  z: (Math.floor(index / COLUMNS) - (ROWS - 1) / 2) * TILE,
+});
+
+/** 図のタイル 1 枚。辺の色を外周に、川を内側に描く。 */
+const drawMini = (
+  paint: CanvasRenderingContext2D,
+  mask: number,
+  x: number,
+  y: number,
+  size: number
+) => {
+  paint.save();
+  paint.translate(x + size / 2, y + size / 2);
+  paint.fillStyle = "#5f8a41";
+  paint.fillRect(-size / 2, -size / 2, size, size);
+  paint.strokeStyle = "#4b9ccb";
+  paint.fillStyle = "#4b9ccb";
+  paint.lineWidth = size * 0.17;
+  const { paths, hasPond } = riversOf(mask);
+  for (const path of paths) {
+    paint.beginPath();
+    for (const [px, pz] of path) {
+      paint.lineTo(px * size, pz * size);
+    }
+    paint.stroke();
+  }
+  if (hasPond) {
+    paint.beginPath();
+    paint.arc(0, 0, size * 0.19, 0, TAU);
+    paint.fill();
+  }
+  paint.lineWidth = 4;
+  for (const [turn, side] of SIDES.entries()) {
+    paint.save();
+    paint.rotate((turn * Math.PI) / 2);
+    paint.strokeStyle = (mask & side) === 0 ? palette.sky : palette.coral;
+    paint.beginPath();
+    paint.moveTo(-size / 2 + 2, -size / 2 + 2);
+    paint.lineTo(size / 2 - 2, -size / 2 + 2);
+    paint.stroke();
+    paint.restore();
+  }
+  paint.restore();
+};
+
 export const demo: DemoModule = {
-  alt: "4 辺それぞれに色（ここでは「川が通る／通らない」）を付けたタイルを、隣り合う辺の色がそろうように並べるワン・タイルのデモ。2 色の辺なら 16 枚のタイルで、どんな並べ方にも対応できる。左上から順に、左と上の辺に合うタイルの中からランダムに選んで置くだけで、同じ模様のくり返しが目立たない、つながった川の流れる草原ができる。1 枚のタイルをくり返すだけの場合と比べると、くり返しの目立ち方がまったく違う。",
-  camera: { position: [0, 7.8, 5.6], target: [0, 0, 0.3], fov: 45 },
+  alt: "4 辺に「川が通る・通らない」を表す色を付けた四角いタイルを、隣り合う辺の色がそろうように並べるデモ。左奥から 1 枚ずつ、左と奥の辺に合うタイルを選んで置くと、川が途切れない地面ができる。辺を見ずに並べると川が途中で断ち切られ、1 枚だけをくり返すと同じ模様が等間隔に並ぶ。",
+  camera: { position: [0, 11.4, 9.2], target: [0, 0, 1.15], fov: 35 },
   studio: { floor: false },
   controls: [
     {
@@ -110,276 +163,248 @@ export const demo: DemoModule = {
       label: "並べ方",
       value: "wang",
       options: [
-        { value: "wang", label: "ワン・タイル（辺をそろえてランダム）" },
+        { value: "wang", label: "辺の色をそろえる" },
+        { value: "random", label: "辺を見ずに並べる" },
         { value: "repeat", label: "1 枚をくり返す" },
-        { value: "random", label: "辺をそろえずランダム" },
       ],
     },
     {
-      type: "toggle",
-      key: "edges",
-      label: "辺の色とタイル番号を表示",
-      value: false,
+      type: "select",
+      key: "set",
+      label: "使うタイル",
+      value: "all",
+      when: { key: "mode", is: ["wang"] },
+      options: [
+        { value: "all", label: "16 枚（すべての組み合わせ）" },
+        { value: "through", label: "8 枚（川が途中で終わらない）" },
+      ],
     },
     {
       type: "range",
-      key: "river",
+      key: "chance",
       label: "川が通る辺の割合",
-      min: 0,
-      max: 1,
+      min: 0.05,
+      max: 0.95,
       step: 0.05,
       value: 0.35,
+      when: { key: "mode", is: ["wang", "random"] },
+      format: (value) => `${Math.round(value * 100)}%`,
     },
-    { type: "button", key: "reseed", label: "並べ直す" },
+    {
+      type: "toggle",
+      key: "apart",
+      label: "タイルを離して、辺の色を見る",
+      value: false,
+    },
+    { type: "button", key: "replay", label: "並べる様子をもう一度見る" },
+    { type: "button", key: "reseed", label: "別の並びにする" },
   ],
   legend: [
-    { color: palette.coral, label: "川が通る辺" },
-    { color: palette.sky, label: "川が通らない辺" },
+    {
+      color: palette.coral,
+      label: "川が通る辺",
+      when: [{ key: "apart", is: [true] }],
+    },
+    {
+      color: palette.sky,
+      label: "川が通らない辺",
+      when: [{ key: "apart", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
-    const plain = new CanvasTexture(drawAtlas(false));
-    const labelled = new CanvasTexture(drawAtlas(true));
-    for (const texture of [plain, labelled]) {
-      texture.colorSpace = SRGBColorSpace;
-      texture.anisotropy = 8;
-    }
-    const material = new MeshStandardMaterial({ map: plain, roughness: 0.9 });
-    const geometry = new BufferGeometry();
-    const positions = new Float32Array(COLS * ROWS * 6 * 3);
-    const uvs = new Float32Array(COLS * ROWS * 6 * 2);
-    geometry.setAttribute("position", new BufferAttribute(positions, 3));
-    geometry.setAttribute("uv", new BufferAttribute(uvs, 2));
-    const ground = new Mesh(geometry, material);
-    ground.receiveShadow = true;
-    scene.add(ground);
-    const grid = segments([], "#10161f", { width: 1, opacity: 0.35 });
-    scene.add(grid);
+    const board = riverTiles(TILES);
+    const frame = polyline([], palette.amber, { width: 3 });
+    scene.add(board, frame);
+    const figure = hudCanvas(context, {
+      title: "タイルの組と、置ける候補",
+      height: 142,
+    });
 
-    let seed = 1;
-    let signature = "";
-    const tiles = new Uint8Array(COLS * ROWS);
+    let seed = 2;
+    let plan: Plan = { tiles: [], choices: [] };
+    /** 置いた枚数。小数は、次の 1 枚までの待ち時間。 */
+    let placed = 0;
+    /** 最後の 1 枚が降りきるまでの時間を含めた、描き直しの残り。 */
+    let settling = 0;
+    let drawnFigure = "";
 
-    /** 左と上の辺に合うタイルの中から選ぶ（右と下の辺は自由に決める）。 */
+    const modeOf = () => String(params["mode"]);
+    const setOf = () =>
+      params["set"] === "through" ? THROUGH_TILES : ALL_TILES;
+    /** 1 秒に置く枚数。はじめはゆっくり、後は速く並べる。 */
+    const pace = () => 4 + 18 * smoothstep(5, 50, placed);
+
     const arrange = () => {
       const random = rng(seed);
-      const mode = String(params["mode"]);
-      const chance = Number(params["river"]);
-      populateTiles(mode, random, chance);
-      // 四角形を並べ、タイル番号に合わせて画像のどの区画を貼るか（UV）を決める
-      let v = 0;
-      for (let y = 0; y < ROWS; y++) {
-        for (let x = 0; x < COLS; x++) {
-          const tile = tiles[y * COLS + x] ?? 0;
-          const x0 = (x - COLS / 2) * TILE;
-          const z0 = (y - ROWS / 2) * TILE;
-          const u0 = (tile % 4) / 4;
-          const v0 = 1 - (Math.floor(tile / 4) + 1) / 4;
-          const eps = 0.5 / (PX * 4);
-          const corners = [
-            [x0, z0, u0 + eps, v0 + 0.25 - eps],
-            [x0, z0 + TILE, u0 + eps, v0 + eps],
-            [x0 + TILE, z0 + TILE, u0 + 0.25 - eps, v0 + eps],
-            [x0 + TILE, z0, u0 + 0.25 - eps, v0 + 0.25 - eps],
-          ] as const;
-          for (const k of [0, 1, 2, 0, 2, 3]) {
-            const [px, pz, u, vv] = corners[k] ?? corners[0];
-            positions.set([px, 0, pz], v * 3);
-            uvs.set([u, vv], v * 2);
-            v++;
-          }
+      const mode = modeOf();
+      const chance = Number(params["chance"]);
+      if (mode === "wang") {
+        const set = setOf();
+        plan = lay(set, chance, set === ALL_TILES, random);
+      } else {
+        const tiles = Array.from({ length: TILES }, () =>
+          mode === "repeat"
+            ? REPEATED
+            : SIDES.reduce(
+                (mask, side) => mask + (random() < chance ? side : 0),
+                0
+              )
+        );
+        const choices = mode === "repeat" ? [REPEATED] : ALL_TILES;
+        plan = { tiles, choices: tiles.map(() => choices) };
+      }
+    };
+
+    const at = new Vector3();
+    const draw = () => {
+      const showsEdges = params["apart"] === true;
+      const size = TILE * (showsEdges ? 0.84 : 1);
+      board.restart();
+      for (const [index, mask] of plan.tiles.entries()) {
+        const age = (placed - index) / pace();
+        if (age <= 0) {
+          break;
+        }
+        const { x, z } = middleOf(index);
+        const fall = 1 - smoothstep(0, LANDING, age);
+        at.set(x, fall * DROP, z);
+        board.place(mask, at, size, showsEdges);
+      }
+      board.commit();
+    };
+
+    const drawFrame = (index: number) => {
+      const isPlacing = index < TILES;
+      frame.visible = isPlacing;
+      if (!isPlacing) {
+        return;
+      }
+      const { x, z } = middleOf(index);
+      const half = TILE / 2;
+      const corners = [
+        [-half, -half],
+        [half, -half],
+        [half, half],
+        [-half, half],
+        [-half, -half],
+      ] as const;
+      frame.setPoints(
+        corners.map(([dx, dz]) => new Vector3(x + dx, TILE * 0.22, z + dz))
+      );
+    };
+
+    const drawFigure = (index: number) => {
+      const { paint, canvas } = figure;
+      const key = [
+        index,
+        seed,
+        params["mode"],
+        params["set"],
+        params["chance"],
+      ];
+      if (!paint || key.join(",") === drawnFigure) {
+        return;
+      }
+      drawnFigure = key.join(",");
+      paint.clearRect(0, 0, canvas.width, canvas.height);
+      const isDone = index >= TILES;
+      const used = modeOf() === "wang" ? setOf() : ALL_TILES;
+      const choices = plan.choices[index] ?? used;
+      const counts = ALL_TILES.map(
+        (mask) => plan.tiles.filter((tile) => tile === mask).length
+      );
+      const size = 40;
+      const pitch = canvas.width / 8;
+      paint.textAlign = "center";
+      paint.font = `18px ${HUD_FONT}`;
+      for (const mask of ALL_TILES) {
+        const x = (mask % 8) * pitch + (pitch - size) / 2;
+        const y = Math.floor(mask / 8) * 70 + 5;
+        const isOpen = isDone
+          ? (counts[mask] ?? 0) > 0
+          : choices.includes(mask);
+        paint.globalAlpha = isOpen ? 1 : 0.2;
+        drawMini(paint, mask, x, y, size);
+        paint.globalAlpha = 1;
+        if (isDone) {
+          paint.fillStyle = isOpen ? palette.ink : palette.faint;
+          paint.fillText(
+            String(counts[mask] ?? 0),
+            x + size / 2,
+            y + size + 19
+          );
+        } else if (isOpen) {
+          paint.strokeStyle = palette.amber;
+          paint.lineWidth = 3;
+          paint.strokeRect(x - 4, y - 4, size + 8, size + 8);
         }
       }
-      geometry.getAttribute("position").needsUpdate = true;
-      geometry.getAttribute("uv").needsUpdate = true;
-      geometry.computeVertexNormals();
-      geometry.computeBoundingSphere();
-      const lines: Vector3[] = [];
-      for (let x = 0; x <= COLS; x++) {
-        lines.push(
-          new Vector3((x - COLS / 2) * TILE, 0.005, (-ROWS / 2) * TILE),
-          new Vector3((x - COLS / 2) * TILE, 0.005, (ROWS / 2) * TILE)
-        );
-      }
-      for (let y = 0; y <= ROWS; y++) {
-        lines.push(
-          new Vector3((-COLS / 2) * TILE, 0.005, (y - ROWS / 2) * TILE),
-          new Vector3((COLS / 2) * TILE, 0.005, (y - ROWS / 2) * TILE)
-        );
-      }
-      grid.setPoints(lines);
-      const used = new Set(tiles).size;
-      let broken = 0;
-      for (let y = 0; y < ROWS; y++) {
-        broken = repairTileEdges(y, broken);
-      }
-      context.readout("使ったタイルの種類", `${used} / 16`);
-      context.readout("川が途切れた境目", `${broken}`);
+      figure.setTitle(
+        isDone ? "タイルの組と、使った枚数" : "タイルの組と、置ける候補"
+      );
     };
+
+    const describe = (isDone: boolean, breaks: number) => {
+      const mode = modeOf();
+      if (mode === "repeat") {
+        return "同じ 1 枚をくり返した。つなぎ目はそろうが、同じ川と同じ木が等間隔に並び、くり返しが目につく。";
+      }
+      if (mode === "random") {
+        return `辺の色を見ずに選んだ。川が ${breaks} か所の境目で断ち切られ、土の切り口が見えている。`;
+      }
+      if (!isDone) {
+        return "左と奥の辺の色は、もう置いたタイルで決まっている。それに合うタイル（図の黄色い枠）から、1 枚を乱数で選ぶ。";
+      }
+      return params["set"] === "through"
+        ? "川の通る辺が 0・2・4 本のタイルだけを使った。川は途中で終わらず、地図の端まで続くか、輪になって閉じる。"
+        : "隣り合う辺の色がどこでもそろうので、川は途切れない。外周の辺はどれも「川が通らない」に決めてある。";
+    };
+
+    /** 並べ終わった形を、すぐに見せる。 */
+    const finish = () => {
+      arrange();
+      placed = TILES + 20;
+      settling = LANDING;
+    };
+
+    arrange();
+    placed = TILES * 0.4;
 
     return {
       action(key) {
-        if (key === "reseed") {
-          seed++;
-          signature = "";
+        if (key === "replay") {
+          placed = 0;
+          settling = LANDING;
+          return;
+        }
+        seed++;
+        finish();
+      },
+      change(key) {
+        if (key === "apart") {
+          settling = LANDING;
+        } else {
+          finish();
         }
       },
-      update() {
-        const key = [params["mode"], params["river"], seed].join("|");
-        if (key !== signature) {
-          signature = key;
-          arrange();
+      update({ dt }) {
+        const isDone = placed >= TILES;
+        if (!isDone || settling >= 0) {
+          placed += pace() * dt;
+          settling = isDone ? settling - dt : LANDING;
+          draw();
         }
-        material.map = params["edges"] === true ? labelled : plain;
-        grid.visible = params["edges"] === true;
-        const mode = String(params["mode"]);
-        context.caption(
-          mode === "repeat"
-            ? "1 枚のタイルをくり返すと、同じ川が等間隔に並び、くり返しがすぐ目につく。広い地面にテクスチャを貼るときの典型的な問題。"
-            : mode === "random"
-              ? "辺の色をそろえずにランダムに並べると、境目で川が途切れたり、急に始まったりする（数値の「川が途切れた境目」）。"
-              : "左と上の辺の色は、すでに置いたタイルで決まっている。残りの右と下の辺の色だけをランダムに決めて、その組み合わせのタイルを置く。16 枚しかないのに、川が途切れず、同じ並びもほとんど現れない。"
-        );
-      },
-      dispose() {
-        plain.dispose();
-        labelled.dispose();
+        const index = Math.min(TILES, Math.floor(placed) + 1);
+        const breaks = countBreaks(plan.tiles, index);
+        drawFrame(index);
+        drawFigure(index);
+        const used = new Set(plan.tiles.slice(0, index)).size;
+        context.readout("置いたタイル", `${index} / ${TILES} 枚`);
+        context.readout("使った種類", `${used} 種類`);
+        context.readout("川が途切れた境目", `${breaks} か所`);
+        context.caption(describe(index >= TILES, breaks));
       },
     };
-
-    function populateTiles(mode: string, random: () => number, chance: number) {
-      for (let y = 0; y < ROWS; y++) {
-        for (let x = 0; x < COLS; x++) {
-          // 繰り返しモードは上下に川が通る同じタイルを並べる。
-          const tile =
-            mode === "repeat"
-              ? 0b0101
-              : chooseTile(mode, 0, random, x, y, chance);
-          tiles[y * COLS + x] = tile;
-        }
-      }
-    }
-
-    function chooseTile(
-      mode: string,
-      initialTile: number,
-      random: () => number,
-      x: number,
-      y: number,
-      chance: number
-    ) {
-      let tile = initialTile;
-
-      if (mode === "random") {
-        tile = Math.floor(random() * 16);
-      } else {
-        const left = calculateLeftEdge(x, y, random, chance);
-        const top = calculateTopEdge(y, x, random, chance);
-        if ((left & EDGE.right) !== 0) {
-          tile += EDGE.left;
-        }
-        if ((top & EDGE.bottom) !== 0) {
-          tile += EDGE.top;
-        }
-        // 外周では川を外へ出さない
-        if (x < COLS - 1 && random() < chance) {
-          tile += EDGE.right;
-        }
-        if (y < ROWS - 1 && random() < chance) {
-          tile += EDGE.bottom;
-        }
-      }
-      return tile;
-    }
-
-    function calculateLeftEdge(
-      x: number,
-      y: number,
-      random: () => number,
-      chance: number
-    ) {
-      return x > 0
-        ? (tiles[y * COLS + x - 1] ?? 0)
-        : random() < chance
-          ? EDGE.right
-          : 0;
-    }
-
-    function calculateTopEdge(
-      y: number,
-      x: number,
-      random: () => number,
-      chance: number
-    ) {
-      return y > 0
-        ? (tiles[(y - 1) * COLS + x] ?? 0)
-        : random() < chance
-          ? EDGE.bottom
-          : 0;
-    }
-
-    function repairTileEdges(y: number, initialBroken: number) {
-      let broken = initialBroken;
-
-      for (let x = 0; x < COLS; x++) {
-        const tile = tiles[y * COLS + x] ?? 0;
-        const right = x < COLS - 1 ? (tiles[y * COLS + x + 1] ?? 0) : null;
-        const below = y < ROWS - 1 ? (tiles[(y + 1) * COLS + x] ?? 0) : null;
-        if (
-          right !== null &&
-          ((tile & EDGE.right) !== 0) !== ((right & EDGE.left) !== 0)
-        ) {
-          broken++;
-        }
-        if (
-          below !== null &&
-          ((tile & EDGE.bottom) !== 0) !== ((below & EDGE.top) !== 0)
-        ) {
-          broken++;
-        }
-      }
-      return broken;
-    }
   },
 };
-
-function drawTileCorner(
-  random: () => number,
-  context: CanvasRenderingContext2D
-) {
-  if (random() < 0.6) {
-    const corner = Math.floor(random() * 4);
-    const cx = corner % 2 === 0 ? 26 : PX - 26;
-    const cy = corner < 2 ? 26 : PX - 26;
-    context.fillStyle = "#8e8a80";
-    context.beginPath();
-    context.ellipse(cx, cy, 11, 8, random(), 0, Math.PI * 2);
-    context.fill();
-  }
-}
-
-function drawTileEdges(
-  showEdges: boolean,
-  context: CanvasRenderingContext2D,
-  tile: number
-) {
-  if (showEdges) {
-    // 辺の色（川あり＝赤、なし＝青）
-    for (const [bit, [x, y, w, h]] of [
-      [EDGE.top, [0, 0, PX, 8]],
-      [EDGE.right, [PX - 8, 0, 8, PX]],
-      [EDGE.bottom, [0, PX - 8, PX, 8]],
-      [EDGE.left, [0, 0, 8, PX]],
-    ] as const) {
-      context.fillStyle = (tile & bit) === 0 ? palette.sky : palette.coral;
-      context.fillRect(x, y, w, h);
-    }
-    context.fillStyle = "rgba(16,22,31,0.75)";
-    context.fillRect(PX / 2 - 16, PX / 2 - 12, 32, 24);
-    context.fillStyle = "#ffffff";
-    context.font = "bold 18px sans-serif";
-    context.textAlign = "center";
-    context.textBaseline = "middle";
-    context.fillText(String(tile), PX / 2, PX / 2);
-  }
-}

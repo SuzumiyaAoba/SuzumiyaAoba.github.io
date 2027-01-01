@@ -1,257 +1,280 @@
-import { Color, ConeGeometry, Mesh } from "three";
-import { marker, palette, polyline, rng, segments, standard } from "../../kit";
-import { mannequin } from "../../mannequin";
 import {
-  NAV_BOUNDS,
-  NAV_OBSTACLES,
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  DoubleSide,
+  Mesh,
+  MeshBasicMaterial,
+} from "three";
+import { marker, palette, pointCloud, polyline, segments } from "../../kit";
+import { navTrip } from "../../nav-scene";
+import {
   buildNavMesh,
   findCorridor,
   funnel,
-  locate,
+  NAV_BOUNDS,
+  NAV_OBSTACLES,
   navMeshView,
-  obstacleBoxes,
+  nearestPoint,
+  pathLength,
   portalsOf,
   toVector,
 } from "../../navmesh";
 import type { FunnelStep, Portal } from "../../navmesh";
-import { walker } from "../../navgrid";
 import type { Point2 } from "../../delaunay";
 import type { DemoModule } from "../../types";
 
 const RADIUS = 0.3;
-const Y = 0.1;
+/** 線と点を置く高さ。 */
+const LINE_Y = 0.05;
+const MAX_POINTS = 64;
 
-const polylineLength = (points: readonly Point2[]) => {
-  let total = 0;
-  for (let k = 1; k < points.length; k++) {
-    const a = points[k - 1];
-    const b = points[k];
-    if (a && b) {
-      total += Math.hypot(b.x - a.x, b.y - a.y);
+/** 漏斗の中を薄く塗る三角形。 */
+function funnelFan() {
+  const positions = new BufferAttribute(new Float32Array(9), 3);
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", positions);
+  const fan = new Mesh(
+    geometry,
+    new MeshBasicMaterial({
+      color: palette.ink,
+      transparent: true,
+      opacity: 0.22,
+      side: DoubleSide,
+      depthWrite: false,
+      toneMapped: false,
+    })
+  );
+  fan.frustumCulled = false;
+  const set = (...corners: Point2[]) => {
+    for (const [index, { x, y }] of corners.entries()) {
+      positions.setXYZ(index, x, LINE_Y - 0.01, y);
     }
+    positions.needsUpdate = true;
+  };
+  return Object.assign(fan, { set });
+}
+
+/** この手順で起きたこと。 */
+function describeStep({ corner, moved, portal }: FunnelStep, last: number) {
+  if (corner) {
+    const [crossed, other] = corner === "left" ? ["左", "右"] : ["右", "左"];
+    return `${other}の線が${crossed}の線を越えた。${crossed}の線の端は、回り込むしかない曲がり角になる。そこを新しい頂点にして、張り直す。`;
   }
-  return total;
-};
+  if (portal === last) {
+    return "ゴールまで進んだ。頂点からゴールへの線が最後の区間になり、経路が決まる。";
+  }
+  if (moved.left && moved.right) {
+    return "次のポータルの両端が漏斗の内側にある。左右の線を、どちらもその端まで狭める。";
+  }
+  if (moved.left || moved.right) {
+    const [inner, outer] = moved.left ? ["左", "右"] : ["右", "左"];
+    return `${inner}の端だけが漏斗の内側にある。${inner}の線を狭め、${outer}の線はそのまま残す。`;
+  }
+  return "次のポータルの両端が、どちらも漏斗の外側にある。線は動かさず、次のポータルへ進む。";
+}
 
 export const demo: DemoModule = {
-  alt: "ナビメッシュで見つかった三角形の列（回廊）の中で、角をかすめる最短の折れ線を引くファネル法（ストリングプリング）のデモ。スタートを頂点として、境目の辺（ポータル）の左右の端へ 2 本の線（漏斗）を張り、ポータルを 1 つずつ進めながら漏斗を狭めていく。片側の線が反対側の線を越えたら、越えられた側の端が曲がり角になり、そこを新しい頂点として続ける。ポータルの中点を結んだジグザグの経路と比べて、短く自然な経路になる。",
-  camera: { position: [0, 11, 8.5], target: [0, 0, 0.2], fov: 42 },
+  alt: "ナビメッシュの探索で選ばれた面の列（回廊）の中で、角をかすめる最短の折れ線を引くファネル法のデモ。頂点から、面の境目の辺（ポータル）の左端と右端へ線を張って漏斗を作り、ポータルを 1 つずつ進めながら狭めていく。片側の線が反対側の線を越えると、越えられた側の端が曲がり角になり、そこから漏斗を張り直す。ポータルの中点を結んだ経路と、長さを比べられる。",
+  camera: { position: [0, 12.6, 6.4], target: [0, 0, 0.5], fov: 40 },
   controls: [
     {
       type: "range",
       key: "interval",
       label: "1 手順の時間（秒）",
-      min: 0.05,
-      max: 1.5,
-      step: 0.05,
-      value: 0.45,
+      min: 0.1,
+      max: 3,
+      step: 0.1,
+      value: 0.8,
+      when: { key: "stepping", is: [true] },
     },
     {
       type: "toggle",
-      key: "midpoints",
-      label: "ポータルの中点を結んだ経路と比べる",
+      key: "stepping",
+      label: "手順を自動で進める",
       value: true,
     },
-    { type: "button", key: "restart", label: "最初から" },
+    { type: "button", key: "step", label: "1 手順進める" },
+    {
+      type: "toggle",
+      key: "middles",
+      label: "中点を結んだ経路と比べる",
+      value: true,
+    },
+    {
+      type: "toggle",
+      key: "auto",
+      label: "着いたら次の目的地へ進む",
+      value: true,
+    },
   ],
   legend: [
-    { color: palette.ink, label: "ポータル（通る三角形の境目の辺）" },
-    { color: palette.sky, label: "漏斗の左の線" },
-    { color: palette.amber, label: "漏斗の右の線" },
-    { color: palette.coral, label: "確定した経路" },
-    { color: palette.violet, label: "ポータルの中点を結んだ経路" },
+    { color: palette.ink, label: "ポータル（面の境目の辺）と頂点" },
+    { color: palette.sky, label: "左の端と、漏斗の左の線" },
+    { color: palette.amber, label: "右の端と、漏斗の右の線" },
+    { color: palette.coral, label: "決まった経路" },
+    {
+      color: palette.violet,
+      label: "中点を結んだ経路",
+      when: [{ key: "middles", is: [true] }],
+    },
   ],
-  hint: "床をクリックすると、そこを目的地にします",
+  hint: "床のクリックか、旗のドラッグで目的地を変えられます。",
   setup(context) {
     const { scene, params } = context;
-    scene.add(obstacleBoxes(NAV_OBSTACLES));
-    const mesh = buildNavMesh(NAV_BOUNDS, NAV_OBSTACLES, RADIUS);
+    const mesh = buildNavMesh(NAV_BOUNDS, NAV_OBSTACLES, RADIUS, false);
     const view = navMeshView(mesh);
-    scene.add(view);
-    const man = mannequin({ accent: palette.amber });
-    scene.add(man.root);
-    const agent = walker(man, { speed: 1.8 });
-    const flag = new Mesh(
-      new ConeGeometry(0.16, 0.5, 16),
-      standard(palette.coral, { emissive: 0.5 })
-    );
-    scene.add(flag);
-    const portalLines = segments([], palette.ink, {
-      width: 1.4,
-      opacity: 0.55,
-    });
-    const currentPortal = segments([], palette.ink, { width: 4 });
-    const leftLine = segments([], palette.sky, { width: 3 });
-    const rightLine = segments([], palette.amber, { width: 3 });
-    const pathLine = polyline([], palette.coral, { width: 4 });
+    const doors = segments([], palette.ink, { width: 2, opacity: 0.6 });
+    const door = segments([], palette.ink, { width: 5 });
+    const ends = pointCloud(MAX_POINTS, { size: 34 });
+    const fan = funnelFan();
+    const leftLine = polyline([], palette.sky, { width: 3.5 });
+    const rightLine = polyline([], palette.amber, { width: 3.5 });
+    const pathLine = polyline([], palette.coral, { width: 5 });
     const middleLine = polyline([], palette.violet, {
-      width: 2,
+      width: 2.5,
       dashed: true,
-      dashSize: 0.14,
-      gapSize: 0.1,
+      dashSize: 0.16,
+      gapSize: 0.12,
     });
-    const apexMarker = marker(palette.ink, 0.09);
-    scene.add(
-      portalLines,
-      currentPortal,
-      leftLine,
-      rightLine,
-      pathLine,
-      middleLine,
-      apexMarker
-    );
+    const apex = marker(palette.ink, 0.11);
+    const funnelParts = [door, fan, leftLine, rightLine, apex];
+    scene.add(view, doors, ends, middleLine, pathLine, ...funnelParts);
 
-    const random = rng(11);
-    let position: Point2 = { x: -6, y: 3.5 };
-    let goal: Point2 = { x: 6, y: -3.5 };
-    agent.setPath([toVector(position)]);
     let portals: Portal[] = [];
     let steps: FunnelStep[] = [];
-    let finalPath: Point2[] = [];
-    let middlePath: Point2[] = [];
-    let stepIndex = 0;
-    let timer = 0;
+    let path: Point2[] = [];
+    let middles: Point2[] = [];
+    let index = 0;
+    let waited = 0;
     let walking = false;
-    let pause = 0;
 
-    const plan = () => {
-      const from = locate(mesh, position);
-      const to = locate(mesh, goal);
-      if (from < 0 || to < 0) {
-        return;
+    /** 左の端を青、右の端を黄色の点で示す。 */
+    const markEnds = () => {
+      const colors = [new Color(palette.sky), new Color(palette.amber)];
+      ends.sizes.fill(0);
+      for (const [k, { left, right }] of portals.slice(1, -1).entries()) {
+        for (const [side, point] of [left, right].entries()) {
+          const slot = k * 2 + side;
+          if (slot < MAX_POINTS) {
+            toVector(point, LINE_Y).toArray(ends.positions, slot * 3);
+            colors[side]?.toArray(ends.colors, slot * 3);
+            ends.sizes[slot] = 1;
+          }
+        }
       }
-      const { corridor } = findCorridor(mesh, from, to);
-      const inCorridor = new Set(corridor);
-      for (let index = 0; index < mesh.triangles.length; index++) {
-        view.tint(
-          index,
-          inCorridor.has(index)
-            ? new Color("#3d6488").lerp(new Color(palette.amber), 0.35)
-            : "#2b4561"
-        );
+      ends.commit();
+    };
+    const plan: Parameters<typeof navTrip>[1] = (trip, traveler) => {
+      trip.start = nearestPoint(mesh, trip.start);
+      trip.goal = nearestPoint(mesh, trip.goal);
+      const { start, goal } = trip;
+      const { corridor } = findCorridor(mesh, start, goal);
+      const inside = new Set(corridor);
+      for (const face of mesh.polygons.keys()) {
+        const shade = face % 2 === 0 ? "#2b3f55" : "#314860";
+        view.tint(face, inside.has(face) ? "#5a5648" : shade);
       }
       view.commit();
-      portals = portalsOf(mesh, corridor, position, goal);
-      ({ steps, path: finalPath } = funnel(portals));
-      middlePath = [
-        position,
-        ...portals.slice(1, -1).map((p) => ({
-          x: (p.left.x + p.right.x) / 2,
-          y: (p.left.y + p.right.y) / 2,
-        })),
-        goal,
-      ];
-      portalLines.setPoints(
+      portals = portalsOf(mesh, corridor, start, goal);
+      ({ steps, path } = funnel(portals));
+      middles = portals.map(({ left, right }) => ({
+        x: (left.x + right.x) / 2,
+        y: (left.y + right.y) / 2,
+      }));
+      doors.setPoints(
         portals
           .slice(1, -1)
-          .flatMap((p) => [toVector(p.left, Y), toVector(p.right, Y)])
+          .flatMap(({ left, right }) => [
+            toVector(left, LINE_Y - 0.02),
+            toVector(right, LINE_Y - 0.02),
+          ])
       );
-      middleLine.setPoints(middlePath.map((p) => toVector(p, Y + 0.01)));
-      flag.position.copy(toVector(goal, 0.3));
-      stepIndex = 0;
-      timer = 0;
+      middleLine.setPoints(middles.map((point) => toVector(point, LINE_Y)));
+      markEnds();
+      index = 0;
+      waited = 0;
       walking = false;
-      agent.setPath([toVector(position)]);
+      traveler.setPath([toVector(start)]);
     };
-    plan();
-    context.onPick((point) => {
-      const target = { x: point.x, y: point.z };
-      if (locate(mesh, target) < 0) {
+    const { agent, leave, rest } = navTrip(context, plan);
+    agent.resize(0.6);
+    leave();
+
+    const advance = () => {
+      waited = 0;
+      if (walking) {
         return;
       }
-      const here = agent.position;
-      position = { x: here.x, y: here.z };
-      goal = target;
-      plan();
-    });
+      if (index < steps.length - 1) {
+        index++;
+        return;
+      }
+      walking = true;
+      agent.setPath(path.map((point) => toVector(point)));
+    };
+    const lineTo = (from: Point2, to: Point2) => [
+      toVector(from, LINE_Y + 0.01),
+      toVector(to, LINE_Y + 0.01),
+    ];
+    const drawFunnel = (step: FunnelStep) => {
+      const portal = portals[step.portal];
+      leftLine.setPoints(lineTo(step.apex, step.left));
+      rightLine.setPoints(lineTo(step.apex, step.right));
+      door.setPoints(portal ? lineTo(portal.left, portal.right) : []);
+      fan.set(step.apex, step.left, step.right);
+      apex.position.copy(toVector(step.apex, LINE_Y));
+    };
 
     return {
       update({ dt }) {
-        middleLine.visible = params["midpoints"] === true;
-        const step = steps[Math.min(stepIndex, steps.length - 1)];
-        if (!walking) {
-          timer += dt;
-          if (timer >= Number(params["interval"])) {
-            timer = 0;
-            stepIndex++;
-            if (stepIndex >= steps.length) {
-              walking = true;
-              agent.setPath(finalPath.map((p) => toVector(p)));
-            }
+        if (params["stepping"] === true && !walking) {
+          waited += dt;
+          if (waited >= Number(params["interval"])) {
+            advance();
           }
         }
-        const showFunnel = !walking && step !== undefined;
-        leftLine.visible = showFunnel;
-        rightLine.visible = showFunnel;
-        currentPortal.visible = showFunnel;
-        apexMarker.visible = showFunnel;
-        if (step && showFunnel) {
-          const apex = toVector(step.apex, Y + 0.03);
-          leftLine.setPoints([apex, toVector(step.left, Y + 0.03)]);
-          rightLine.setPoints([apex, toVector(step.right, Y + 0.03)]);
-          const portal = portals[step.portal];
-          if (portal) {
-            currentPortal.setPoints([
-              toVector(portal.left, Y + 0.02),
-              toVector(portal.right, Y + 0.02),
-            ]);
-          }
-          apexMarker.position.copy(apex);
-          pathLine.setPoints(step.path.map((p) => toVector(p, Y + 0.04)));
-          pathLine.visible = step.path.length > 1;
+        const step = steps[index];
+        for (const part of funnelParts) {
+          part.visible = !walking;
+        }
+        middleLine.visible = params["middles"] === true;
+        const decided = walking ? path : (step?.path ?? []);
+        // 経路の両端（始点とゴール）は、曲がり角に数えない
+        const reached = walking || index === steps.length - 1;
+        const corners = Math.max(0, decided.length - (reached ? 2 : 1));
+        pathLine.setPoints(
+          decided.map((point) => toVector(point, LINE_Y + 0.02))
+        );
+        if (step && !walking) {
+          drawFunnel(step);
+          context.caption(describeStep(step, portals.length - 1));
         } else {
-          pathLine.setPoints(finalPath.map((p) => toVector(p, Y + 0.04)));
-          pathLine.visible = true;
+          const saved = pathLength(middles) - pathLength(path);
+          context.caption(
+            `角をかすめて進む、この回廊の中で最短の折れ線。中点を結んだ経路より ${saved.toFixed(1)} m 短く、曲がる所も少ない。`
+          );
         }
         const { done } = agent.update(walking ? dt : 0);
-        restartFunnelRoute(done, dt);
-        context.readout("ポータルの数", `${Math.max(0, portals.length - 2)}`);
-        context.readout("曲がり角の数", `${Math.max(0, finalPath.length - 2)}`);
+        rest(walking && done, dt);
         context.readout(
-          "経路の長さ（中点を結ぶ / ファネル法）",
-          `${polylineLength(middlePath).toFixed(2)} / ${polylineLength(finalPath).toFixed(2)}`
+          "調べたポータル",
+          `${step?.portal ?? 0} / ${portals.length - 1}`
         );
-        context.caption(
-          walking
-            ? "漏斗が最後まで進むと、角をかすめる最短の折れ線ができる。ポータルの中点を結ぶ（紫の点線）よりも短く、壁ぎりぎりを自然に曲がる。キャラクターはこの折れ線に沿って歩く。"
-            : "頂点（白い点）から、ポータルの左端へ青い線、右端へ黄色い線を張る。次のポータルの端が漏斗の内側にあれば線を狭める。片側の線が反対側の線を越えたら、越えられた側の端を曲がり角として経路に加え（赤）、そこを新しい頂点にしてやり直す。"
+        context.readout("曲がり角", String(corners));
+        context.readout(
+          "長さ（中点を結ぶ / ファネル法）",
+          `${pathLength(middles).toFixed(1)} / ${pathLength(path).toFixed(1)} m`
         );
       },
       action(key) {
-        if (key === "restart") {
-          const here = agent.position;
-          position = { x: here.x, y: here.z };
-          plan();
+        if (key === "step") {
+          if (params["stepping"] === true) {
+            context.setParam("stepping", false);
+          }
+          advance();
         }
-      },
-      dispose() {
-        view.dispose();
       },
     };
-
-    function restartFunnelRoute(done: boolean, dt: number) {
-      if (walking && done) {
-        pause += dt;
-        if (pause > 1.2) {
-          pause = 0;
-          const here = agent.position;
-          position = { x: here.x, y: here.z };
-          for (let tries = 0; tries < 60; tries++) {
-            const candidate = {
-              x: NAV_BOUNDS.x0 + random() * (NAV_BOUNDS.x1 - NAV_BOUNDS.x0),
-              y: NAV_BOUNDS.y0 + random() * (NAV_BOUNDS.y1 - NAV_BOUNDS.y0),
-            };
-            const far =
-              Math.hypot(candidate.x - position.x, candidate.y - position.y) >
-              7;
-            if (far && locate(mesh, candidate) >= 0) {
-              goal = candidate;
-              break;
-            }
-          }
-          plan();
-        }
-      }
-    }
   },
 };

@@ -4,59 +4,79 @@ related:
   - performance/level-of-detail
   - performance/frustum
   - generation/density-masked-scattering
+sources:
+  - title: "GPU Gems 2, Chapter 3: Inside Geometry Instancing"
+    by: "Francesco Carucci (2005)"
+    url: "https://developer.nvidia.com/gpugems/gpugems2/part-i-geometric-complexity/chapter-3-inside-geometry-instancing"
+  - title: "GPU instancing"
+    by: "Unity"
+    url: "https://docs.unity3d.com/2022.3/Documentation/Manual/GPUInstancing.html"
+  - title: "InstancedMesh.js"
+    by: "three.js"
+    url: "https://github.com/mrdoob/three.js/blob/dev/src/objects/InstancedMesh.js"
 ---
 
 ## ひとことで
 
-同じ形（メッシュ）の物体をたくさん描くときに、**形は 1 つだけ GPU に渡し、物体ごとに違う位置・向き・大きさ・色を配列で渡して、1 回の描画命令でまとめて描く**方法です。木を 1 万本描くのに、1 本ずつ描画命令（ドローコール）を出すと、CPU が命令の準備に追われてフレームレートが落ちます。インスタンシングなら命令は 1 回で済み、同じ三角形の数でも、CPU の負担がほとんどなくなります。
+同じ形の物体をたくさん描くとき、**形は 1 つだけ渡し、物体ごとに違う位置・向き・大きさ・色を配列で渡して、1 回の描画命令で描く**方法です。4,000 本の木を 1 本ずつ描くと、CPU は描画命令（ドローコール）を 4,000 回用意します。インスタンシングなら命令は 1 回で済み、描く三角形の数は同じまま、CPU の手間が大きく減ります。
+
+## デモで試すこと
+
+1. 「インスタンシング」では、4,000 本の木を 1 回の命令で描いています。Apple M2 の Chrome では、CPU が命令を出す時間は約 0.2 ms でした。
+2. 「1 本ずつ別の物体」にすると、命令が 4,000 回になり、時間は約 10 ms に増えます。木の三角形の数は、どちらも 248,000 です。
+3. 「木の数」を 12,000 にすると、1 本ずつの方法では約 25 ms かかり、60 fps の 1 フレーム（約 17 ms）に収まりません。インスタンシングでは、ほとんど変わりません。
+
+比べやすいように、どちらの方法でも、画面の外にある木まで描いています。
 
 ## ゲームでの使いどころ
 
-- **植生**：森の木、草むら、岩（[密度マスクによる散布](/keywords/world/generation/density-masked-scattering/)で並べた物）。
-- **群衆・群れ**：観客、兵士、鳥や魚の群れ。アニメーションは[頂点アニメーションテクスチャ](/keywords/simulation/animation/vertex-animation-textures/)と組み合わせる。
-- **弾・破片・粒子**：同じ形の大量の物体。
-- **建物の部品**：窓、柵、瓦など、同じ部品をくり返す背景。
+- **植生**：[密度マスクによる散布](/keywords/world/generation/density-masked-scattering/)で並べた木・草・岩。
+- **群衆や群れ**：観客、兵士、鳥、魚。動きは、[頂点アニメーションテクスチャ](/keywords/simulation/animation/vertex-animation-textures/)から個体ごとに違う時刻で読む。
+- **弾・破片**：同じ形の小さな物体。
+- **建物の部品**：窓、柵、瓦のように、同じ形をくり返す背景。
 
 ## しくみ
 
-**ドローコールが重い理由**：描画命令ごとに、CPU はシェーダーやテクスチャ、行列などの状態を設定し、ドライバーが整合性を確かめてから GPU へ送ります。この準備は三角形の数にほとんど関係なく、命令の回数に比例してかかります。何千回も出すと、GPU が暇でも CPU がボトルネックになります。
+### 命令が多いと CPU が忙しくなる
 
-**インスタンシング**：
+描画命令を出すたびに、CPU は使うシェーダー・テクスチャ・行列を設定し、ドライバーはその組み合わせを確かめて、GPU へ送る形に直します。この手間は、描く三角形の数ではなく、命令の回数に比例します。デモでは、行列を渡す手間も含めて、1 回あたり 2〜3 マイクロ秒かかっています。
 
-1. 形（頂点とインデックス）を 1 つだけ用意します。
-2. 物体ごとのデータ（変換行列、色など）を、インスタンスごとに進むバッファ（インスタンス属性）に並べます。
-3. 「この形を N 個描け」という 1 回の命令（`drawElementsInstanced`）を出します。
-4. 頂点シェーダーは、今何番目の物体か（`gl_InstanceID`）で、自分の行列や色を読みます。
+### 形と個体を分ける
+
+1. 形（頂点とその番号）を 1 つだけ用意します。
+2. 個体ごとのデータ（変換行列、色など）を、別の配列に並べます。
+3. 「この形を $N$ 個描く」という命令を 1 回出します。WebGL 2 では `drawElementsInstanced` です。
+4. 頂点シェーダーは、何番目の個体かに応じて、その個体の行列 $M_i$ を頂点の位置 $\mathbf{p}$ に掛けます。
 
 $$
-\mathbf{p}_{\text{world}} = M_{\text{instance}}\,\mathbf{p}_{\text{local}}
+\mathbf{p}_{\text{world}} = M_i\,\mathbf{p}
 $$
+
+GPU が処理する頂点と画素の数は変わりません。減るのは、CPU が命令を用意する手間です。
 
 ## 実装のポイント
 
 ```ts
-const trees = new InstancedMesh(treeGeometry, material, 10000);
-for (let i = 0; i < 10000; i++) {
-  matrix.compose(position[i], rotation[i], scale[i]);
-  trees.setMatrixAt(i, matrix);
-  trees.setColorAt(i, color[i]);
+const trees = new InstancedMesh(treeGeometry, material, places.length);
+for (const [i, { position, rotation, scale, color }] of places.entries()) {
+  trees.setMatrixAt(i, matrix.compose(position, rotation, scale));
+  trees.setColorAt(i, color);
 }
-trees.instanceMatrix.needsUpdate = true; // 動かしたときだけ送り直す
+scene.add(trees);
+
+// あとから動かしたとき
+trees.setMatrixAt(index, matrix);
+trees.instanceMatrix.needsUpdate = true;
+trees.computeBoundingSphere(); // カリングに使う範囲も計算し直す
 ```
 
-- **動かない物は一度だけ送る**：配置が変わらない木や岩は、最初にバッファを作ったら送り直しません。
-- **形の種類ごとにまとめる**：インスタンシングは同じ形・同じマテリアルでしか使えません。木の種類が 5 つなら、5 回の命令になります。色や揺れ方の違いはインスタンスごとのデータで出します。
-- **カリングや LOD との組み合わせ**：画面外の物体や遠くの物体まで描くと、GPU の仕事が増えます。[視錐台カリング](/keywords/implementation/performance/frustum/)や[LOD](/keywords/implementation/performance/level-of-detail/)で、インスタンスの列を毎フレーム作り直します。これを GPU で行うのが[インダイレクト描画](/keywords/implementation/performance/indirect-drawing/)です。
-- **影の描画も同じ**：影のためにもう一度描くとき、インスタンシングなら影も 1 回の命令で済みます。
+- **動かない物は 1 度だけ送る**：木や岩の行列は、最初に送ったあとは送り直しません。
+- **形と材質ごとに 1 回**：1 回の命令で描けるのは、同じ形・同じ材質の物だけです。木が 5 種類なら 5 回になります。色や揺れ方の違いは、個体ごとのデータで付けます。
+- **画面の外や遠くの物を減らす**：まとめて描くと、画面の外にある個体の頂点も計算します。範囲を区画に分けて区画ごとに[カリング](/keywords/implementation/performance/frustum/)するか、見える個体だけの配列を毎フレーム作ります。GPU で配列を作るのが、[インダイレクト描画](/keywords/implementation/performance/indirect-drawing/)です。
+- **遠くは粗い形で**：[LOD](/keywords/implementation/performance/level-of-detail/) のレベルごとに配列を分け、レベルごとに 1 回の命令で描きます。
 
 ## つまずきやすい点
 
-- **全体でカリングされる**：インスタンスをまとめた物体全体の包囲体で視錐台の判定をするので、包囲体が正しくないと、一部が見えているのに全部消えることがあります。
-- **小さすぎる形**：頂点が数個しかない形を大量にインスタンシングすると、GPU の効率が落ちることがあります。数十〜数百頂点以上の形で効果が大きくなります。
-- **透明な物の順番**：半透明のインスタンスは、描く順番（奥から手前）の並べ替えが必要になり、手間が増えます。
-
-## デモで試すこと
-
-1. 「インスタンシング」では、4000 本の木が 1 回（数回）の描画命令で描かれています。左下の「描画命令」と「描画命令を出す CPU の時間」を見てください。
-2. 「1 本ずつ別の物体」に切り替えると、描画命令が木の数だけに増え、CPU の時間が何十倍にもなります。三角形の数は同じです。
-3. 「木の数」を増やして、両方の方法で CPU の時間がどう変わるかを比べてください。1 本ずつの方は、木の数に比例して増えていきます。
+- **まとめて消える**：カリングは、全個体を包む 1 つの球で行われます。three.js は、この球を最初に必要になったときに計算し、そのあとは自動では直しません。個体を動かしたのに計算し直さないと、見えている物まで一度に消えます。
+- **頂点の少ない形**：草の葉のような数頂点の形では、GPU の計算の割り当てにむだが出ます。Unity 2022.3 のマニュアルは、256 頂点に満たない形には使わず、1 本のバッファにまとめて描くよう勧めています。境目は GPU によって変わります。
+- **半透明の順番**：1 回の命令の中では、配列の順に重なります。奥から順に見せるには、カメラが動くたびに並べ替えます。

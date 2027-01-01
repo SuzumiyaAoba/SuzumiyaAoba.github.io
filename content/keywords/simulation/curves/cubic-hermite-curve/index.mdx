@@ -5,18 +5,31 @@ related:
   - curves/arc-length-parameterization
   - particles/ribbon
   - post/bloom
+sources:
+  - title: "Cubic Hermite spline"
+    by: "Wikipedia"
+    url: "https://en.wikipedia.org/wiki/Cubic_Hermite_spline"
+  - title: "Keyframe"
+    by: "Unity"
+    url: "https://docs.unity3d.com/ScriptReference/Keyframe.html"
 ---
 
 ## ひとことで
 
-**始点と終点の位置**、そして**それぞれの点での接線**（向きと勢い）の 4 つを指定して、その間を 3 次多項式でつなぐ曲線です。「ここから、この向きで出て、あそこへ、この向きで入る」という指定がそのまま形になるので、ゲームの軌道設計と非常に相性が良い曲線です。
+**始点と終点の位置**、そして**それぞれの点での接線**（向きと勢い）の 4 つを指定して、その間を 3 次多項式でつなぐ曲線です。「ここから、この向きで出て、あそこへ、この向きで入る」という指定がそのまま形になるので、弾や乗り物の軌道を作るのに向いています。
+
+## デモで試すこと
+
+1. 砲台と標的の中で光る球（端点）と、矢印の先の小さな球（接線）をドラッグしてください。砲身の向きと標的に入る向きが、そのまま軌道に反映されます。
+2. 「接線の長さ（倍率）」を 0 にすると、弾は一直線に進んで岩の柱に当たります。1 まで上げると岩の横を回り込んで標的に届き、3 では大きく膨らむ弧になります。
+3. グラフは 4 つの重みです。弾が進むにつれて、始点の重み $h_{00}$ が 1 から 0 へ、終点の重み $h_{01}$ が 0 から 1 へ入れ替わります。接線の重みは、途中だけ 0 から離れます。
 
 ## ゲームでの使いどころ
 
-- **曲がって飛ぶレーザー・誘導弾**：発射口の向き（始点の接線）と着弾の向き（終点の接線）を決めるだけで、弧を描いて標的に吸い込まれる軌道が作れます。
-- **アニメーションカーブ**：Unity の AnimationCurve や Unreal のカーブエディタのキー間補間は、キーの値と接線（タンジェント）で決まるエルミート補間です。
-- **スプラインのつなぎ目**：[カトマル・ロム](/keywords/simulation/curves/catmull-rom-spline/)は、エルミート曲線の接線を周囲の点から自動で決めたものです。
-- **ネットワーク同期の補間**：受信した位置と速度（接線）を両端として補間すると、カクつかずに相手のキャラクターを動かせます。
+- **曲がって飛ぶレーザー・誘導弾**：発射口の向き（始点の接線）と着弾の向き（終点の接線）を決めると、弧を描いて標的に吸い込まれる軌道になる。
+- **アニメーションカーブ**：Unity の AnimationCurve や Unreal のカーブエディタでは、キーの値と接線（タンジェント）でキーの間の形が決まる。重み付きの接線を使わない場合は、エルミート補間になる。
+- **スプラインのつなぎ目**：[カトマル・ロム](/keywords/simulation/curves/catmull-rom-spline/)は、エルミート曲線の接線を周囲の点から自動で決めたもの。
+- **ネットワーク同期の補間**：受信した位置と速度（受信間隔を掛けて接線にする）を両端として補間すると、相手のキャラクターを滑らかに動かせる。
 
 ## しくみ
 
@@ -33,30 +46,36 @@ h_{01}(t) &= -2t^3 + 3t^2, & h_{11}(t) &= t^3 - t^2
 \end{aligned}
 $$
 
-基底関数は「$t = 0$ で位置 $\mathbf{P}_0$、傾き $\mathbf{T}_0$」「$t = 1$ で位置 $\mathbf{P}_1$、傾き $\mathbf{T}_1$」という 4 つの条件をちょうど満たすように作られています。たとえば $h_{00}$ は $t=0$ で 1、$t=1$ で 0、両端での傾きが 0 です。デモ右下のグラフで、各重みが $t$ とともにどう変化するかを確認できます。
+基底関数は「$t = 0$ で位置 $\mathbf{P}_0$、傾き $\mathbf{T}_0$」「$t = 1$ で位置 $\mathbf{P}_1$、傾き $\mathbf{T}_1$」という 4 つの条件をちょうど満たすように作られています。たとえば $h_{00}$ は $t=0$ で 1、$t=1$ で 0、両端での傾きが 0 です。デモのグラフで、各重みが $t$ とともにどう変化するかを確認できます。
 
 接線の**長さ**も形に効きます。長い接線は「その向きを長く保つ」ことを意味し、曲線は大きく膨らみます。0 にすると単なる（smoothstep で加減速する）直線移動になります。
 
 ## 実装のポイント
 
 ```ts
-function hermite(p0: Vec3, t0: Vec3, p1: Vec3, t1: Vec3, t: number): Vec3 {
-  const t2 = t * t,
-    t3 = t2 * t;
-  const h00 = 2 * t3 - 3 * t2 + 1;
-  const h10 = t3 - 2 * t2 + t;
-  const h01 = -2 * t3 + 3 * t2;
-  const h11 = t3 - t2;
-  return p0.mul(h00).add(t0.mul(h10)).add(p1.mul(h01)).add(t1.mul(h11));
+function hermite(
+  p0: Vector3,
+  t0: Vector3,
+  p1: Vector3,
+  t1: Vector3,
+  t: number
+) {
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return new Vector3()
+    .addScaledVector(p0, 2 * t3 - 3 * t2 + 1) // h00
+    .addScaledVector(t0, t3 - 2 * t2 + t) // h10
+    .addScaledVector(p1, -2 * t3 + 3 * t2) // h01
+    .addScaledVector(t1, t3 - t2); // h11
 }
 
 // 誘導弾：発射方向 × 初速、着弾方向 × 速さ を接線に使う
-const t0 = muzzleForward.mul(launchSpeed * flightTime);
-const t1 = impactDirection.mul(arrivalSpeed * flightTime);
+const t0 = muzzleForward.clone().multiplyScalar(launchSpeed * flightTime);
+const t1 = impactDirection.clone().multiplyScalar(arrivalSpeed * flightTime);
 ```
 
 - **接線の単位**：$\mathbf{T}$ は「$t$ が 0→1 で進む間の変化量」です。速度 [m/s] から作る場合は所要時間を掛けます。これを忘れると、所要時間を変えたとたんに軌道の形が変わってしまいます。
-- **ベジェとの変換**：$\mathbf{B}_1 = \mathbf{P}_0 + \mathbf{T}_0/3$、$\mathbf{B}_2 = \mathbf{P}_1 - \mathbf{T}_1/3$ とすれば 3 次ベジェ曲線として描けます。エディタのハンドル表示はこの関係を使っています。
+- **ベジェとの変換**：$\mathbf{B}_1 = \mathbf{P}_0 + \mathbf{T}_0/3$、$\mathbf{B}_2 = \mathbf{P}_1 - \mathbf{T}_1/3$ とすれば 3 次ベジェ曲線として描けます。デモの矢印も接線の 3 分の 1 の長さで描いているので、始点側の矢印の先は $\mathbf{B}_1$ と一致します。
 - **エフェクトとの組み合わせ**：軌道上に[リボン・トレイル](/keywords/graphics/particles/ribbon/)を引き、先端に[ブルーム](/keywords/graphics/post/bloom/)をかけると、デモのような光る弾道になります。
 
 ## つまずきやすい点
@@ -64,9 +83,3 @@ const t1 = impactDirection.mul(arrivalSpeed * flightTime);
 - **等速にはならない**：$t$ を一定に増やしても、曲線上を進む速さは一定ではありません。弾速を揃えたいときは[弧長パラメータ化](/keywords/simulation/curves/arc-length-parameterization/)が必要です。
 - **接線が長すぎるとループする**：接線を極端に長くすると、曲線が自己交差したり、始点の後ろに回り込んだりします。
 - **標的が動く場合**：終点が毎フレーム動くと軌道全体が揺れます。着弾予測位置を発射時に決めるか、終盤だけ追尾に切り替えるなどの工夫をします。
-
-## デモで試すこと
-
-1. 光る球（端点）と、矢印の先の小さな球（接線）をドラッグしてください。砲台の向きと標的に入る向きがそのまま軌道に反映されます。
-2. 「接線の長さ」を 0 にすると直線、3 まで上げると大きく膨らむ弧になります。
-3. 右下のグラフで、弾が飛んでいる間に 4 つの重みがどう入れ替わるかを追ってみてください。

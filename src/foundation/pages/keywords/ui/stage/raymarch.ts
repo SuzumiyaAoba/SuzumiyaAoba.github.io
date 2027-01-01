@@ -1,4 +1,5 @@
 import {
+  Color,
   DoubleSide,
   Matrix4,
   Mesh,
@@ -6,17 +7,37 @@ import {
   ShaderMaterial,
 } from "three";
 import type { IUniform } from "three";
+import { palette } from "./kit";
 import { declareUniforms } from "./surface";
 import type { SurfaceUniforms } from "./surface";
 import type { DemoContext } from "./types";
 
+/** 既定の床が見える範囲。中心からこの距離で背景に溶け込む。 */
+const FLOOR_RADIUS = 11;
+
+/** 床の色（sRGB）。functions からも floorAlbedo(p, 視点からの距離) で使える。 */
+const floorGlsl = /* glsl */ `
+float floorGrid(vec2 p, float scale, float width) {
+  vec2 coord = p / scale;
+  vec2 g = abs(fract(coord - 0.5) - 0.5) / max(width / scale, 1e-4);
+  return 1.0 - min(min(g.x, g.y), 1.0);
+}
+vec3 floorAlbedo(vec3 p, float t) {
+  float width = t * 0.0022;
+  float grid = max(floorGrid(p.xz, 0.5, width) * 0.12, floorGrid(p.xz, 2.0, width) * 0.28);
+  return mix(vec3(0.29, 0.275, 0.26), vec3(0.68, 0.655, 0.62), grid);
+}
+`;
+
 /** ステージの照明（runtime.ts）に合わせた、距離場用のライティング。 */
 const lighting = /* glsl */ `
 vec3 toLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
-const vec3 KEY_DIR = vec3(0.4417, 0.7951, 0.3534);
+const vec3 KEY_DIR = vec3(0.4527, 0.8148, 0.3621);
 const vec3 RIM_DIR = vec3(-0.5970, 0.3980, -0.6965);
-const vec3 SKY = vec3(0.51, 0.66, 1.0);
-const vec3 GROUND = vec3(0.010, 0.013, 0.022);
+const vec3 KEY_COLOR = vec3(1.0, 0.91, 0.79) * 1.7;
+const vec3 RIM_COLOR = vec3(0.81, 0.78, 0.74) * 0.9;
+const vec3 SKY = vec3(0.81, 0.78, 0.74) * 0.9;
+const vec3 GROUND = vec3(0.060, 0.054, 0.048);
 
 float softShadow(vec3 ro, vec3 rd) {
   float result = 1.0;
@@ -60,17 +81,34 @@ vec3 shade(vec3 p, vec3 n, vec3 rd, vec3 albedo, float roughness, float metalnes
   vec3 f0 = mix(vec3(0.04), base, metalness);
   vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
   vec3 diffuseColor = base * (1.0 - metalness);
-  vec3 key = vec3(1.0, 0.91, 0.79) * 1.6;
-  vec3 color = key * nl * shadow * (diffuseColor / 3.14159265 + fresnel * ggx(nh, max(roughness, 0.05)) * 0.25);
-  vec3 hemisphere = mix(GROUND, SKY, 0.5 + 0.5 * n.y) * 0.55;
+  vec3 color = KEY_COLOR * nl * shadow * (diffuseColor / 3.14159265 + fresnel * ggx(nh, max(roughness, 0.05)) * 0.25);
+  vec3 hemisphere = mix(GROUND, SKY, 0.5 + 0.5 * n.y);
   color += hemisphere * diffuseColor / 3.14159265 * ao;
-  color += vec3(0.1, 0.4, 1.0) * 0.9 * max(dot(n, RIM_DIR), 0.0) * diffuseColor / 3.14159265;
+  color += RIM_COLOR * max(dot(n, RIM_DIR), 0.0) * diffuseColor / 3.14159265;
   // 周囲の映り込み（簡易）
   vec3 r = reflect(rd, n);
   vec3 envFresnel = f0 + (1.0 - f0) * pow(1.0 - nv, 5.0);
-  vec3 environment = mix(vec3(0.02, 0.025, 0.035), vec3(0.34, 0.4, 0.52), smoothstep(-0.2, 0.6, r.y));
+  vec3 environment = mix(vec3(0.03, 0.028, 0.026), vec3(0.46, 0.44, 0.41), smoothstep(-0.2, 0.6, r.y));
   color += environment * envFresnel * (1.0 - roughness * 0.85) * ao * mix(0.5, 1.0, metalness);
-  return color;
+  return color * STAGE_LIGHT;
+}
+`;
+
+/** 場面の中の点光源までのあいだに、物体や床があるか（1 = 遮られない）。 */
+const pointShadow = /* glsl */ `
+float pointShadow(vec3 p, vec3 lightPosition) {
+  vec3 toLight = lightPosition - p;
+  float limit = length(toLight);
+  vec3 rd = toLight / limit;
+  float result = 1.0;
+  float t = 0.02;
+  for (int i = 0; i < 32; i++) {
+    float h = sceneDistance(p + rd * t);
+    result = min(result, 8.0 * h / t);
+    t += clamp(h, 0.02, 0.4);
+    if (result < 0.004 || t > limit) break;
+  }
+  return clamp(result, 0.0, 1.0);
 }
 `;
 
@@ -80,7 +118,8 @@ vec3 shade(vec3 p, vec3 n, vec3 rd, vec3 albedo, float roughness, float metalnes
  *   float map(vec3 p)                    … 物体までの距離（床は含めない）
  *   vec4 surface(vec3 p, vec3 n)         … rgb = 色（sRGB）, a = 粗さ
  * options.metalness が true なら float surfaceMetalness(vec3 p) も、
- * options.emission が true なら vec3 emission(vec3 p, vec3 n)（sRGB）も定義する。
+ * options.emission が true なら vec3 emission(vec3 p, vec3 n)（sRGB）も、
+ * options.localLight が true なら vec3 localLight(vec3 p, vec3 n, vec3 base, bool onFloor) も定義する。
  * 深度を書き込むので、通常の three.js の物体と正しく前後関係が付く。
  */
 export function raymarchWorld(
@@ -94,10 +133,19 @@ export function raymarchWorld(
     maxDistance?: number;
     /** 床の高さ。null なら床を描かない。 */
     floor?: number | null;
+    /** 遠くが溶け込む背景の色。studio.background を変えたデモで合わせる。 */
+    background?: string;
     /** 1 未満にすると歩幅を縮めて、厳密でない距離場でも踏み越えにくくする（uniforms.uStepScale で後から変更可）。 */
     stepScale?: number;
     emission?: boolean;
     metalness?: boolean;
+    /**
+     * 場面の中に置いた光源の光（リニア）を、物体と床に足す。base は表面の色（リニア）。
+     * 関数の中で pointShadow(位置, 光源の位置) を呼べる。
+     */
+    localLight?: boolean;
+    /** ステージの照明の強さ。場面の中の光源を主役にするときに弱める。 */
+    stageLight?: number;
     /** 影と遮蔽を調べ始める表面からの距離（厳密でない距離場では大きめにする）。 */
     shadowOffset?: number;
     /** true なら vec3 customNormal(vec3 p) を定義し、物体の法線に使う。 */
@@ -114,6 +162,12 @@ export function raymarchWorld(
     uStepScale: { value: options.stepScale ?? 1 },
     ...options.uniforms,
   };
+  const backdrop = {
+    uBackdropTop: { value: new Color(palette.backgroundTop) },
+    uBackdropBottom: {
+      value: new Color(options.background ?? palette.background),
+    },
+  };
   const matrices = {
     uCameraWorld: { value: new Matrix4() },
     uProjection: { value: new Matrix4() },
@@ -123,6 +177,8 @@ export function raymarchWorld(
     floor === null ? "" : `#define FLOOR_Y ${floor.toFixed(3)}`,
     options.emission ? "#define HAS_EMISSION" : "",
     options.metalness ? "#define HAS_METALNESS" : "",
+    options.localLight ? "#define HAS_LOCAL_LIGHT" : "",
+    `#define STAGE_LIGHT ${(options.stageLight ?? 1).toFixed(3)}`,
     options.stepView ? "#define STEP_VIEW" : "",
     options.customNormal ? "#define CUSTOM_NORMAL" : "",
     `#define MAX_STEPS ${steps}`,
@@ -130,7 +186,12 @@ export function raymarchWorld(
     `#define SHADOW_OFFSET ${(options.shadowOffset ?? 0.01).toFixed(3)}`,
   ].join("\n");
   const material = new ShaderMaterial({
-    uniforms: { ...uniforms, ...options.rawUniforms, ...matrices },
+    uniforms: {
+      ...uniforms,
+      ...options.rawUniforms,
+      ...matrices,
+      ...backdrop,
+    },
     depthWrite: true,
     depthTest: true,
     vertexShader: /* glsl */ `
@@ -146,7 +207,11 @@ export function raymarchWorld(
       uniform mat4 uCameraWorld;
       uniform mat4 uProjection;
       uniform mat4 uProjectionInverse;
+      uniform vec3 uBackdropTop;
+      uniform vec3 uBackdropBottom;
       varying vec2 vNdc;
+      ${floorGlsl}
+      float pointShadow(vec3 p, vec3 lightPosition);
       ${options.functions}
       float sceneDistance(vec3 p) {
         float d = map(p);
@@ -156,6 +221,7 @@ export function raymarchWorld(
         return d;
       }
       ${lighting}
+      ${pointShadow}
       vec3 sceneNormal(vec3 p) {
         const vec2 k = vec2(1.0, -1.0);
         const float e = 0.0012;
@@ -164,11 +230,6 @@ export function raymarchWorld(
           k.yyx * sceneDistance(p + k.yyx * e) +
           k.yxy * sceneDistance(p + k.yxy * e) +
           k.xxx * sceneDistance(p + k.xxx * e));
-      }
-      float floorGrid(vec2 p, float scale, float width) {
-        vec2 coord = p / scale;
-        vec2 g = abs(fract(coord - 0.5) - 0.5) / max(width / scale, 1e-4);
-        return 1.0 - min(min(g.x, g.y), 1.0);
       }
       vec3 stepColor(float x) {
         vec3 c0 = vec3(0.03, 0.04, 0.1);
@@ -214,16 +275,16 @@ export function raymarchWorld(
         vec3 p = ro + rd * t;
         vec3 n = sceneNormal(p);
         vec3 color;
+        float fade = smoothstep(14.0, 34.0, t);
         bool onFloor = false;
         #ifdef FLOOR_Y
         onFloor = p.y - FLOOR_Y <= map(p);
         #endif
+        vec3 albedo;
         if (onFloor) {
-          float width = t * 0.0022;
-          float minor = floorGrid(p.xz, 0.5, width) * 0.12;
-          float major = floorGrid(p.xz, 2.0, width) * 0.28;
-          vec3 albedo = mix(vec3(0.055, 0.07, 0.095), vec3(0.52, 0.58, 0.67), max(minor, major));
+          albedo = floorAlbedo(p, t);
           color = shade(p, n, rd, albedo, 0.9, 0.0);
+          fade = max(fade, smoothstep(${(FLOOR_RADIUS * 0.3).toFixed(1)}, ${FLOOR_RADIUS.toFixed(1)}, length(p.xz)));
         } else {
           #ifdef CUSTOM_NORMAL
           n = customNormal(p);
@@ -233,17 +294,22 @@ export function raymarchWorld(
           #ifdef HAS_METALNESS
           metal = surfaceMetalness(p);
           #endif
-          color = shade(p, n, rd, s.rgb, s.a, metal);
+          albedo = s.rgb;
+          color = shade(p, n, rd, albedo, s.a, metal);
           #ifdef HAS_EMISSION
           color += toLinear(emission(p, n));
           #endif
         }
-        float fog = smoothstep(14.0, 34.0, t);
-        color = mix(color, toLinear(vec3(0.039, 0.059, 0.09)), fog);
+        #ifdef HAS_LOCAL_LIGHT
+        color += localLight(p, n, toLinear(albedo), onFloor);
+        #endif
         vec4 clip = uProjection * viewMatrix * vec4(p, 1.0);
         gl_FragDepth = clamp(clip.z / clip.w * 0.5 + 0.5, 0.0, 1.0);
         gl_FragColor = vec4(color, 1.0);
         #include <tonemapping_fragment>
+        // 背景（runtime.ts の縦のグラデーション）は階調を変えずに描かれるので、同じ色に溶け込ませる
+        vec3 backdrop = mix(uBackdropTop, uBackdropBottom, clamp((0.5 - 0.5 * vNdc.y) / 0.55, 0.0, 1.0));
+        gl_FragColor.rgb = mix(gl_FragColor.rgb, backdrop, fade);
         #include <colorspace_fragment>
       }
     `,

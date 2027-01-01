@@ -15,6 +15,13 @@ import {
 } from "../../post";
 import type { DemoModule } from "../../types";
 
+const captions = {
+  off: "細い柵や電線は、画素の中心に当たるかどうかで途切れる。カメラが動くと、途切れる場所が変わってちらつく。",
+  taa: "投影を毎フレーム 1 画素より小さくずらして描き、前の結果と混ぜる。細い線の途切れとちらつきが消える。",
+  noclamp:
+    "前の結果の色を制限しないと、動くドローンや、柵の向こうで見え隠れするネオンに残像が残る。",
+} as const;
+
 const modes = { off: 0, taa: 1, noclamp: 2 } as const;
 type Mode = keyof typeof modes;
 const isMode = (value: unknown): value is Mode =>
@@ -36,7 +43,7 @@ function halton(index: number, base: number) {
 export const demo: DemoModule = {
   alt: "細い柵や電線のギザギザとちらつきを、過去のフレームを使って消す時間方向アンチエイリアス（TAA）のデモ。毎フレーム、カメラの投影を 1 画素より小さくずらして描き、前のフレームまでの結果と少しずつ混ぜると、何枚ものずらした画像を平均したのと同じになり、輪郭がなめらかになる。動く物が残像になるのを防ぐため、過去の色を周囲の色の範囲に制限する。",
   camera: { position: [1.2, 1.7, 6.8], target: [0, 1.6, -4] },
-  studio: { background: "#07090f" },
+  studio: { background: "#07090f", floor: false },
   controls: [
     {
       type: "select",
@@ -97,7 +104,10 @@ export const demo: DemoModule = {
     }
     scene.add(rods, rails, wires);
 
-    const colorTarget = screenTarget(context, { depth: true });
+    const colorTarget = screenTarget(context, {
+      depth: true,
+      antialias: false,
+    });
     const history: [WebGLRenderTarget, WebGLRenderTarget] = [
       screenTarget(context),
       screenTarget(context),
@@ -132,6 +142,8 @@ export const demo: DemoModule = {
           uniform float uClamp;
           uniform float uReset;
           varying vec2 vUv;
+          // 明るい画素ほど小さい重みにして、ネオンの縁で暗い側が負けるのを防ぐ
+          float evenWeight(vec3 c) { return 1.0 / (1.0 + max(c.r, max(c.g, c.b))); }
           void main() {
             vec3 current = texture2D(uCurrent, vUv).rgb;
             // 深度から位置を戻し、前のフレームではどこに映っていたかを求める（再投影）
@@ -156,7 +168,9 @@ export const demo: DemoModule = {
               }
               past = clamp(past, low, high);
             }
-            gl_FragColor = vec4(mix(past, current, uBlend), 1.0);
+            float pastWeight = (1.0 - uBlend) * evenWeight(past);
+            float currentWeight = uBlend * evenWeight(current);
+            gl_FragColor = vec4((past * pastWeight + current * currentWeight) / (pastWeight + currentWeight), 1.0);
           }
         `,
       })
@@ -237,7 +251,7 @@ export const demo: DemoModule = {
     return {
       update({ dt }) {
         time += dt;
-        showcase.update(time, 1.2);
+        showcase.update(time, time * 1.2);
         const next: Mode = isMode(params["mode"]) ? params["mode"] : "taa";
         if (next !== mode) {
           mode = next;
@@ -250,13 +264,7 @@ export const demo: DemoModule = {
           camera.position.x = 1.2 + Math.sin(sway * 0.5) * 1.2;
           camera.lookAt(0, 1.6, -4);
         }
-        context.caption(
-          mode === "off"
-            ? "アンチエイリアスなし：細い柵や電線は、画素の中心に当たるかどうかでギザギザに途切れ、カメラが動くとちらつく。"
-            : mode === "noclamp"
-              ? "過去の色を制限しないと、動くドローンや柵の後ろに残像（ゴースト）が尾を引く。"
-              : "毎フレーム投影を 1 画素より小さくずらして描き、前のフレームまでの結果と混ぜる。細い線の途切れやちらつきが消え、動く物の残像も色の制限で抑えられる。"
-        );
+        context.caption(captions[mode]);
       },
     };
   },

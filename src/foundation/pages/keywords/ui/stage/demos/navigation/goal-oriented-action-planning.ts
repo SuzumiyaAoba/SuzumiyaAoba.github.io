@@ -1,502 +1,535 @@
-import {
-  BoxGeometry,
-  ConeGeometry,
-  CylinderGeometry,
-  Group,
-  Mesh,
-  PointLight,
-  Vector3,
-} from "three";
-import { arenaMap, at, diagramPanel, npc, svg } from "../../arena";
-import { marker, palette, standard } from "../../kit";
-import { MinHeap, gridView } from "../../navgrid";
-import type { DemoModule } from "../../types";
+import type { Vector3 } from "three";
+import { campsite, PLACES } from "../../campsite";
+import type { Place } from "../../campsite";
+import { diagramPanel, svg } from "../../diagram";
+import { palette } from "../../kit";
+import { crouchLegs, mannequin } from "../../mannequin";
+import type { Mannequin } from "../../mannequin";
+import { floorRing, MinHeap, walker } from "../../navgrid";
+import { stackTags } from "../../tags";
+import type { DemoContext, DemoModule } from "../../types";
+import { reserveRight } from "../../widgets";
 
-const HAS_AXE = 1;
-const AXE_ON_RACK = 2;
-const HAS_WOOD = 4;
-const FIRE = 8;
-const HAS_MONEY = 16;
-const GOAL = FIRE;
+/** 世界の状態。1 つの事実を 1 ビットで表す。 */
+const FACTS = {
+  axeThere: { bit: 1, name: "斧が切り株にある" },
+  hasAxe: { bit: 2, name: "斧を持っている" },
+  hasWood: { bit: 4, name: "薪を持っている" },
+  hasMoney: { bit: 8, name: "お金を持っている" },
+  fire: { bit: 16, name: "火がある" },
+} as const;
+type Fact = keyof typeof FACTS;
+const FACT_KEYS = [
+  "axeThere",
+  "hasAxe",
+  "hasWood",
+  "hasMoney",
+  "fire",
+] as const;
+const GOAL: Fact = "fire";
 
-type Place = "rack" | "forest" | "branches" | "shop" | "camp";
+const holds = (state: number, fact: Fact) => (state & FACTS[fact].bit) !== 0;
+const withFact = (state: number, fact: Fact, value: boolean) => {
+  const { bit } = FACTS[fact];
+  const cleared = state & ~bit;
+  return cleared + (value ? bit : 0);
+};
+
 type Action = {
-  key: string;
   name: string;
   place: Place;
-  cost: number;
-  /** 前提：これらのビットが立っていること。 */
-  need: number;
-  /** 前提：これらのビットが立っていないこと。 */
-  without: number;
-  add: number;
-  remove: number;
+  /** 作業にかかる時間（秒）。これがコストになる。 */
+  seconds: number;
+  /** 前提と効果。書いていない事実は、問わない・変えない。 */
+  needs: Partial<Record<Fact, boolean>>;
+  effects: Partial<Record<Fact, boolean>>;
+  pose: "crouch" | "chop" | "serve";
 };
 
 const ACTIONS: readonly Action[] = [
   {
-    key: "pick",
     name: "斧を拾う",
-    place: "rack",
-    cost: 1,
-    need: AXE_ON_RACK,
-    without: HAS_AXE,
-    add: HAS_AXE,
-    remove: AXE_ON_RACK,
+    place: "stump",
+    seconds: 1,
+    needs: { axeThere: true, hasAxe: false },
+    effects: { axeThere: false, hasAxe: true },
+    pose: "crouch",
   },
   {
-    key: "chop",
     name: "木を切る",
     place: "forest",
-    cost: 2,
-    need: HAS_AXE,
-    without: HAS_WOOD,
-    add: HAS_WOOD,
-    remove: 0,
+    seconds: 3,
+    needs: { hasAxe: true, hasWood: false },
+    effects: { hasWood: true },
+    pose: "chop",
   },
   {
-    key: "gather",
     name: "枝を集める",
     place: "branches",
-    cost: 12,
-    need: 0,
-    without: HAS_WOOD,
-    add: HAS_WOOD,
-    remove: 0,
+    seconds: 10,
+    needs: { hasWood: false },
+    effects: { hasWood: true },
+    pose: "crouch",
   },
   {
-    key: "buy",
+    name: "店を手伝う",
+    place: "shop",
+    seconds: 8,
+    needs: { hasMoney: false },
+    effects: { hasMoney: true },
+    pose: "serve",
+  },
+  {
     name: "薪を買う",
     place: "shop",
-    cost: 2,
-    need: HAS_MONEY,
-    without: HAS_WOOD,
-    add: HAS_WOOD,
-    remove: HAS_MONEY,
+    seconds: 1,
+    needs: { hasMoney: true, hasWood: false },
+    effects: { hasMoney: false, hasWood: true },
+    pose: "serve",
   },
   {
-    key: "light",
     name: "火を起こす",
     place: "camp",
-    cost: 1,
-    need: HAS_WOOD,
-    without: FIRE,
-    add: FIRE,
-    remove: HAS_WOOD,
+    seconds: 1.5,
+    needs: { hasWood: true, fire: false },
+    effects: { hasWood: false, fire: true },
+    pose: "crouch",
   },
 ];
 
-const usable = (action: Action, facts: number) =>
-  (facts & action.need) === action.need && (facts & action.without) === 0;
-/** a に b のビットを立てる。 */
-const withBits = (a: number, b: number) => a ^ (b & ~a);
-const apply = (action: Action, facts: number) =>
-  withBits(facts, action.add) & ~action.remove;
-const unsatisfied = (facts: number) => ((facts & GOAL) === GOAL ? 0 : 1);
+const WALK_SPEED = 1.7;
+/** 火が燃えている時間（秒）。消えると、目標がまた満たされなくなる。 */
+const BURN_TIME = 6;
+/** 見積もりに使う、行動 1 つのコストの下限。 */
+const CHEAPEST = Math.min(...ACTIONS.map(({ seconds }) => seconds));
 
-type Plan = { actions: Action[]; cost: number };
+const usable = ({ needs }: Action, state: number) =>
+  FACT_KEYS.every(
+    (fact) => needs[fact] === undefined || needs[fact] === holds(state, fact)
+  );
+const apply = ({ effects }: Action, state: number) => {
+  let next = state;
+  for (const fact of FACT_KEYS) {
+    const value = effects[fact];
+    if (value !== undefined) {
+      next = withFact(next, fact, value);
+    }
+  }
+  return next;
+};
+const walkTime = (from: Vector3, to: Vector3) =>
+  from.distanceTo(to) / WALK_SPEED;
+
+type Step = { action: Action; walk: number; cost: number };
+type Plan = { steps: readonly Step[]; cost: number };
+
+/** 表に書く、行動の順番と名前。 */
+const titleOf = (step: Step | undefined, index: number) =>
+  step ? `${index + 1}. ${step.action.name}` : "";
+/** 表に書く、移動のコストと作業のコスト。 */
+const priceOf = (step: Step | undefined) =>
+  step
+    ? `${(step.cost - step.action.seconds).toFixed(1)}＋${step.action.seconds.toFixed(1)}`
+    : "";
+
+const costOf = (action: Action, from: Vector3, weight: number): Step => {
+  const walk = walkTime(from, PLACES[action.place]);
+  return { action, walk, cost: walk * weight + action.seconds };
+};
 
 /**
- * 前向きの A*：状態（事実のビットと、いる場所）から、使える行動を試して目標の状態を探す。
- * コスト = 行動の手間 + 移動距離 × moveWeight。見積もり h = 満たしていない目標の数。
+ * 世界の状態をノード、行動を辺とみなした A*。
+ * 満たしていない目標が残っていれば、あと 1 つは行動が要る、というのが見積もり h。
  */
-function planFor(
-  facts: number,
-  start: Vector3,
-  places: Record<Place, Vector3>,
-  moveWeight: number
-) {
-  type Node = { facts: number; at: Vector3; g: number; plan: Action[] };
-  const nodes: Node[] = [{ facts, at: start, g: 0, plan: [] }];
-  const heap = new MinHeap();
-  heap.push(0, unsatisfied(facts));
+function makePlan(state: number, from: Vector3, weight: number) {
+  type Node = { state: number; at: Vector3; plan: Plan };
+  const nodes: Node[] = [{ state, at: from, plan: { steps: [], cost: 0 } }];
+  const open = new MinHeap();
+  open.push(0, 0);
   const best = new Map<string, number>();
   let expanded = 0;
-  while (heap.size > 0) {
-    const index = heap.pop();
-    const node = index === undefined ? undefined : nodes[index];
+  /** 手順に行動を 1 つ足す。同じ状態へもっと安く着く手順があれば、候補に加えない。 */
+  const extend = (node: Node, action: Action) => {
+    const step = costOf(action, node.at, weight);
+    const cost = node.plan.cost + step.cost;
+    const next = apply(action, node.state);
+    const key = `${next}@${action.place}`;
+    if (cost >= (best.get(key) ?? Number.POSITIVE_INFINITY)) {
+      return;
+    }
+    best.set(key, cost);
+    const guess = holds(next, GOAL) ? 0 : CHEAPEST;
+    open.push(nodes.length, cost + guess);
+    nodes.push({
+      state: next,
+      at: PLACES[action.place],
+      plan: { steps: [...node.plan.steps, step], cost },
+    });
+  };
+  for (let index = open.pop(); index !== undefined; index = open.pop()) {
+    const node = nodes[index];
     if (!node) {
-      continue;
+      break;
     }
     expanded++;
-    if (unsatisfied(node.facts) === 0) {
-      return { plan: { actions: node.plan, cost: node.g }, expanded };
+    if (holds(node.state, GOAL)) {
+      return { plan: node.plan, expanded };
     }
-    for (const action of ACTIONS) {
-      if (!usable(action, node.facts)) {
-        continue;
-      }
-      const place = places[action.place];
-      const g = node.g + action.cost + node.at.distanceTo(place) * moveWeight;
-      const nextFacts = apply(action, node.facts);
-      const key = `${nextFacts}|${action.place}`;
-      if (g >= (best.get(key) ?? Number.POSITIVE_INFINITY)) {
-        continue;
-      }
-      best.set(key, g);
-      nodes.push({
-        facts: nextFacts,
-        at: place,
-        g,
-        plan: [...node.plan, action],
-      });
-      heap.push(nodes.length - 1, g + unsatisfied(nextFacts));
+    for (const action of ACTIONS.filter((one) => usable(one, node.state))) {
+      extend(node, action);
     }
   }
   return { plan: null, expanded };
 }
 
-/** 比較用：目標に届く手順を全部数え上げ、コストの安い順に並べる。 */
-function allPlans(
-  facts: number,
-  start: Vector3,
-  places: Record<Place, Vector3>,
-  moveWeight: number
-) {
+const reaches = (state: number, steps: readonly Step[]) => {
+  let current = state;
+  for (const { action } of steps) {
+    if (!usable(action, current)) {
+      return false;
+    }
+    current = apply(action, current);
+  }
+  return holds(current, GOAL);
+};
+
+/** 比べるために、目標へ届く手順を全部数え上げる。むだな行動を含む手順は除く。 */
+function allPlans(state: number, from: Vector3, weight: number) {
   const plans: Plan[] = [];
-  const visit = (
-    current: number,
-    from: Vector3,
-    cost: number,
-    list: Action[]
-  ) => {
-    if (unsatisfied(current) === 0) {
-      plans.push({ actions: list, cost });
+  const visit = (current: number, at: Vector3, { steps, cost }: Plan) => {
+    if (holds(current, GOAL)) {
+      plans.push({ steps, cost });
       return;
     }
-    if (list.length >= 4) {
+    if (steps.length === ACTIONS.length) {
       return;
     }
     for (const action of ACTIONS) {
       if (usable(action, current)) {
-        const place = places[action.place];
-        visit(
-          apply(action, current),
-          place,
-          cost + action.cost + from.distanceTo(place) * moveWeight,
-          [...list, action]
-        );
+        const step = costOf(action, at, weight);
+        visit(apply(action, current), PLACES[action.place], {
+          steps: [...steps, step],
+          cost: cost + step.cost,
+        });
       }
     }
   };
-  visit(facts, start, 0, []);
-  // 1 つ抜いても目標に届く手順（むだな行動を含む）は候補から外す
-  const reaches = (list: readonly Action[]) => {
-    let current = facts;
-    for (const action of list) {
-      if (!usable(action, current)) {
-        return false;
-      }
-      current = apply(action, current);
-    }
-    return unsatisfied(current) === 0;
-  };
+  visit(state, from, { steps: [], cost: 0 });
   return plans
     .filter(
-      (candidate) =>
-        !candidate.actions.some((_, i) =>
-          reaches(candidate.actions.filter((__, k) => k !== i))
+      ({ steps }) =>
+        !steps.some((_, skipped) =>
+          reaches(
+            state,
+            steps.filter((__, index) => index !== skipped)
+          )
         )
     )
     .toSorted((a, b) => a.cost - b.cost);
 }
 
+const namesOf = ({ steps }: Plan) =>
+  steps.map(({ action }) => action.name).join(" → ");
+
+const PANEL_WIDTH = 336;
+const DIM = "#6b6660";
+
+/** 世界の状態、選んだ手順、ほかの手順を並べた図。 */
+function planPanel(context: DemoContext) {
+  const { root } = diagramPanel(context, {
+    title: "目標「火がある」への計画",
+    width: PANEL_WIDTH,
+    height: 236,
+    rem: 21,
+  });
+  const text = (x: number, y: number, size: number, anchor = "start") => {
+    const element = svg("text", {
+      x,
+      y,
+      "font-size": size,
+      "text-anchor": anchor,
+      fill: palette.ink,
+    });
+    root.append(element);
+    return element;
+  };
+  const heading = (y: number, content: string) => {
+    const element = text(0, y, 11);
+    element.textContent = content;
+    element.setAttribute("fill", palette.muted);
+  };
+  heading(12, "世界の状態");
+  const facts = FACT_KEYS.map((fact, index) => {
+    const x = [0, 124, 230][index % 3] ?? 0;
+    const y = 20 + Math.floor(index / 3) * 19;
+    const box = svg("rect", { x: x + 0.5, y: y + 0.5, width: 11, height: 11 });
+    root.append(box);
+    const label = text(x + 17, y + 10.5, 12);
+    label.textContent = FACTS[fact].name;
+    return { fact, box, label };
+  });
+  heading(80, "選んだ手順（移動＋作業のコスト）");
+  const steps = [0, 1, 2, 3].map((index) => {
+    const y = 88 + index * 19;
+    const band = svg("rect", {
+      x: 0,
+      y,
+      width: PANEL_WIDTH,
+      height: 17,
+      rx: 3,
+      fill: palette.amber,
+      "fill-opacity": 0.22,
+    });
+    root.append(band);
+    return {
+      band,
+      name: text(6, y + 13, 13),
+      cost: text(PANEL_WIDTH - 6, y + 13, 12, "end"),
+    };
+  });
+  heading(184, "手順の比較（コストの合計）");
+  const plans = [0, 1, 2].map((index) => ({
+    name: text(6, 200 + index * 16, 11.5),
+    cost: text(PANEL_WIDTH - 6, 200 + index * 16, 12, "end"),
+  }));
+
+  const paint = (state: number, plan: Plan | null, current: number) => {
+    for (const { fact, box, label } of facts) {
+      const on = holds(state, fact);
+      const color = fact === GOAL ? palette.amber : palette.lime;
+      box.setAttribute("fill", on ? color : "none");
+      box.setAttribute("stroke", on ? color : DIM);
+      label.setAttribute("fill", on ? palette.ink : DIM);
+    }
+    for (const [index, { band, name, cost }] of steps.entries()) {
+      const step = plan?.steps[index];
+      const isCurrent = step !== undefined && index === current;
+      band.setAttribute("visibility", isCurrent ? "visible" : "hidden");
+      const color = index < current ? DIM : palette.ink;
+      name.setAttribute("fill", color);
+      cost.setAttribute("fill", color);
+      name.textContent = titleOf(step, index);
+      cost.textContent = priceOf(step);
+    }
+  };
+  const compare = (candidates: readonly Plan[]) => {
+    for (const [index, { name, cost }] of plans.entries()) {
+      const plan = candidates[index];
+      const color = index === 0 ? palette.lime : palette.muted;
+      name.textContent = plan ? namesOf(plan) : "";
+      cost.textContent = plan ? plan.cost.toFixed(1) : "";
+      name.setAttribute("fill", color);
+      cost.setAttribute("fill", color);
+    }
+  };
+  return { paint, compare };
+}
+
+/** 作業中の姿勢。 */
+function work(man: Mannequin, pose: Action["pose"], time: number) {
+  const arms = [man.upperArm.L, man.upperArm.R];
+  if (pose === "chop") {
+    for (const arm of arms) {
+      arm.rotation.x = -1.5 + Math.sin(time * 6) * 0.9;
+    }
+    return;
+  }
+  if (pose === "crouch") {
+    crouchLegs(man, 0.34);
+    man.spine.rotation.x = 0.5;
+  }
+  for (const [index, arm] of arms.entries()) {
+    arm.rotation.x = -0.9 + Math.sin(time * 7 + index * Math.PI) * 0.35;
+  }
+}
+
 export const demo: DemoModule = {
-  alt: "目標から逆算して行動の手順を組み立てる GOAP（目標指向の行動計画）のデモ。村人の目標は「火がある」。行動には、前提（斧を持っている、薪を持っている、お金がある）と効果があり、手間（コスト）と移動距離の合計が最も小さくなる手順を A* で探す。斧が置き場にあれば「斧を拾う → 木を切る → 火を起こす」、お金があれば「薪を買う → 火を起こす」、どちらもなければ時間のかかる「枝を集める」を選ぶ。途中で世界の状態が変わると、計画を立て直す。",
-  camera: { position: [0, 10.5, 7.5], target: [0, 0, 0.4], fov: 42 },
+  alt: "目標と行動の一覧から、手順を自動で組み立てる GOAP のデモ。野営地の村人の目標は「火がある」。行動には、前提（斧を持っている、薪を持っている、お金を持っている）と効果があり、移動と作業の時間の合計が最も小さい手順を A* で探す。斧があれば「斧を拾う、木を切る、火を起こす」、お金があれば「薪を買う、火を起こす」と、同じ行動の一覧から別の手順ができる。途中で状態が変わると、その場から計画し直す。",
+  camera: { position: [0, 8.6, 7.4], target: [0, 0, 0.2], fov: 38 },
   controls: [
-    {
-      type: "toggle",
-      key: "axe",
-      label: "斧が置き場にある",
-      value: true,
-    },
-    {
-      type: "toggle",
-      key: "money",
-      label: "お金を持っている",
-      value: false,
-    },
+    { type: "toggle", key: "axe", label: "斧がある", value: true },
+    { type: "toggle", key: "money", label: "お金を持っている", value: false },
     {
       type: "range",
-      key: "move",
-      label: "移動距離の重み（1 m あたりのコスト）",
+      key: "weight",
+      label: "移動のコストの倍率",
       min: 0,
-      max: 1.5,
-      step: 0.05,
-      value: 0.5,
+      max: 3,
+      step: 0.1,
+      value: 1,
     },
+    { type: "button", key: "douse", label: "火を消す" },
   ],
   legend: [
-    { color: palette.amber, label: "実行中の行動" },
-    { color: palette.lime, label: "選ばれた計画" },
-    { color: palette.muted, label: "ほかの候補（コストが高い）" },
+    { color: palette.amber, label: "村人と、実行中の行動" },
+    { color: palette.lime, label: "成り立っている事実・選んだ手順" },
+    { color: palette.muted, label: "ほかの手順" },
   ],
+  hint: "行動の途中で「斧がある」を切り替えると、その場で計画し直します。",
   setup(context) {
-    const { scene, params } = context;
-    const map = arenaMap();
-    const view = gridView(map, { wallHeight: 0.6 });
-    scene.add(view);
-    const places: Record<Place, Vector3> = {
-      rack: at(map, 3, 2),
-      forest: at(map, 24, 3),
-      branches: at(map, 5, 13),
-      shop: at(map, 24, 12),
-      camp: at(map, 13, 10),
-    };
-    const names: Record<Place, string> = {
-      rack: "斧置き場",
-      forest: "森",
-      branches: "枝の落ちている所",
-      shop: "薪の店",
-      camp: "焚き火",
-    };
-    for (const key of Object.keys(names).filter(
-      (k): k is Place => k in places
-    )) {
-      const position = places[key];
-      const label = context.label(names[key], {
-        tone: "muted",
-      });
-      label.position.copy(position).setY(0.9);
+    const { scene, params, camera } = context;
+    reserveRight(context, camera.fov, 370);
+    const site = campsite();
+    const man = mannequin({ accent: palette.amber });
+    const villager = walker(man, { speed: WALK_SPEED });
+    man.hand.R.add(site.heldAxe);
+    man.chest.add(site.bundle);
+    const ring = floorRing(palette.amber, 0.26);
+    const tag = context.label("", { color: palette.amber });
+    scene.add(site.group, man.root, ring, tag);
+    const places = (
+      [
+        ["stump", "切り株"],
+        ["forest", "森"],
+        ["branches", "落ちた枝"],
+        ["shop", "薪の店"],
+      ] as const
+    ).map(([place, name]) => {
+      const label = context.label(name, { tone: "muted" });
+      label.position.copy(PLACES[place]).setY(0);
+      label.position.z += 0.55;
       scene.add(label);
-    }
-    const wood = standard("#8a6240", { roughness: 0.8 });
-    const leaves = standard("#2f6b3e", { roughness: 0.8 });
-    for (const [dx, dz] of [
-      [0, 0],
-      [0.6, 0.4],
-      [-0.5, 0.5],
-      [0.4, -0.5],
-      [-0.4, -0.4],
-    ] as const) {
-      const tree = new Group();
-      const trunk = new Mesh(new CylinderGeometry(0.06, 0.08, 0.4), wood);
-      trunk.position.y = 0.2;
-      const crown = new Mesh(new ConeGeometry(0.28, 0.8, 10), leaves);
-      crown.position.y = 0.75;
-      crown.castShadow = true;
-      tree.add(trunk, crown);
-      tree.position.copy(places.forest).add(new Vector3(dx, 0, dz - 0.9));
-      scene.add(tree);
-    }
-    for (let k = 0; k < 6; k++) {
-      const stick = new Mesh(new CylinderGeometry(0.02, 0.02, 0.5), wood);
-      stick.rotation.z = Math.PI / 2;
-      stick.rotation.y = k * 1.1;
-      stick.position
-        .copy(places.branches)
-        .add(new Vector3(Math.cos(k * 2) * 0.5, 0.03, Math.sin(k * 2) * 0.5));
-      scene.add(stick);
-    }
-    const shop = new Mesh(new BoxGeometry(0.9, 0.5, 0.5), standard("#7a5a3a"));
-    shop.position.copy(places.shop).add(new Vector3(0, 0.25, -0.5));
-    scene.add(shop);
-    const rack = new Mesh(new BoxGeometry(0.6, 0.35, 0.2), wood);
-    rack.position.copy(places.rack).add(new Vector3(0, 0.17, -0.45));
-    scene.add(rack);
-    const axe = new Group();
-    const handleMesh = new Mesh(new CylinderGeometry(0.02, 0.02, 0.5), wood);
-    const head = new Mesh(
-      new BoxGeometry(0.14, 0.1, 0.03),
-      standard("#d6d1c8", { metalness: 0.7 })
-    );
-    head.position.set(0.06, 0.22, 0);
-    axe.add(handleMesh, head);
-    scene.add(axe);
-    const bundle = new Mesh(new CylinderGeometry(0.1, 0.1, 0.35, 8), wood);
-    bundle.rotation.z = Math.PI / 2;
-    scene.add(bundle);
-    const logs = new Mesh(new CylinderGeometry(0.25, 0.3, 0.12, 8), wood);
-    logs.position.copy(places.camp).setY(0.06);
-    scene.add(logs);
-    const flame = marker(palette.amber, 0.22);
-    flame.position.copy(places.camp).setY(0.35);
-    const light = new PointLight(palette.amber, 0, 5);
-    light.position.copy(places.camp).setY(0.8);
-    scene.add(flame, light);
-
-    const villager = npc(context, map, {
-      accent: palette.amber,
-      fov: 0.01,
-      range: 0.01,
+      return label;
     });
-    villager.cone.visible = false;
-    villager.root.position.copy(places.camp).add(new Vector3(1, 0, 1));
+    const settleTags = stackTags(context, [tag], places);
+    const panel = planPanel(context);
 
-    const { root } = diagramPanel(context, {
-      title: "目標「火がある」への計画（A*）",
-      width: 330,
-      height: 150,
-      rem: 18,
-    });
-    const rows = Array.from({ length: 6 }, (_, i) => {
-      const text = svg("text", {
-        x: 8,
-        y: 18 + i * 23,
-        fill: "#e9e5df",
-        "font-size": 11,
-      });
-      root.append(text);
-      return text;
-    });
-
-    let facts = withBits(HAS_MONEY, AXE_ON_RACK);
-    let plan: Action[] = [];
-    let alternatives: Plan[] = [];
+    let state = 0;
+    let plan: Plan | null = null;
     let expanded = 0;
-    let step = 0;
-    let working = 0;
+    let current = 0;
+    /** 今の行動の作業を始めてからの時間。歩いている間は 0。 */
+    let worked = 0;
     let burning = 0;
-    let signature = "";
+    let settings = "";
+    let now = 0;
+    let replannedAt = Number.NEGATIVE_INFINITY;
+    villager.setPath([PLACES.camp]);
 
-    const worldFacts = () => {
-      let next = facts & ~withBits(AXE_ON_RACK, HAS_MONEY);
-      if (params["axe"] === true && (facts & HAS_AXE) === 0) {
-        next = withBits(next, AXE_ON_RACK);
-      }
-      if (params["money"] === true) {
-        next = withBits(next, HAS_MONEY);
-      }
-      return next;
+    const setState = (fact: Fact, value: boolean) => {
+      state = withFact(state, fact, value);
+    };
+    const headTo = (step: Step | undefined) => {
+      worked = 0;
+      villager.setPath(
+        step
+          ? [villager.position.clone(), PLACES[step.action.place]]
+          : [villager.position.clone()]
+      );
     };
     const replan = () => {
-      facts = worldFacts();
-      const weight = Number(params["move"]);
-      const found = planFor(facts, villager.position, places, weight);
-      plan = found.plan?.actions ?? [];
-      ({ expanded } = found);
-      alternatives = allPlans(facts, villager.position, places, weight);
-      step = 0;
-      working = 0;
-      villager.stop();
-      const chosen = plan.map((a) => a.name).join(" → ");
-      const lines = [
-        `選んだ計画：${chosen || "なし"}`,
-        `調べた状態の数：${expanded}`,
-        "候補（コストの安い順）：",
-        ...alternatives
-          .slice(0, 3)
-          .map(
-            (candidate) =>
-              `${candidate.actions.map((a) => a.name).join(" → ")}　${candidate.cost.toFixed(1)}`
-          ),
-      ];
-      for (const [i, row] of rows.entries()) {
-        row.textContent = lines[i] ?? "";
-        row.setAttribute(
-          "fill",
-          i === 0
-            ? palette.lime
-            : i >= 3
-              ? i === 3
-                ? "#e9e5df"
-                : "#a39e96"
-              : "#a39e96"
-        );
+      const weight = Number(params["weight"]);
+      const found = makePlan(state, villager.position, weight);
+      ({ plan, expanded } = found);
+      current = 0;
+      headTo(plan?.steps[0]);
+      panel.compare(allPlans(state, villager.position, weight));
+    };
+    /** 設定の「斧がある」「お金を持っている」を、世界の状態に反映する。 */
+    const readSettings = () => {
+      const hasAxe = params["axe"] === true;
+      setState("hasAxe", hasAxe && holds(state, "hasAxe"));
+      setState("axeThere", hasAxe && !holds(state, "hasAxe"));
+      setState("hasMoney", params["money"] === true);
+    };
+    const settingsNow = () =>
+      [params["axe"], params["money"], params["weight"]].join("|");
+    const extinguish = () => {
+      setState("fire", false);
+      burning = 0;
+      replan();
+    };
+
+    const finish = (action: Action) => {
+      state = apply(action, state);
+      if (holds(state, "hasMoney") !== (params["money"] === true)) {
+        context.setParam("money", holds(state, "hasMoney"));
+        settings = settingsNow();
       }
+      current++;
+      headTo(plan?.steps[current]);
+    };
+    const act = (dt: number) => {
+      const action = plan?.steps[current]?.action;
+      if (!action) {
+        villager.update(dt);
+        return;
+      }
+      if (!usable(action, state)) {
+        replan();
+        return;
+      }
+      const { done } = villager.update(dt);
+      if (!done) {
+        return;
+      }
+      worked += dt;
+      work(man, action.pose, worked);
+      if (worked >= action.seconds) {
+        finish(action);
+      }
+    };
+
+    const describe = (action: Action | undefined) => {
+      if (now - replannedAt < 2.5) {
+        return "世界の状態かコストが変わったので、今いる所から計画し直した。";
+      }
+      if (holds(state, GOAL)) {
+        return `目標を満たした。火は ${BURN_TIME} 秒で消え、目標がまた満たされなくなるので、今の状態から計画し直す。`;
+      }
+      if (!action) {
+        return "目標に届く手順がない。";
+      }
+      const listOf = (facts: Action["needs"], value: boolean) =>
+        FACT_KEYS.filter((fact) => facts[fact] === value)
+          .map((fact) => `「${FACTS[fact].name}」`)
+          .join("と");
+      const needs = listOf(action.needs, true);
+      return `${action.name}：前提は${needs || "なし"}。終えると${listOf(action.effects, true)}が成り立つ。`;
     };
 
     return {
-      update({ dt, time }) {
-        const next = `${String(params["axe"])}|${String(params["money"])}|${String(params["move"])}`;
-        if (next !== signature) {
-          signature = next;
+      update({ time, dt }) {
+        now += dt;
+        if (settingsNow() !== settings) {
+          replannedAt = settings === "" ? replannedAt : now;
+          settings = settingsNow();
+          readSettings();
           replan();
         }
-        const fireLit = (facts & FIRE) !== 0;
-        if (fireLit) {
+        if (holds(state, GOAL)) {
           burning += dt;
-          villager.update(dt);
-          if (burning > 4) {
-            // 火が消えたら、目標がまた満たされなくなるので計画し直す
-            burning = 0;
-            facts &= ~FIRE;
-            replan();
+          villager.update(0);
+          if (burning > BURN_TIME) {
+            extinguish();
           }
         } else {
-          const action = plan[step];
-          executePlannedAction(action, dt, time);
+          act(dt);
         }
-        // 見た目：斧・薪・火
-        const holding = (facts & HAS_AXE) !== 0;
-        if (holding) {
-          villager.man.hand.R.getWorldPosition(axe.position);
-          axe.rotation.set(0, villager.root.rotation.y, 0.4);
-        } else {
-          axe.position.copy(places.rack).add(new Vector3(0, 0.45, -0.45));
-          axe.rotation.set(0, 0, 0);
-        }
-        axe.visible = holding || params["axe"] === true;
-        bundle.visible = (facts & HAS_WOOD) !== 0;
-        villager.man.chest.getWorldPosition(bundle.position);
-        const lit = (facts & FIRE) !== 0;
-        flame.visible = lit;
-        flame.scale.setScalar(1 + Math.sin(time * 17) * 0.12);
-        light.intensity = lit ? 6 + Math.sin(time * 23) * 1.5 : 0;
-        const action = plan[step];
+
+        const action = plan?.steps[current]?.action;
+        const lit = holds(state, GOAL);
+        site.stuckAxe.visible = holds(state, "axeThere");
+        site.heldAxe.visible = holds(state, "hasAxe");
+        site.bundle.visible = holds(state, "hasWood");
+        site.showFire(action?.place === "camp" && worked > 0, lit, time);
+        ring.position.copy(villager.position);
+        tag.position.copy(villager.position).setY(1.25);
+        tag.setText(lit ? "火に当たる" : (action?.name ?? ""));
+        settleTags(dt);
+        panel.paint(state, plan, current);
+        context.readout("調べた状態", String(expanded));
         context.readout(
-          "今の行動",
-          lit ? "火に当たる" : action ? action.name : "—"
+          "見積もりの時間",
+          `${(plan?.steps ?? []).reduce((sum, { walk, action: { seconds } }) => sum + walk + seconds, 0).toFixed(1)} 秒`
         );
-        context.readout(
-          "持ち物",
-          [
-            (facts & HAS_AXE) === 0 ? "" : "斧",
-            (facts & HAS_WOOD) === 0 ? "" : "薪",
-            (facts & HAS_MONEY) === 0 ? "" : "お金",
-          ]
-            .filter(Boolean)
-            .join("・") || "なし"
-        );
-        context.caption(
-          lit
-            ? "目標「火がある」を達成した。しばらくすると火が消え、目標がまた満たされなくなるので、今いる場所から新しく計画を立てる。"
-            : "行動ごとに「前提」と「効果」を書いておくだけで、手順は A* が組み立てる。斧やお金の有無を切り替えると、別の手順が選ばれる。実行中に前提が崩れたら（斧を取り上げるなど）、その場で計画し直す。"
-        );
+        context.caption(describe(action));
       },
-      dispose() {
-        view.dispose();
+      action(key) {
+        if (key === "douse" && holds(state, GOAL)) {
+          extinguish();
+        }
       },
     };
-
-    function executePlannedAction(
-      action: Action | undefined,
-      dt: number,
-      time: number
-    ) {
-      if (action) {
-        if (
-          !usable(
-            action,
-            withBits(worldFacts(), facts & withBits(HAS_AXE, HAS_WOOD))
-          )
-        ) {
-          // 前提が崩れた（斧がなくなった、お金を失った）ので計画し直す
-          replan();
-        } else if (villager.position.distanceTo(places[action.place]) > 0.35) {
-          villager.goTo(places[action.place]);
-          villager.update(dt, 1.8);
-          villager.setIcon("");
-        } else {
-          villager.stop();
-          villager.update(dt);
-          villager.setIcon(action.name);
-          working += dt;
-          if (action.key === "chop" || action.key === "gather") {
-            villager.man.upperArm.R.rotation.x =
-              -1.2 + Math.sin(time * 12) * 0.7;
-          }
-          if (working > (action.key === "gather" ? 3 : 1.2)) {
-            working = 0;
-            facts = apply(action, facts);
-            step++;
-            villager.setIcon("");
-          }
-        }
-      } else if (plan.length === 0) {
-        villager.update(dt);
-      }
-    }
   },
 };

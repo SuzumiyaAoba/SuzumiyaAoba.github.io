@@ -4,15 +4,28 @@ related:
   - particles/size
   - animation/vertex-animation-textures
   - materials/channel-packing
+sources:
+  - title: "Particle System: Texture Sheet Animation module reference"
+    by: "Unity"
+    url: "https://docs.unity3d.com/Manual/PartSysTexSheetAnimModule.html"
+  - title: "Frame Blending with Motion Vectors"
+    by: "Klemen Lozar"
+    url: "https://www.klemenlozar.com/frame-blending-with-motion-vectors/"
 ---
 
 ## ひとことで
 
-爆発や炎のような「形が変化するもの」を、あらかじめ描いた**連番画像（コマ）を 1 枚のテクスチャに並べ**、時間に合わせて表示するコマを切り替えて動かす手法です。パラパラ漫画（flipbook）と同じ原理で、テクスチャシートアニメーション、スプライトシートとも呼ばれます。シミュレーションや手描きで作った複雑な動きを、板 1 枚のコストで再生できます。
+爆発や炎のような「形が変化するもの」を、あらかじめ描いた**連番画像（コマ）を 1 枚のテクスチャに並べ**、時間に合わせて表示するコマを切り替えて動かす手法です。パラパラ漫画（flipbook）と同じ原理で、テクスチャシートアニメーション、スプライトシートとも呼ばれます。シミュレーションや手描きで作った複雑な動きを、板 1 枚で再生できます。
+
+## デモで試すこと
+
+1. 左奥のパネルは爆発の元画像（16 コマのアトラス）です。水色の枠は、最後に始まった爆発がいま表示しているコマです。
+2. 「再生コマ数」を 4〜6 まで下げると、爆発がカクカクと形を変えます。そこで「コマ間をクロスフェード」をオンにすると滑らかになります。
+3. どの爆発も同じアトラスを使っています。場所と大きさと回転を変えてあるので、繰り返しが目立ちません。
 
 ## ゲームでの使いどころ
 
-- **爆発・炎・煙**：流体シミュレーションで作った爆発を 8×8 = 64 コマなどに焼き込んで再生するのは、今でも最も一般的な方法です。
+- **爆発・炎・煙**：流体シミュレーションで作った爆発を 8×8 = 64 コマなどに焼き込み、順に再生する。
 - **魔法陣・エネルギー弾**：手描きのアニメーションエフェクト。
 - **水しぶき・血しぶき**：短い一瞬の形の変化。
 - **2D ゲームのキャラクター**：スプライトアニメーションそのもの。
@@ -32,19 +45,21 @@ $$
 f = \min\big(\lfloor \text{age} \times \text{fps} \rfloor,\; CR - 1\big)
 $$
 
-コマ数が少ないとカクカクした再生になります。**フレームブレンド**では、現在のコマと次のコマを両方サンプリングし、端数 $\text{fract}(\text{age} \times \text{fps})$ で混ぜることで滑らかにします。さらに高度な方法として、コマ間の画素の移動量を別テクスチャ（モーションベクトル）に保存し、UV をずらしながら補間する「フレーム補間（motion vector flipbook）」があり、少ないコマ数でも非常に滑らかになります。
+コマ数が少ないとカクカクした再生になります。**フレームブレンド**では、現在のコマと次のコマを両方サンプリングし、端数 $\text{fract}(\text{age} \times \text{fps})$ で混ぜることで滑らかにします。さらに高度な方法に、フレーム補間（motion vector flipbook）があります。コマの間で画素が動く量を別のテクスチャ（モーションベクトル）に保存し、UV をずらしながら混ぜるので、少ないコマ数でも形がつながって見えます。
 
 ## 実装のポイント
 
 ```glsl
 uniform vec2 uFrames;   // (列数, 行数)
 vec2 frameUv(vec2 uv, float frame) {
-  vec2 cell = vec2(mod(frame, uFrames.x), uFrames.y - 1.0 - floor(frame / uFrames.x));
+  float row = floor(frame / uFrames.x);
+  vec2 cell = vec2(mod(frame, uFrames.x), uFrames.y - 1.0 - row);
   return (uv + cell) / uFrames;
 }
 float f = age * fps;
-vec4 a = texture2D(uMap, frameUv(vUv, floor(f)));
-vec4 b = texture2D(uMap, frameUv(vUv, min(floor(f) + 1.0, uFrames.x * uFrames.y - 1.0)));
+float last = uFrames.x * uFrames.y - 1.0; // 最後のコマで止める
+vec4 a = texture2D(uMap, frameUv(vUv, min(floor(f), last)));
+vec4 b = texture2D(uMap, frameUv(vUv, min(floor(f) + 1.0, last)));
 vec4 color = mix(a, b, fract(f));   // フレームブレンド
 ```
 
@@ -57,9 +72,3 @@ vec4 color = mix(a, b, fract(f));   // フレームブレンド
 - **テクスチャが大きい**：コマ数 × 解像度で容量が増えます。色は低解像度、形は高解像度など、[チャンネルパッキング](/keywords/graphics/materials/channel-packing/)で工夫することもあります。
 - **ループの継ぎ目**：炎のようにループさせる素材は、最後のコマから最初のコマへ自然につながるように作る必要があります。
 - **視点による違和感**：板に焼き込んだ 2D の絵なので、視点を回り込んでも形は変わりません。近くで大きく映る爆発には、ボリューム表現や複数の板の組み合わせを使います。
-
-## デモで試すこと
-
-1. 左奥のパネルは爆発の元画像（16 コマのアトラス）です。水色の枠が、いま手前で表示しているコマを示します。
-2. 「再生コマ数」を 4〜6 まで下げると、爆発がカクカクと形を変えます。そこで「コマ間をクロスフェード」をオンにすると滑らかになります。
-3. 同じアトラスから、場所と大きさと回転を変えるだけで、見た目の異なる爆発が次々に生まれていることを確認してください。

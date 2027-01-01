@@ -1,23 +1,20 @@
-import {
-  Color,
-  Mesh,
-  MeshStandardMaterial,
-  PlaneGeometry,
-  Vector4,
-} from "three";
+import { Vector4 } from "three";
+import type { IUniform } from "three";
 import { rng, TAU } from "./kit";
+import type { WaterShape } from "./water";
 
 const GRAVITY = 9.81;
-export const MAX_WAVES = 12;
+const MAX_WAVES = 12;
 
 export type Wave = {
+  /** 進む向き（+x からの角度）。 */
   angle: number;
   wavelength: number;
   amplitude: number;
   phase: number;
 };
 
-/** 風向きの周りに散らばった、波長と振幅の違う波の集合。 */
+/** 風向きの周りに散らばった、波長と振幅の違う波の集合。短い波ほど低い。 */
 export function waveSet(
   options: {
     seed?: number;
@@ -31,18 +28,18 @@ export function waveSet(
   const amplitude = options.amplitude ?? 0.35;
   const spread = options.spread ?? 0.9;
   return Array.from({ length: MAX_WAVES }, (_, index): Wave => {
-    const falloff = 0.78 ** index;
+    const shorter = 0.76 ** index;
     return {
       angle: (random() - 0.5) * spread * 2,
-      wavelength:
-        wavelength * (0.35 + 0.65 * falloff) * (0.85 + random() * 0.3),
-      amplitude: amplitude * falloff * (0.8 + random() * 0.4),
+      wavelength: wavelength * shorter * (0.92 + random() * 0.16),
+      // 短い波ほど、長さのわりにも低くする
+      amplitude: amplitude * shorter ** 1.5 * (0.85 + random() * 0.3),
       phase: random() * TAU,
     };
   });
 }
 
-/** GLSL に渡すための配列（dirX, dirZ, k, 振幅）と位相。 */
+/** GLSL に渡すための配列（向き x・向き z・波数 k・振幅）と位相。 */
 export function waveUniforms(waves: readonly Wave[]) {
   return {
     uWaves: {
@@ -58,166 +55,184 @@ export function waveUniforms(waves: readonly Wave[]) {
     },
     uPhases: { value: waves.map((wave) => wave.phase) },
     uWaveCount: { value: waves.length },
-    uSteepness: { value: 0.6 },
+    /** 横に動く幅が、上下に動く幅の何倍か。0 で正弦波、1 で円運動（ゲルストナー波）。 */
+    uSway: { value: 1 },
     uAmplitudeScale: { value: 1 },
-    uGerstner: { value: 1 },
     uTime: { value: 0 },
   };
 }
 
-/**
- * ゲルストナー波の GLSL。gerstner(p, normal, jacobian) は、元の水平位置 p の
- * 水面の点が移動した先の位置を返す。jacobian が小さい（0 に近い）ほど波頭が尖る。
- */
-export const glslGerstner = /* glsl */ `
-  uniform vec4 uWaves[${MAX_WAVES}];
-  uniform float uPhases[${MAX_WAVES}];
-  uniform float uWaveCount;
-  uniform float uSteepness;
-  uniform float uAmplitudeScale;
-  uniform float uGerstner;
-  uniform float uTime;
-  vec3 gerstner(vec2 p, out vec3 normal, out float jacobian) {
-    vec3 offset = vec3(0.0);
-    vec3 n = vec3(0.0, 1.0, 0.0);
-    float jxx = 1.0;
-    float jzz = 1.0;
-    float jxz = 0.0;
-    for (int i = 0; i < ${MAX_WAVES}; i++) {
-      if (float(i) >= uWaveCount) break;
-      vec2 d = uWaves[i].xy;
-      float k = uWaves[i].z;
-      float a = uWaves[i].w * uAmplitudeScale;
-      float omega = sqrt(${GRAVITY.toFixed(2)} * k);
-      float theta = k * dot(d, p) - omega * uTime + uPhases[i];
-      // 各波の尖り（波の数で割って、重なっても輪にならないようにする）
-      float q = uGerstner * uSteepness / max(k * a * uWaveCount, 1e-4);
-      float s = sin(theta);
-      float c = cos(theta);
-      offset.x += q * a * d.x * c;
-      offset.z += q * a * d.y * c;
-      offset.y += a * s;
-      n.x -= d.x * k * a * c;
-      n.z -= d.y * k * a * c;
-      n.y -= q * k * a * s;
-      jxx -= q * k * a * d.x * d.x * s;
-      jzz -= q * k * a * d.y * d.y * s;
-      jxz -= q * k * a * d.x * d.y * s;
-    }
-    normal = normalize(n);
-    jacobian = jxx * jzz - jxz * jxz;
-    return vec3(p.x, 0.0, p.y) + offset;
+export type WaveState = ReturnType<typeof waveUniforms>;
+
+/** 波を順に足し合わせる GLSL。body では d（向き）・k（波数）・a（振幅）・theta（位相）を使える。 */
+const eachWave = (body: string) => /* glsl */ `
+  for (int i = 0; i < ${MAX_WAVES}; i++) {
+    if (float(i) >= uWaveCount) break;
+    vec2 d = uWaves[i].xy;
+    float k = uWaves[i].z;
+    float a = uWaves[i].w * uAmplitudeScale;
+    // 深い水の波は、長いほど速く進む：ω = √(gk)
+    float theta = k * dot(d, rest) - sqrt(${GRAVITY.toFixed(2)} * k) * uTime + uPhases[i];
+    ${body}
   }
 `;
 
-type WaveState = ReturnType<typeof waveUniforms>;
+/** 水面の泡。amount は、もとの位置 rest での泡の量（0〜1）を求める GLSL の式。 */
+type SurfaceFoam = {
+  declarations: string;
+  uniforms: Record<string, IUniform>;
+  amount: string;
+};
 
-/** CPU 側で同じ波を評価する（元の位置 → 移動後の位置）。 */
-export function gerstnerPoint(state: WaveState, x: number, z: number) {
-  let ox = 0;
-  let oy = 0;
-  let oz = 0;
-  const count = state.uWaveCount.value;
-  for (let index = 0; index < count; index++) {
-    const wave = state.uWaves.value[index];
+/** waterBlock に渡す、ゲルストナー波の水面。 */
+export const gerstnerShape = (
+  state: WaveState,
+  foam?: SurfaceFoam
+): WaterShape => ({
+  uniforms: { ...state, ...foam?.uniforms },
+  glsl: /* glsl */ `
+    ${foam?.declarations ?? ""}
+    uniform vec4 uWaves[${MAX_WAVES}];
+    uniform float uPhases[${MAX_WAVES}];
+    uniform float uWaveCount;
+    uniform float uSway;
+    uniform float uAmplitudeScale;
+    uniform float uTime;
+    vec3 seaOffset(vec2 rest) {
+      vec3 offset = vec3(0.0);
+      ${eachWave("offset += a * vec3(uSway * d.x * cos(theta), sin(theta), uSway * d.y * cos(theta));")}
+      return offset;
+    }
+    vec3 seaNormal(vec2 rest, out float foam) {
+      // 元の位置を x・z に少し動かしたとき、水面の点がどちらへ動くか
+      vec3 alongX = vec3(1.0, 0.0, 0.0);
+      vec3 alongZ = vec3(0.0, 0.0, 1.0);
+      ${eachWave(`
+        vec3 slope = k * a * vec3(-uSway * d.x * sin(theta), cos(theta), -uSway * d.y * sin(theta));
+        alongX += d.x * slope;
+        alongZ += d.y * slope;
+      `)}
+      foam = ${foam?.amount ?? "0.0"};
+      return normalize(cross(alongZ, alongX));
+    }
+  `,
+});
+
+/**
+ * もとの位置 (x, z) の周りの水面の面積が、もとの何倍になっているか（ヤコビアン）。
+ * 波頭では水の粒が寄り集まるので小さくなり、0 を下回ると水面が裏返っている。
+ */
+export function areaRatio(state: WaveState, x: number, z: number) {
+  let xx = 1;
+  let zz = 1;
+  let xz = 0;
+  const waves = state.uWaves.value;
+  for (let index = 0; index < state.uWaveCount.value; index++) {
+    const wave = waves[index];
     if (!wave) {
       continue;
     }
     const k = wave.z;
-    const a = wave.w * state.uAmplitudeScale.value;
-    const omega = Math.sqrt(GRAVITY * k);
     const theta =
       k * (wave.x * x + wave.y * z) -
-      omega * state.uTime.value +
+      Math.sqrt(GRAVITY * k) * state.uTime.value +
       (state.uPhases.value[index] ?? 0);
-    const q =
-      (state.uGerstner.value * state.uSteepness.value) /
-      Math.max(k * a * count, 1e-4);
-    ox += q * a * wave.x * Math.cos(theta);
-    oz += q * a * wave.y * Math.cos(theta);
+    const squeeze =
+      state.uSway.value *
+      k *
+      wave.w *
+      state.uAmplitudeScale.value *
+      Math.sin(theta);
+    xx -= squeeze * wave.x * wave.x;
+    zz -= squeeze * wave.y * wave.y;
+    xz -= squeeze * wave.x * wave.y;
+  }
+  return xx * zz - xz * xz;
+}
+
+/** 使っている波について、k × 振幅の合計。uSway を掛けて 1 を超えると、水面が裏返る。 */
+export function totalSteepness(state: WaveState) {
+  let sum = 0;
+  for (const wave of state.uWaves.value.slice(0, state.uWaveCount.value)) {
+    sum += wave.z * wave.w * state.uAmplitudeScale.value;
+  }
+  return sum;
+}
+
+/**
+ * CPU で同じ波を計算する（元の位置 → 移動後の位置）。
+ * depth を渡すと、水面より下にある水の粒の位置を返す。深いほど小さな円を描く。
+ */
+export function gerstnerPoint(
+  state: WaveState,
+  x: number,
+  z: number,
+  depth = 0
+) {
+  let ox = 0;
+  let oy = -depth;
+  let oz = 0;
+  const waves = state.uWaves.value;
+  for (let index = 0; index < state.uWaveCount.value; index++) {
+    const wave = waves[index];
+    if (!wave) {
+      continue;
+    }
+    const k = wave.z;
+    const a = wave.w * state.uAmplitudeScale.value * Math.exp(-k * depth);
+    const theta =
+      k * (wave.x * x + wave.y * z) -
+      Math.sqrt(GRAVITY * k) * state.uTime.value +
+      (state.uPhases.value[index] ?? 0);
+    const across = a * state.uSway.value * Math.cos(theta);
+    ox += across * wave.x;
+    oz += across * wave.y;
     oy += a * Math.sin(theta);
   }
   return { x: x + ox, y: oy, z: z + oz };
 }
 
-/** 水平位置 (x, z) の真上の水面の高さ（水平移動を数回の反復で打ち消して求める）。 */
-export function waterHeight(state: WaveState, x: number, z: number) {
-  let sx = x;
-  let sz = z;
-  let point = gerstnerPoint(state, sx, sz);
-  for (let iteration = 0; iteration < 4; iteration++) {
-    sx -= point.x - x;
-    sz -= point.z - z;
-    point = gerstnerPoint(state, sx, sz);
+/** 元の位置が (x, z)、深さが depth の水の粒が、いま動いている速さ（m/s）。 */
+export function gerstnerVelocity(
+  state: WaveState,
+  x: number,
+  z: number,
+  depth: number
+) {
+  let vx = 0;
+  let vy = 0;
+  let vz = 0;
+  const waves = state.uWaves.value;
+  for (let index = 0; index < state.uWaveCount.value; index++) {
+    const wave = waves[index];
+    if (!wave) {
+      continue;
+    }
+    const k = wave.z;
+    const omega = Math.sqrt(GRAVITY * k);
+    const speed =
+      omega * wave.w * state.uAmplitudeScale.value * Math.exp(-k * depth);
+    const theta =
+      k * (wave.x * x + wave.y * z) -
+      omega * state.uTime.value +
+      (state.uPhases.value[index] ?? 0);
+    const across = speed * state.uSway.value * Math.sin(theta);
+    vx += across * wave.x;
+    vz += across * wave.y;
+    vy -= speed * Math.cos(theta);
   }
-  return point.y;
+  return { x: vx, y: vy, z: vz };
 }
 
-/**
- * ゲルストナー波で動く海面。options.foam が true なら波頭を白くする。
- */
-export function oceanSurface(
-  state: WaveState,
-  options: {
-    size?: number;
-    segments?: number;
-    color?: string;
-    foam?: boolean;
-  } = {}
-) {
-  const size = options.size ?? 40;
-  const geometry = new PlaneGeometry(
-    size,
-    size,
-    options.segments ?? 256,
-    options.segments ?? 256
-  );
-  geometry.rotateX(-Math.PI / 2);
-  const foamUniform = { value: options.foam ? 1 : 0 };
-  const material = new MeshStandardMaterial({
-    color: new Color(options.color ?? "#0f4c6b"),
-    roughness: 0.12,
-    metalness: 0,
-  });
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, state, { uFoam: foamUniform });
-    shader.vertexShader = shader.vertexShader
-      .replace(
-        "#include <common>",
-        `#include <common>\n${glslGerstner}\nvarying float vJacobian;\nvarying float vCrest;`
-      )
-      .replace(
-        "#include <beginnormal_vertex>",
-        `vec3 waveNormal;
-        float waveJacobian;
-        vec3 wavePosition = gerstner(position.xz, waveNormal, waveJacobian);
-        vec3 objectNormal = waveNormal;
-        vJacobian = waveJacobian;
-        vCrest = wavePosition.y;`
-      )
-      .replace("#include <begin_vertex>", "vec3 transformed = wavePosition;");
-    shader.fragmentShader = shader.fragmentShader
-      .replace(
-        "#include <common>",
-        "#include <common>\nuniform float uFoam;\nvarying float vJacobian;\nvarying float vCrest;"
-      )
-      .replace(
-        "#include <color_fragment>",
-        `#include <color_fragment>
-        // 波の山ほど明るい緑青に、尖った波頭（ヤコビアンが小さい所）は白い泡に
-        diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.3, 1.7, 1.5), smoothstep(-0.3, 0.6, vCrest) * 0.6);
-        float foam = uFoam * smoothstep(0.55, 0.15, vJacobian);
-        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.95, 0.97), foam);`
-      )
-      .replace(
-        "#include <roughnessmap_fragment>",
-        "#include <roughnessmap_fragment>\nroughnessFactor = mix(roughnessFactor, 0.7, uFoam * smoothstep(0.55, 0.15, vJacobian));"
-      );
-  };
-  material.customProgramCacheKey = () =>
-    `ocean-${options.foam ? "foam" : "plain"}`;
-  const mesh = new Mesh(geometry, material);
-  mesh.receiveShadow = true;
-  mesh.frustumCulled = false;
-  return Object.assign(mesh, { foam: foamUniform });
+/** 水平位置 (x, z) にいま来ている水面の点。もとの位置を、横のずれを引き戻しながら求める。 */
+export function surfaceAt(state: WaveState, x: number, z: number) {
+  let restX = x;
+  let restZ = z;
+  let point = gerstnerPoint(state, restX, restZ);
+  for (let iteration = 0; iteration < 4; iteration++) {
+    restX -= point.x - x;
+    restZ -= point.z - z;
+    point = gerstnerPoint(state, restX, restZ);
+  }
+  return { height: point.y, restX, restZ };
 }

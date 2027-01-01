@@ -63,8 +63,16 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.amber, label: "格子点の勾配ベクトル" },
-    { color: palette.ink, label: "格子点（高さは必ず 0）" },
+    {
+      color: palette.amber,
+      label: "格子点の勾配ベクトル",
+      when: [{ key: "lattice", is: [true] }],
+    },
+    {
+      color: palette.ink,
+      label: "格子点（高さは 0）",
+      when: [{ key: "lattice", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
@@ -93,23 +101,45 @@ export const demo: DemoModule = {
 
     const origin = new Vector3();
     const direction = new Vector3();
-    const paint = new Color();
+    const waterColor = new Color("#1d5c80").lerp(new Color("#3fa7c4"), 0.25);
     let offset = 0;
     let lastKey = "";
 
-    const heightOf = (source: string, cell: number, amplitude: number) => {
-      const water = -0.12 * amplitude;
-      return (x: number, z: number) => {
-        if (source === "white") {
+    const noiseOf = (source: string, cell: number) => {
+      if (source === "white") {
+        return (x: number, z: number) => {
           const gx = Math.round((x + SIZE / 2) * (SEGMENTS / SIZE));
           const gz = Math.round((z + SIZE / 2) * (SEGMENTS / SIZE));
-          return Math.max(water, (hash2(gx + 0.5, gz + 0.5) - 0.5) * amplitude);
+          return hash2(gx + 0.5, gz + 0.5) - 0.5;
+        };
+      }
+      return (x: number, z: number) => perlin2((x + offset) / cell, z / cell);
+    };
+    const range = { low: 0, high: 0 };
+    /** 地形を作り直し、画面に出ているノイズ値の範囲を range に残す。 */
+    const rebuild = (source: string, cell: number, amplitude: number) => {
+      const noise = noiseOf(source, cell);
+      const scale = source === "white" ? amplitude : amplitude * 1.4;
+      const water = -0.12 * amplitude;
+      const top = amplitude * 0.7 * 1.4;
+      range.low = Number.POSITIVE_INFINITY;
+      range.high = Number.NEGATIVE_INFINITY;
+      terrain.update(
+        (x, z) => {
+          const n = noise(x, z);
+          range.low = Math.min(range.low, n);
+          range.high = Math.max(range.high, n);
+          return Math.max(water, n * scale);
+        },
+        (_x, _z, h, out, slope) => {
+          if (h <= water + 1e-4) {
+            out.copy(waterColor);
+            return;
+          }
+          const steep = source === "white" ? 0 : Math.min(1, slope / 2.5);
+          terrainColor(0.36 + (h / top) * 0.64, steep, out);
         }
-        return Math.max(
-          water,
-          perlin2((x + offset) / cell, z / cell) * amplitude * 1.4
-        );
-      };
+      );
     };
 
     return {
@@ -124,26 +154,7 @@ export const demo: DemoModule = {
         const key = `${source}:${frequency}:${amplitude}:${offset.toFixed(4)}`;
         if (key !== lastKey) {
           lastKey = key;
-          const height = heightOf(source, cell, amplitude);
-          const range = amplitude * 0.7 * 1.4;
-          terrain.update(height, (x, z, h, out) => {
-            const slope =
-              source === "white"
-                ? 0
-                : Math.min(
-                    1,
-                    Math.hypot(
-                      height(x + 0.05, z) - h,
-                      height(x, z + 0.05) - h
-                    ) /
-                      0.05 /
-                      2.5
-                  );
-            terrainColor(0.36 + (h / range) * 0.64, slope, out);
-            if (h <= -0.12 * amplitude + 1e-4) {
-              out.set("#1d5c80").lerp(paint.set("#3fa7c4"), 0.25);
-            }
-          });
+          rebuild(source, cell, amplitude);
         }
 
         const showLattice = params["lattice"] === true && source === "perlin";
@@ -160,14 +171,14 @@ export const demo: DemoModule = {
 
         context.readout("格子の間隔", `${cell.toFixed(2)} m`);
         context.readout(
-          "格子点でのノイズ値",
-          perlin2(Math.round(offset / cell) + 0, 1).toFixed(3)
+          "ノイズ値の範囲",
+          `${range.low.toFixed(2)} 〜 ${range.high.toFixed(2)}`
         );
-        context.readout("生成済みの距離", `${offset.toFixed(1)} m`);
+        context.readout("流した距離", `${offset.toFixed(1)} m`);
         context.caption(
           source === "perlin"
-            ? "各格子点の勾配（矢印）と距離の内積を滑らかに補間。格子点では高さ 0、その間で山と谷が生まれる。"
-            : "頂点ごとの乱数には隣とのつながりがない。自然物に使うには『連続した乱数』が必要。"
+            ? "格子点の勾配（矢印）と、格子点から見た位置との内積を滑らかに補間する。格子点では 0、その間で山と谷ができる。"
+            : "頂点ごとの乱数には隣とのつながりがない。自然物に使うには「連続した乱数」が必要。"
         );
       },
     };

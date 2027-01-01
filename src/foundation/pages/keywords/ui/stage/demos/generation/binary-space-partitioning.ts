@@ -4,49 +4,238 @@ import {
   InstancedMesh,
   Matrix4,
   MeshStandardMaterial,
-  Quaternion,
   Vector3,
 } from "three";
-import { palette, rng, segments } from "../../kit";
-import type { DemoModule } from "../../types";
+import {
+  buildDungeon,
+  carve,
+  countExits,
+  roomCell,
+  roomsUnder,
+  walkDistances,
+} from "../../dungeon";
+import type { Dungeon, Rect } from "../../dungeon";
+import { clamp, hash2, palette, segments, TAU } from "../../kit";
+import type { DemoModule, DemoParams } from "../../types";
+import { hudCanvas } from "../../widgets";
 
-const COLS = 40;
-const ROWS = 26;
-const CELL = 0.3;
+const COLUMNS = 44;
+const ROWS = 24;
+const CELLS = COLUMNS * ROWS;
+const CELL = 0.28;
+/** 岩の高さ。高くすると、横向きの通路が手前の岩に隠れる。 */
+const ROCK_HEIGHT = 0.24;
+const FLOOR_HEIGHT = 0.05;
+/** 部屋を置く段階の長さ（手順の数）。 */
+const ROOM_STEPS = 3;
+/** 開いた直後に、済ませておく分割の数。 */
+const HEAD_START = 4;
+/** 部屋から歩いて広がる速さ（マス／秒）と、行き渡ってから次の部屋へ移るまでの秒数。 */
+const WALK = { speed: 15, rest: 2.4 };
 
-type Rect = { x: number; y: number; w: number; h: number };
-type Node = {
-  rect: Rect;
-  depth: number;
-  children: [number, number] | null;
-  room: Rect | null;
-  parent: number;
-  vertical: boolean;
+const colors = {
+  rock: new Color("#3b4252"),
+  room: new Color("#d9c7a4"),
+  corridor: new Color("#a58d66"),
+  now: new Color(palette.coral),
+  walked: new Color(palette.amber),
+};
+const ROOM_COLOR = `#${colors.room.getHexString()}`;
+
+const place = (column: number, row: number, y: number) =>
+  new Vector3((column - COLUMNS / 2) * CELL, y, (row - ROWS / 2) * CELL);
+
+const outline = ({ x, y, w, h }: Rect, height: number) => {
+  const a = place(x, y, height);
+  const b = place(x + w, y, height);
+  const c = place(x + w, y + h, height);
+  const d = place(x, y + h, height);
+  return [a, b, b, c, c, d, d, a];
 };
 
-const DEPTH_COLORS = [
-  palette.coral,
-  palette.amber,
-  palette.lime,
-  palette.cyan,
-  palette.sky,
-  palette.violet,
-  palette.pink,
-];
+/** 分けた位置の線。 */
+function cutLine(dungeon: Dungeon, index: number, height: number) {
+  const node = dungeon.areas[index];
+  const first = dungeon.areas[node?.children?.[0] ?? -1];
+  if (!node || !first) {
+    return [];
+  }
+  const { x, y, w, h } = node.rect;
+  const column = first.rect.x + first.rect.w;
+  const row = first.rect.y + first.rect.h;
+  return node.vertical
+    ? [place(column, y, height), place(column, y + h, height)]
+    : [place(x, row, height), place(x + w, row, height)];
+}
+
+/** 進み具合を、1 から始まる個数に直す。 */
+const upTo = (value: number, most: number) =>
+  clamp(Math.floor(value) + 1, 0, most);
+
+/** progress から、分割・部屋・通路・追加の通路をどこまで見せるかを決める。 */
+function stageOf(dungeon: Dungeon, progress: number) {
+  const { splits, corridors, extras } = dungeon;
+  const rooms = progress - splits.length;
+  const links = rooms - ROOM_STEPS;
+  const loops = links - corridors.length;
+  return {
+    splits: upTo(progress, splits.length),
+    rooms: clamp(rooms / (ROOM_STEPS - 1)),
+    corridors: upTo(links, corridors.length),
+    extras: upTo(loops, extras.length),
+    splitting: progress < splits.length,
+    linking: links >= 0 && links < corridors.length,
+    looping: loops >= 0 && loops < extras.length,
+    done: loops >= extras.length,
+    /** 完成してからの手順の数。 */
+    after: loops - extras.length,
+  };
+}
+type Stage = ReturnType<typeof stageOf>;
+
+const lastStep = (dungeon: Dungeon) =>
+  dungeon.splits.length +
+  ROOM_STEPS +
+  dungeon.corridors.length +
+  dungeon.extras.length;
+
+/** いま調べている節（分けた区画か、つないだ区画）。なければ -1。 */
+function currentArea(dungeon: Dungeon, stage: Stage) {
+  if (stage.splitting) {
+    return dungeon.splits[stage.splits - 1] ?? -1;
+  }
+  if (stage.linking) {
+    return dungeon.corridors[stage.corridors - 1]?.area ?? -1;
+  }
+  return -1;
+}
+
+function currentCorridor(dungeon: Dungeon, stage: Stage) {
+  if (stage.linking) {
+    return dungeon.corridors[stage.corridors - 1]?.cells ?? [];
+  }
+  if (stage.looping) {
+    return dungeon.extras[stage.extras - 1]?.cells ?? [];
+  }
+  return [];
+}
+
+/** 図の枝 1 本と、その先の点。部屋を置いた区画の点は大きくする。 */
+function drawBranch(
+  paint: CanvasRenderingContext2D,
+  from: readonly [number, number],
+  to: readonly [number, number],
+  style: { color: string; width: number; isRoom: boolean }
+) {
+  paint.strokeStyle = style.color;
+  paint.lineWidth = style.width;
+  paint.beginPath();
+  paint.moveTo(...from);
+  paint.lineTo(...to);
+  paint.stroke();
+  paint.fillStyle = style.isRoom ? ROOM_COLOR : palette.muted;
+  paint.beginPath();
+  paint.arc(...to, style.isRoom ? 6 : 4, 0, TAU);
+  paint.fill();
+}
+
+/** 分割の木の図。見えている節だけを並べ、つないだ枝を部屋の色で描く。 */
+function treeFigure(paint: CanvasRenderingContext2D | null, height: number) {
+  const width = 432;
+  return (dungeon: Dungeon, stage: Stage) => {
+    if (!paint) {
+      return;
+    }
+    const { areas, splits, corridors } = dungeon;
+    const split = new Set(splits.slice(0, stage.splits));
+    const linked = new Set(
+      corridors.slice(0, stage.corridors).map(({ area }) => area)
+    );
+    const now = currentArea(dungeon, stage);
+    const depth = Math.max(1, ...areas.map((node) => node.depth));
+    const total = roomsUnder(areas, 0).length;
+    const at = new Map<number, number>();
+    let leaves = 0;
+    // 葉の並びの中での位置。節は、下にある葉の真ん中に置く
+    const settle = (index: number): number => {
+      const children = areas[index]?.children;
+      const span = children
+        ? (settle(children[0]) + settle(children[1])) / 2
+        : leaves++;
+      at.set(index, span);
+      return span;
+    };
+    settle(0);
+    const pointOf = (index: number) =>
+      [
+        16 + (((at.get(index) ?? 0) + 0.5) / total) * (width - 32),
+        14 + ((areas[index]?.depth ?? 0) / depth) * (height - 28),
+      ] as const;
+    /** 節から下へ伸びる枝の色と太さ。 */
+    const lineOf = (index: number) => {
+      if (index === now) {
+        return { color: palette.coral, width: 5 };
+      }
+      return linked.has(index)
+        ? { color: ROOM_COLOR, width: 4 }
+        : { color: palette.muted, width: 2 };
+    };
+    paint.clearRect(0, 0, width, height);
+    for (const index of split) {
+      for (const child of areas[index]?.children ?? []) {
+        drawBranch(paint, pointOf(index), pointOf(child), {
+          ...lineOf(index),
+          isRoom: stage.rooms > 0 && !areas[child]?.children,
+        });
+      }
+    }
+    paint.fillStyle = now === 0 ? palette.coral : palette.muted;
+    paint.beginPath();
+    paint.arc(...pointOf(0), 6, 0, TAU);
+    paint.fill();
+  };
+}
+
+function describe(stage: Stage) {
+  if (stage.splitting) {
+    return "範囲の長い方の辺を、真ん中あたりで 2 つに分ける。分けた区画も同じように分け、小さくなったら止める。";
+  }
+  if (stage.linking) {
+    return "木の深い所から順に、分けた 2 つの区画を通路でつなぐ。根までつなぎ終えると、全部の部屋が 1 つにつながる。";
+  }
+  if (stage.looping) {
+    return "近いのに遠回りになっている部屋どうしを、追加の通路でつなぐ。回り道ができ、行き止まりが減る。";
+  }
+  if (stage.done) {
+    return "1 つの部屋から歩いて行ける所を塗っている。木の順につないだので、どの部屋から始めても、全部の部屋に届く。";
+  }
+  return "それ以上分けない区画（木の葉）に、部屋を 1 つずつ置く。区画どうしが重ならないので、部屋も重ならない。";
+}
+
+const optionsFrom = (params: DemoParams, seed: number) => ({
+  columns: COLUMNS,
+  rows: ROWS,
+  minSize: Number(params["minSize"]),
+  maxDepth: Number(params["depth"]),
+  spread: Number(params["spread"]),
+  fill: Number(params["fill"]),
+  extra: Number(params["extra"]),
+  seed,
+});
 
 export const demo: DemoModule = {
-  alt: "ダンジョンの範囲を、縦か横に 2 つに分けることをくり返して小さな区画に分け（二分空間分割）、各区画の中に部屋を 1 つずつ置き、分けたときの兄弟どうしを通路でつなぐデモ。分け方を木（二分木）として覚えておくので、兄弟の区画をたどるだけで、すべての部屋が必ずつながる。部屋どうしが重ならないことも、区画が重ならないことから保証される。色つきの線は分けた位置で、色は分けた深さ。右下の図が分割の木。",
-  camera: { position: [0, 10.5, 7.6], target: [0, 0, 0.5], fov: 42 },
+  alt: "四角い範囲を縦か横に 2 つに分けることをくり返し（二分空間分割）、ダンジョンを組み立てるデモ。分け終えた区画に部屋を 1 つずつ置き、分けた相手の区画と通路でつないでいく。分け方は木として覚えておき、図に示す。完成すると、1 つの部屋から歩いて行ける所が塗り広がり、全部の部屋がつながっていることがわかる。",
+  camera: { position: [0, 14.6, 8.8], target: [0, 0, 1.15], fov: 32 },
   studio: { floor: false },
   controls: [
     {
       type: "range",
       key: "minSize",
-      label: "区画の最小の大きさ（マス）",
+      label: "区画の一辺の最小（マス）",
       min: 4,
-      max: 14,
+      max: 12,
       step: 1,
-      value: 7,
+      value: 6,
     },
     {
       type: "range",
@@ -56,420 +245,262 @@ export const demo: DemoModule = {
       max: 7,
       step: 1,
       value: 5,
+      format: (value) => `${value} 段`,
     },
     {
       type: "range",
-      key: "ratio",
+      key: "spread",
       label: "分ける位置のばらつき",
       min: 0,
       max: 0.4,
-      step: 0.02,
+      step: 0.05,
       value: 0.2,
+      format: (value) => `±${Math.round(value * 100)}%`,
     },
     {
       type: "range",
-      key: "roomFill",
+      key: "fill",
       label: "区画に対する部屋の大きさ",
       min: 0.4,
       max: 1,
       step: 0.05,
       value: 0.75,
+      format: (value) => `約 ${Math.round(value * 100)}%`,
+    },
+    {
+      type: "range",
+      key: "extra",
+      label: "追加の通路",
+      min: 0,
+      max: 6,
+      step: 1,
+      value: 2,
+      format: (value) => `${value} 本`,
     },
     {
       type: "range",
       key: "speed",
       label: "組み立ての速さ",
-      min: 0.5,
-      max: 10,
-      step: 0.5,
-      value: 3,
+      min: 1,
+      max: 12,
+      step: 1,
+      value: 4,
+      format: (value) => `${value} 手順/秒`,
     },
-    { type: "button", key: "reseed", label: "作り直す" },
+    { type: "button", key: "replay", label: "組み立てをもう一度見る" },
+    { type: "button", key: "reseed", label: "別のダンジョンを作る" },
   ],
   legend: [
-    { color: palette.coral, label: "分けた位置（色は深さ）" },
+    { color: palette.coral, label: "いま分けた線、いまつないだ通路" },
     { color: "#d9c7a4", label: "部屋" },
-    { color: "#9d8a6c", label: "通路" },
+    { color: "#a58d66", label: "通路" },
+    { color: palette.amber, label: "歩いて行ける所" },
   ],
   setup(context) {
     const { scene, params } = context;
-    const count = COLS * ROWS;
     const tiles = new InstancedMesh(
-      new BoxGeometry(CELL, 1, CELL),
+      new BoxGeometry(CELL, 1, CELL).translate(0, 0.5, 0),
       new MeshStandardMaterial({ roughness: 0.85 }),
-      count
+      CELLS
     );
-    tiles.receiveShadow = true;
+    tiles.frustumCulled = false;
     tiles.castShadow = true;
-    scene.add(tiles);
-    const splitLines = DEPTH_COLORS.map((color) => {
-      const line = segments([], color, { width: 3 });
-      scene.add(line);
-      return line;
+    tiles.receiveShadow = true;
+    const cuts = segments([], palette.ink, { width: 2, opacity: 0.6 });
+    const nowCut = segments([], palette.coral, { width: 4 });
+    scene.add(tiles, cuts, nowCut);
+    const { paint } = hudCanvas(context, {
+      title: "分割の木（葉が部屋になる）",
+      height: 190,
     });
+    const drawTree = treeFigure(paint, 190);
 
-    // 分割の木（右下の図）
-    const canvas = document.createElement("canvas");
-    canvas.width = 440;
-    canvas.height = 200;
-    canvas.style.width = "220px";
-    canvas.style.height = "100px";
-    const figure = document.createElement("figure");
-    figure.className = "keyword-stage-graph";
-    const caption = document.createElement("figcaption");
-    caption.textContent = "分割の木（葉が部屋）";
-    figure.append(caption, canvas);
-    context.hud(figure);
+    let seed = 6;
+    let dungeon = buildDungeon(optionsFrom(params, seed));
+    let progress = HEAD_START;
+    /** 岩（0）から床（1）まで、どれだけ掘れたか。 */
+    const dug = new Float32Array(CELLS);
+    /** 区画ごとの明るさの違い。 */
+    const shade = new Float32Array(CELLS);
+    let walk = { from: 0, time: 0, distances: new Int32Array(0), farthest: 0 };
 
-    let nodes: Node[] = [];
-    let order: number[] = [];
-    let corridors: [number, number][][] = [];
-    let seed = 4;
-    let signature = "";
-    let progress = 0;
-
-    const toWorld = (x: number, y: number) =>
-      new Vector3((x - COLS / 2) * CELL, 0, (y - ROWS / 2) * CELL);
-
-    const build = () => {
-      const random = rng(seed);
-      const minSize = Number(params["minSize"]);
-      const maxDepth = Number(params["depth"]);
-      const spread = Number(params["ratio"]);
-      nodes = [
-        {
-          rect: { x: 1, y: 1, w: COLS - 2, h: ROWS - 2 },
-          depth: 0,
-          children: null,
-          room: null,
-          parent: -1,
-          vertical: false,
-        },
-      ];
-      order = [];
-      // 幅優先で分ける（上の段から順に分かれていく様子を見せる）
-      const queue = [0];
-      while (queue.length > 0) {
-        const index = queue.shift() ?? 0;
-        const node = nodes[index];
-        if (!node || node.depth >= maxDepth) {
-          continue;
-        }
-        const { rect } = node;
-        // 長い方の辺を分ける。短すぎて 2 つに分けられないなら葉にする
-        const vertical = chooseSplitAxis(rect, random);
-        const length = vertical ? rect.w : rect.h;
-        if (length < minSize * 2) {
-          continue;
-        }
-        const t = 0.5 + (random() * 2 - 1) * spread;
-        const cut = Math.max(
-          minSize,
-          Math.min(length - minSize, Math.round(length * t))
-        );
-        const first: Rect = vertical
-          ? { x: rect.x, y: rect.y, w: cut, h: rect.h }
-          : { x: rect.x, y: rect.y, w: rect.w, h: cut };
-        const second: Rect = vertical
-          ? { x: rect.x + cut, y: rect.y, w: rect.w - cut, h: rect.h }
-          : { x: rect.x, y: rect.y + cut, w: rect.w, h: rect.h - cut };
-        const a =
-          nodes.push({
-            rect: first,
-            depth: node.depth + 1,
-            children: null,
-            room: null,
-            parent: index,
-            vertical: false,
-          }) - 1;
-        const b =
-          nodes.push({
-            rect: second,
-            depth: node.depth + 1,
-            children: null,
-            room: null,
-            parent: index,
-            vertical: false,
-          }) - 1;
-        node.children = [a, b];
-        node.vertical = vertical;
-        order.push(index);
-        queue.push(a, b);
-      }
-      // 葉の区画に部屋を置く（区画の中に、少し余白を取って）
-      const fill = Number(params["roomFill"]);
-      carveRooms(fill, random);
-      // 通路：分けた節ごとに、左の子孫の部屋と右の子孫の部屋を L 字でつなぐ（深い節から順に）
-      const roomCenter = (index: number): [number, number] => {
-        const node = nodes[index];
-        if (!node) {
-          return [0, 0];
-        }
-        if (node.room) {
-          return [
-            Math.floor(node.room.x + node.room.w / 2),
-            Math.floor(node.room.y + node.room.h / 2),
-          ];
-        }
-        const [a] = node.children ?? [index];
-        return roomCenter(random() < 0.5 ? (node.children?.[1] ?? a) : a);
-      };
-      corridors = order.toReversed().map((index) => {
-        const node = nodes[index];
-        const [a, b] = node?.children ?? [0, 0];
-        const [ax, ay] = roomCenter(a);
-        const [bx, by] = roomCenter(b);
-        const path: [number, number][] = [];
-        const corner = random() < 0.5 ? [bx, ay] : [ax, by];
-        const walk = (
-          fromX: number,
-          fromY: number,
-          toX: number,
-          toY: number
-        ) => {
-          const steps = Math.abs(toX - fromX) + Math.abs(toY - fromY);
-          for (let s = 0; s <= steps; s++) {
-            const x =
-              fromX +
-              Math.sign(toX - fromX) * Math.min(s, Math.abs(toX - fromX));
-            const y =
-              fromY +
-              Math.sign(toY - fromY) * Math.max(0, s - Math.abs(toX - fromX));
-            path.push([x, y]);
-          }
-        };
-        walk(ax, ay, corner[0] ?? ax, corner[1] ?? ay);
-        walk(corner[0] ?? ax, corner[1] ?? ay, bx, by);
-        return path;
+    const rooms = () =>
+      dungeon.areas.flatMap(({ room }) => (room ? [room] : []));
+    const startWalk = (kinds: Uint8Array, from: number) => {
+      const list = rooms();
+      const room = list[from % list.length];
+      const distances = room
+        ? walkDistances(kinds, COLUMNS, roomCell(room, COLUMNS))
+        : new Int32Array(CELLS).fill(-1);
+      walk = { from, time: 0, distances, farthest: Math.max(...distances) };
+    };
+    const finish = () => {
+      progress = lastStep(dungeon);
+      const kinds = carve(dungeon, COLUMNS, ROWS, {
+        rooms: true,
+        corridors: dungeon.corridors.length,
+        extras: dungeon.extras.length,
       });
+      dug.set(kinds.map((kind) => Math.min(1, kind)));
+      startWalk(kinds, 0);
+    };
+    const replay = () => {
       progress = 0;
+      dug.fill(0);
+      walk = { ...walk, time: 0, farthest: 0 };
+    };
+
+    /** いま分かれている区画ごとに、岩の明るさを少し変える。 */
+    const paintAreas = (shown: number) => {
+      const { areas, splits } = dungeon;
+      const split = new Set(splits.slice(0, shown));
+      for (const [index, { rect }] of areas.entries()) {
+        const parent = splits.find((candidate) =>
+          areas[candidate]?.children?.includes(index)
+        );
+        const visible = parent === undefined || split.has(parent);
+        if (!visible || split.has(index)) {
+          continue;
+        }
+        const tone = 0.8 + 0.5 * hash2(index, 7);
+        for (let row = rect.y; row < rect.y + rect.h; row++) {
+          const start = row * COLUMNS + rect.x;
+          shade.fill(tone, start, start + rect.w);
+        }
+      }
+    };
+
+    /** 歩いて広がる波の、このマスでの強さ。 */
+    const waveAt = (index: number) => {
+      const distance = walk.distances[index] ?? -1;
+      const passed = walk.time * WALK.speed - distance;
+      if (walk.farthest === 0 || distance < 0 || passed < 0) {
+        return 0;
+      }
+      const ending = walk.farthest / WALK.speed + WALK.rest - walk.time;
+      return (0.5 + 0.4 * Math.exp(-passed / 5)) * clamp(ending / 0.6);
     };
 
     const matrix = new Matrix4();
-    const quaternion = new Quaternion();
     const color = new Color();
-    const rock = new Color("#3a4150");
-    const roomColor = new Color("#d9c7a4");
-    const corridorColor = new Color("#9d8a6c");
-    const draw = () => {
-      // 段階：分割 → 部屋 → 通路
-      const splits = Math.min(order.length, Math.floor(progress));
-      const roomsShown = progress > order.length;
-      const corridorsShown = Math.max(
-        0,
-        Math.min(corridors.length, Math.floor(progress - order.length - 1))
-      );
-      const kind = new Uint8Array(count);
-      paintRoomCells(roomsShown, kind);
-      for (let n = 0; n < corridorsShown; n++) {
-        for (const [x, y] of corridors[n] ?? []) {
-          const index = y * COLS + x;
-          if (kind[index] === 0) {
-            kind[index] = 2;
-          }
+    const paintTiles = (kinds: Uint8Array, stage: Stage) => {
+      const marked = new Set(currentCorridor(dungeon, stage));
+      for (let index = 0; index < CELLS; index++) {
+        const depth = dug[index] ?? 0;
+        const kind = kinds[index] ?? 0;
+        color.copy(colors.rock).multiplyScalar(shade[index] ?? 1);
+        if (kind > 0) {
+          color.lerp(kind === 1 ? colors.room : colors.corridor, depth);
         }
+        if (stage.done) {
+          color.lerp(colors.walked, waveAt(index));
+        } else if (marked.has(index)) {
+          color.lerp(colors.now, 0.8);
+        }
+        const height = ROCK_HEIGHT + (FLOOR_HEIGHT - ROCK_HEIGHT) * depth;
+        const at = place(
+          (index % COLUMNS) + 0.5,
+          Math.floor(index / COLUMNS) + 0.5,
+          0
+        );
+        matrix.makeScale(1, height, 1).setPosition(at);
+        tiles.setMatrixAt(index, matrix);
+        tiles.setColorAt(index, color);
       }
-      renderPartitionTiles(kind);
       tiles.instanceMatrix.needsUpdate = true;
       if (tiles.instanceColor) {
         tiles.instanceColor.needsUpdate = true;
       }
-      // 分けた位置の線
-      const buckets: Vector3[][] = DEPTH_COLORS.map(() => []);
-      for (let n = 0; n < splits; n++) {
-        const node = nodes[order[n] ?? 0];
-        const child = nodes[node?.children?.[0] ?? 0];
-        if (!node || !child) {
-          continue;
-        }
-        const { rect } = node;
-        const from = node.vertical
-          ? toWorld(child.rect.x + child.rect.w, rect.y)
-          : toWorld(rect.x, child.rect.y + child.rect.h);
-        const to = node.vertical
-          ? toWorld(child.rect.x + child.rect.w, rect.y + rect.h)
-          : toWorld(rect.x + rect.w, child.rect.y + child.rect.h);
-        buckets[Math.min(DEPTH_COLORS.length - 1, node.depth)]?.push(
-          from.setY(0.5),
-          to.setY(0.5)
-        );
-      }
-      for (const [index, line] of splitLines.entries()) {
-        line.setPoints(buckets[index] ?? []);
-        line.visible = (buckets[index]?.length ?? 0) > 0;
-      }
-      // 分割の木
-      const context2d = canvas.getContext("2d");
-      renderPartitionOverlay(context2d, splits, roomsShown);
-      return { splits, corridorsShown };
+    };
+
+    const paintLines = (stage: Stage) => {
+      const top = ROCK_HEIGHT + 0.02;
+      const now = currentArea(dungeon, stage);
+      const past = dungeon.splits
+        .slice(0, stage.splits)
+        .filter((index) => index !== now || !stage.splitting);
+      cuts.setPoints(past.flatMap((index) => cutLine(dungeon, index, top)));
+      // 部屋ができたら、分けた線は目立たないようにする
+      cuts.material.opacity = 0.6 - 0.42 * stage.rooms;
+      const area = dungeon.areas[now];
+      const marked =
+        area && stage.linking
+          ? outline(area.rect, top + 0.01)
+          : cutLine(dungeon, now, top + 0.01);
+      nowCut.setPoints(marked);
+      nowCut.visible = marked.length > 0;
+    };
+
+    const report = (kinds: Uint8Array, stage: Stage) => {
+      const list = rooms();
+      const links = dungeon.corridors.length + dungeon.extras.length;
+      const shown = stage.corridors + stage.extras;
+      context.readout(
+        "部屋（木の葉）",
+        stage.rooms > 0 ? `${list.length}` : "まだ置いていない"
+      );
+      context.readout("通路", `${shown} / ${links} 本`);
+      const deadEnds = list.filter(
+        (room) => countExits(room, kinds, COLUMNS) === 1
+      ).length;
+      context.readout(
+        "出入口が 1 つだけの部屋",
+        stage.done ? `${deadEnds}` : "—"
+      );
+      const reached = list.filter((room) => {
+        const distance = walk.distances[roomCell(room, COLUMNS)] ?? -1;
+        return distance >= 0 && distance <= walk.time * WALK.speed;
+      }).length;
+      context.readout(
+        "歩いて行けた部屋",
+        stage.done ? `${reached} / ${list.length}` : "—"
+      );
     };
 
     return {
       action(key) {
         if (key === "reseed") {
           seed++;
-          signature = "";
+          dungeon = buildDungeon(optionsFrom(params, seed));
+        }
+        replay();
+      },
+      change(key) {
+        if (key !== "speed") {
+          dungeon = buildDungeon(optionsFrom(params, seed));
+          finish();
         }
       },
       update({ dt }) {
-        const key = [
-          params["minSize"],
-          params["depth"],
-          params["ratio"],
-          params["roomFill"],
-          seed,
-        ].join("|");
-        if (key !== signature) {
-          signature = key;
-          build();
+        const before = stageOf(dungeon, progress);
+        progress += before.done ? 0 : dt * Number(params["speed"]);
+        const stage = stageOf(dungeon, progress);
+        const kinds = carve(dungeon, COLUMNS, ROWS, {
+          rooms: stage.rooms > 0,
+          corridors: stage.corridors,
+          extras: stage.extras,
+        });
+        if (stage.done) {
+          walk.time += dt;
+          const isOver =
+            walk.time > walk.farthest / WALK.speed + WALK.rest ||
+            walk.farthest === 0;
+          if (isOver) {
+            startWalk(kinds, walk.from + 1);
+          }
         }
-        progress += dt * Number(params["speed"]);
-        const total = order.length + 1 + corridors.length;
-        if (progress > total + 4 * Number(params["speed"])) {
-          seed++;
-          signature = "";
+        const ease = 1 - Math.exp(-9 * dt);
+        for (const [index, kind] of kinds.entries()) {
+          const now = dug[index] ?? 0;
+          dug[index] = now + (Math.min(1, kind) - now) * ease;
         }
-        const { splits, corridorsShown } = draw();
-        const leaves = nodes.filter((node) => !node.children).length;
-        context.readout("分けた回数", `${splits} / ${order.length}`);
-        context.readout("部屋（木の葉）", `${leaves}`);
-        context.readout("通路", `${corridorsShown} / ${corridors.length}`);
-        context.caption(
-          progress <= order.length
-            ? "範囲の長い方の辺を、真ん中あたりで 2 つに分ける。分けた 2 つをまた分ける…をくり返し、区画が最小の大きさを下回ったら止める。分け方は木として覚えておく。"
-            : progress <= order.length + 1
-              ? "木の葉（それ以上分けなかった区画）に、部屋を 1 つずつ置く。区画どうしが重ならないので、部屋も決して重ならない。"
-              : "分けたときの兄弟の区画どうしを通路でつなぐ（深い所から順に）。木の根までたどれば、すべての部屋が 1 つにつながることが保証される。"
-        );
+        paintAreas(stage.splits);
+        paintTiles(kinds, stage);
+        paintLines(stage);
+        drawTree(dungeon, stage);
+        report(kinds, stage);
+        context.caption(describe(stage));
       },
     };
-
-    function renderPartitionTiles(kind: Uint8Array<ArrayBuffer>) {
-      for (let index = 0; index < count; index++) {
-        const x = index % COLS;
-        const y = Math.floor(index / COLS);
-        const k = kind[index] ?? 0;
-        const height = k === 0 ? 0.42 : 0.06;
-        color.copy(k === 1 ? roomColor : k === 2 ? corridorColor : rock);
-        matrix.compose(
-          toWorld(x + 0.5, y + 0.5).setY(height / 2),
-          quaternion,
-          new Vector3(1, height, 1)
-        );
-        tiles.setMatrixAt(index, matrix);
-        tiles.setColorAt(index, color);
-      }
-    }
-
-    function renderPartitionOverlay(
-      context2d: CanvasRenderingContext2D | null,
-      splits: number,
-      roomsShown: boolean
-    ) {
-      if (context2d) {
-        context2d.clearRect(0, 0, canvas.width, canvas.height);
-        const maxDepth = Math.max(...nodes.map((node) => node.depth), 1);
-        const leafIndex = new Map<number, number>();
-        let leaves = 0;
-        const place = (index: number): number => {
-          const node = nodes[index];
-          if (!node?.children || !order.slice(0, splits).includes(index)) {
-            leafIndex.set(index, leaves);
-            leaves++;
-            return leaves - 1;
-          }
-          const a = place(node.children[0]);
-          const b = place(node.children[1]);
-          const middle = (a + b) / 2;
-          leafIndex.set(index, middle);
-          return middle;
-        };
-        place(0);
-        const xOf = (index: number) =>
-          16 +
-          ((leafIndex.get(index) ?? 0) / Math.max(1, leaves - 1)) *
-            (canvas.width - 32);
-        const yOf = (depth: number) =>
-          20 + (depth / maxDepth) * (canvas.height - 40);
-        context2d.lineWidth = 3;
-        for (let n = 0; n < splits; n++) {
-          const index = order[n] ?? 0;
-          const node = nodes[index];
-          for (const child of node?.children ?? []) {
-            context2d.strokeStyle =
-              DEPTH_COLORS[
-                Math.min(DEPTH_COLORS.length - 1, node?.depth ?? 0)
-              ] ?? "#ffffff";
-            context2d.beginPath();
-            context2d.moveTo(xOf(index), yOf(node?.depth ?? 0));
-            context2d.lineTo(xOf(child), yOf((node?.depth ?? 0) + 1));
-            context2d.stroke();
-          }
-        }
-        for (const [index] of leafIndex) {
-          const node = nodes[index];
-          context2d.fillStyle =
-            node?.room && roomsShown ? "#d9c7a4" : "#9a948b";
-          context2d.beginPath();
-          context2d.arc(xOf(index), yOf(node?.depth ?? 0), 6, 0, Math.PI * 2);
-          context2d.fill();
-        }
-      }
-    }
-
-    function paintRoomCells(
-      roomsShown: boolean,
-      kind: Uint8Array<ArrayBuffer>
-    ) {
-      if (roomsShown) {
-        for (const node of nodes) {
-          const { room } = node;
-          if (room) {
-            for (let { y } = room; y < room.y + room.h; y++) {
-              for (let { x } = room; x < room.x + room.w; x++) {
-                kind[y * COLS + x] = 1;
-              }
-            }
-          }
-        }
-      }
-    }
-
-    function carveRooms(fill: number, random: () => number) {
-      for (const node of nodes) {
-        if (node.children) {
-          continue;
-        }
-        const w = Math.max(
-          2,
-          Math.round((node.rect.w - 2) * (fill + random() * (1 - fill)))
-        );
-        const h = Math.max(
-          2,
-          Math.round((node.rect.h - 2) * (fill + random() * (1 - fill)))
-        );
-        const x =
-          node.rect.x +
-          1 +
-          Math.floor(random() * Math.max(1, node.rect.w - 1 - w));
-        const y =
-          node.rect.y +
-          1 +
-          Math.floor(random() * Math.max(1, node.rect.h - 1 - h));
-        node.room = {
-          x,
-          y,
-          w: Math.min(w, node.rect.w - 2),
-          h: Math.min(h, node.rect.h - 2),
-        };
-      }
-    }
   },
 };
-
-function chooseSplitAxis(rect: Rect, random: () => number) {
-  if (rect.w === rect.h) {
-    return random() < 0.5;
-  }
-  return rect.w > rect.h;
-}

@@ -13,7 +13,6 @@ import {
   getKeywordSubcategory,
 } from "../model/catalog";
 import { keywordBreadcrumbs, keywordPath } from "./keyword-paths";
-import { keywordSources, keywordSpecificSources } from "../model/sources";
 import { KeywordDetailHeader } from "./keyword-detail-header";
 import { KeywordReference } from "./keyword-reference";
 import { loadKeywordArticle } from "./load-keyword-article";
@@ -57,8 +56,10 @@ export async function KeywordDetailPage({
   const index = subcategory.keywords.findIndex((item) => item.slug === slug);
   const previous = index > 0 ? subcategory.keywords[index - 1] : undefined;
   const next = subcategory.keywords[index + 1];
-  const source = keywordSpecificSources[slug] ?? keywordSources[subcategoryId];
-  const { mdxContent, related } = await loadKeywordArticle(keyword, locale);
+  const { mdxContent, related, sources } = await loadKeywordArticle(
+    keyword,
+    locale
+  );
   const showDemo = keyword.demoKey !== undefined && hasDemo(keyword.demoKey);
   const displayName = locale === "ja" ? keyword.name : keyword.english;
   return (
@@ -101,8 +102,8 @@ export async function KeywordDetailPage({
         {related.length > 0 && (
           <RelatedKeywords locale={locale} related={related} />
         )}
-        {source && (
-          <KeywordReference locale={locale} source={source} slug={slug} />
+        {sources.length > 0 && (
+          <KeywordReference locale={locale} sources={sources} />
         )}
         <nav
           aria-label={

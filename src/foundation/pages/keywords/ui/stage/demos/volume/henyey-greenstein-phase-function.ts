@@ -11,23 +11,38 @@ import {
   SpriteMaterial,
   Vector3,
 } from "three";
-import { arrow, glowSprite, palette } from "../../kit";
-import type { DemoModule } from "../../types";
+import { arrow, glowSprite, palette, polyline, TAU } from "../../kit";
+import type { DemoModule, DemoParams } from "../../types";
 import { hudGraph } from "../../widgets";
 
-const LOBE_CENTER = new Vector3(-2.2, 1.3, 0);
-const BALL_CENTER = new Vector3(1.9, 1.3, 0);
-const BALL_RADIUS = 1.1;
+const LOBE_CENTER = new Vector3(-2, 1.85, 0);
+/** 最も強い向きの長さ。 */
+const LOBE_LENGTH = 1.5;
+const BALL_CENTER = new Vector3(2.55, 1.85, 0);
+const BALL_RADIUS = 0.98;
+const ORBIT_RADIUS = 1.75;
+const ISOTROPIC = 1 / (4 * Math.PI);
 
 /** ヘニエイ・グリーンシュタイン位相関数。cosTheta は散乱角の余弦。 */
 const henyeyGreenstein = (cosTheta: number, g: number) =>
   (1 - g * g) / (4 * Math.PI * (1 + g * g - 2 * g * cosTheta) ** 1.5);
 
+const describe = (params: DemoParams) => {
+  const g = Number(params["g"]);
+  if (g > 0.15) {
+    return "g が正だと、光の進む向きへ多く散らばる（前方散乱）。光源が霧の向こう側に来ると、光がこちらへ届いて明るい。";
+  }
+  if (g < -0.15) {
+    return "g が負だと、光が来た向きへ多く跳ね返る（後方散乱）。光源が手前にあるときのほうが、霧は明るく見える。";
+  }
+  return "g が 0 に近いと、どの向きにも同じだけ散らばる（等方散乱）。光源の位置を変えても、散乱の強さは変わらない。";
+};
+
 export const demo: DemoModule = {
-  alt: "霧や雲の粒子に当たった光が、どの方向へ散らばるかの偏りを表すヘニエイ・グリーンシュタイン位相関数のデモ。左の立体は、左から来た光が散乱される方向ごとの強さ。g が正なら前方（光の進む向き）へ、負なら後方へ多く散らばる。右の霧の球は、光源を背にして見ると g が大きいほど明るく輝く。",
-  camera: { position: [0, 1.8, 7], target: [0, 1.2, 0] },
-  studio: { background: "#070a12" },
-  bloom: { strength: 0.6, radius: 0.5, threshold: 0.7 },
+  alt: "霧や雲の粒子に当たった光が、どの方向へ散らばるかの偏りを表すヘニエイ・グリーンシュタイン位相関数のデモ。片側の立体は、横から来た光が散乱される方向ごとの強さ。g が正なら光の進む向き（前方）へ、負なら来た向き（後方）へ多く散らばる。もう片側の霧の球は、光源が球の向こう側にある逆光のとき、g が大きいほど明るく輝く。",
+  camera: { position: [-0.35, 2.5, 13], target: [-0.35, 1.3, 0], fov: 28 },
+  studio: { background: "#070a12", floor: false },
+  bloom: { strength: 0.35, radius: 0.4, threshold: 0.9 },
   controls: [
     {
       type: "range",
@@ -37,55 +52,69 @@ export const demo: DemoModule = {
       max: 0.95,
       step: 0.01,
       value: 0.6,
-      hint: "0 で全方向に均等（等方散乱）。雲や霧は 0.7〜0.9 程度の強い前方散乱です。",
+      hint: "0 で全方向に均等。雲や霧では 0.7〜0.9 がよく使われます。",
     },
-    { type: "toggle", key: "orbit", label: "右の光源を回す", value: true },
+    {
+      type: "range",
+      key: "angle",
+      label: "光源の位置（0° が霧の向こう側）",
+      min: 0,
+      max: 360,
+      step: 1,
+      value: 0,
+      format: (value) => `${value}°`,
+    },
+    { type: "toggle", key: "orbit", label: "光源を回す", value: true },
   ],
   legend: [
     { color: palette.amber, label: "入ってくる光" },
-    { color: palette.sky, label: "散乱の強さ（方向ごと）" },
+    { color: palette.sky, label: "散乱の強さ（向きごとの長さ）" },
   ],
   setup(context) {
-    const { scene, params } = context;
-    // 位相関数の立体（全方向）
-    const geometry = new SphereGeometry(1, 96, 48);
+    const { scene, camera, params } = context;
+    // 位相関数の立体。中心からの距離が、その向きへの散乱の強さ
+    const geometry = new SphereGeometry(1, 128, 96);
+    geometry.rotateZ(-Math.PI / 2);
     const position = geometry.getAttribute("position");
     const directions = Array.from({ length: position.count }, (_, index) =>
-      new Vector3(
-        position.getX(index),
-        position.getY(index),
-        position.getZ(index)
-      ).normalize()
+      new Vector3().fromBufferAttribute(position, index).normalize()
     );
     const colors = new Float32Array(position.count * 3);
-    geometry.setAttribute("color", new BufferAttribute(colors, 3));
+    const colorAttribute = new BufferAttribute(colors, 3);
+    geometry.setAttribute("color", colorAttribute);
     const lobe = new Mesh(
       geometry,
-      new MeshBasicMaterial({
-        vertexColors: true,
-        transparent: true,
-        opacity: 0.85,
-        side: DoubleSide,
-      })
+      new MeshBasicMaterial({ vertexColors: true, side: DoubleSide })
     );
     lobe.position.copy(LOBE_CENTER);
-    const incoming = arrow(palette.amber, { radius: 0.035, emissive: 1 });
+    lobe.frustumCulled = false;
+    const incoming = arrow(palette.amber, { radius: 0.03, emissive: 0.8 });
     incoming.set(
-      LOBE_CENTER.clone().add(new Vector3(-2, 0, 0)),
-      new Vector3(1.75, 0, 0)
+      LOBE_CENTER.clone().add(new Vector3(-LOBE_LENGTH - 1.7, 0, 0)),
+      new Vector3(1.6, 0, 0)
     );
-    const label = context.label("散乱の分布", { size: "md" });
-    label.position.copy(LOBE_CENTER).add(new Vector3(0, 1.6, 0));
-    scene.add(lobe, incoming, label);
-    const low = new Color("#1a3a8f");
-    const high = new Color("#9fe3ff");
+    const lobeLabel = context.label("向きごとの散乱の強さ", {
+      size: "md",
+      short: "散乱の強さ",
+    });
+    lobeLabel.position.copy(LOBE_CENTER).add(new Vector3(0, 1.85, 0));
+    const ballLabel = context.label("霧の球", { size: "md" });
+    ballLabel.position.copy(BALL_CENTER).add(new Vector3(0, 1.85, 0));
+    // 光が当たる粒。立体の長さはここから測る
+    const particle = new Mesh(
+      new SphereGeometry(0.06, 24, 16),
+      new MeshBasicMaterial({ color: palette.ink, depthTest: false })
+    );
+    particle.position.copy(LOBE_CENTER);
+    particle.renderOrder = 2;
+    scene.add(lobe, incoming, particle, lobeLabel, ballLabel);
+    const low = new Color("#17357f");
+    const high = new Color("#a5e4ff");
     const tint = new Color();
-    const forward = new Vector3(1, 0, 0);
-    const updateLobe = (g: number) => {
-      const peak = Math.max(henyeyGreenstein(1, g), henyeyGreenstein(-1, g));
+    const updateLobe = (g: number, peak: number) => {
       for (const [index, direction] of directions.entries()) {
-        const value = henyeyGreenstein(direction.dot(forward), g) / peak;
-        const radius = 1.3 * Math.cbrt(value);
+        const value = henyeyGreenstein(direction.x, g) / peak;
+        const radius = LOBE_LENGTH * value;
         position.setXYZ(
           index,
           direction.x * radius,
@@ -93,16 +122,13 @@ export const demo: DemoModule = {
           direction.z * radius
         );
         tint.copy(low).lerp(high, Math.sqrt(value));
-        colors[index * 3] = tint.r;
-        colors[index * 3 + 1] = tint.g;
-        colors[index * 3 + 2] = tint.b;
+        tint.toArray(colors, index * 3);
       }
       position.needsUpdate = true;
-      const color = geometry.getAttribute("color");
-      color.needsUpdate = true;
+      colorAttribute.needsUpdate = true;
     };
 
-    // 霧の球（中を光が散乱する）
+    // 霧の球（中で光が 1 回だけ散乱する）
     const uniforms = {
       uG: { value: 0.6 },
       uLight: { value: new Vector3() },
@@ -128,7 +154,7 @@ export const demo: DemoModule = {
           uniform vec3 uCenter;
           varying vec3 vWorld;
           const float R = ${BALL_RADIUS.toFixed(2)};
-          const float SIGMA = 1.1;
+          const float SIGMA = 1.2;
           vec2 sphereHit(vec3 ro, vec3 rd) {
             vec3 oc = ro - uCenter;
             float b = dot(oc, rd);
@@ -152,17 +178,16 @@ export const demo: DemoModule = {
               vec3 toLight = uLight - p;
               float distance = length(toLight);
               vec3 l = toLight / distance;
-              // 光源から p までに通る霧の長さ（球との交差）で光を弱める
-              vec2 lightHit = sphereHit(p, l);
-              float inside = max(lightHit.y, 0.0);
-              float reach = exp(-SIGMA * inside) * 14.0 / (distance * distance);
+              // 光源から p までに通る霧の長さで、届く光を弱める
+              float inside = max(sphereHit(p, l).y, 0.0);
+              float reach = exp(-SIGMA * inside) * 16.0 / (distance * distance);
               // 散乱角：光の進む向き（-l）と、目へ向かう向き（-rd）のなす角
-              float cosTheta = dot(l, rd);
-              light += transmittance * SIGMA * stepSize * reach * phase(cosTheta) * vec3(1.0, 0.85, 0.65);
-              transmittance *= exp(-SIGMA * stepSize);
+              float stepT = exp(-SIGMA * stepSize);
+              light += transmittance * (1.0 - stepT) * reach * phase(dot(l, rd)) * vec3(1.0, 0.86, 0.68);
+              transmittance *= stepT;
             }
-            light += vec3(0.02, 0.03, 0.05) * (1.0 - transmittance);
             float alpha = 1.0 - transmittance;
+            light += vec3(0.02, 0.026, 0.04) * alpha;
             gl_FragColor = vec4(light / max(alpha, 1e-3), alpha);
             #include <tonemapping_fragment>
             #include <colorspace_fragment>
@@ -171,66 +196,82 @@ export const demo: DemoModule = {
       })
     );
     ball.position.copy(BALL_CENTER);
-    scene.add(ball);
+    /** 0° は霧の球の向こう側（カメラの反対側）。 */
+    const onOrbit = (angle: number, out = new Vector3()) =>
+      out.set(
+        BALL_CENTER.x + Math.sin(angle) * ORBIT_RADIUS,
+        BALL_CENTER.y,
+        BALL_CENTER.z - Math.cos(angle) * ORBIT_RADIUS
+      );
+    const orbit = polyline(
+      Array.from({ length: 97 }, (_, index) => onOrbit((index / 96) * TAU)),
+      palette.muted,
+      { width: 1.5, opacity: 0.6, dashed: true, dashSize: 0.1, gapSize: 0.1 }
+    );
     const bulb = new Sprite(
       new SpriteMaterial({
         map: glowSprite(),
-        color: new Color("#ffcf8a").multiplyScalar(3),
+        color: new Color("#ffcf8a").multiplyScalar(2.5),
         blending: AdditiveBlending,
         depthWrite: false,
       })
     );
-    bulb.scale.setScalar(0.5);
-    scene.add(bulb);
+    bulb.scale.setScalar(0.42);
+    scene.add(orbit, ball, bulb);
 
     const graph = hudGraph(context, {
-      title: "散乱の強さ（横軸：散乱角 0°〜180°、最大を 1 に正規化）",
-      xLabel: "180°",
+      title: "向きごとの散乱の強さ（最大を 1 とする）",
+      xMax: 180,
+      xLabel: "散乱角 180°",
     });
+    const toEye = new Vector3();
+    const travel = new Vector3();
     let drawnG = Number.NaN;
-    let angle = 0;
+    let degrees = 0;
 
     return {
+      change(key) {
+        if (key === "angle") {
+          context.setParam("orbit", false);
+        }
+        if (key === "orbit" && params["orbit"] !== true) {
+          context.setParam("angle", Math.round(degrees));
+        }
+      },
       update({ dt }) {
         const g = Number(params["g"]);
         if (g !== drawnG) {
           drawnG = g;
-          updateLobe(g);
-          const peak = Math.max(
-            henyeyGreenstein(1, g),
-            henyeyGreenstein(-1, g)
-          );
+          const peak = henyeyGreenstein(g < 0 ? -1 : 1, g);
+          updateLobe(g, peak);
           graph.setSeries([
             {
-              fn: (t) => henyeyGreenstein(Math.cos(t * Math.PI), g) / peak,
+              fn: (angle) =>
+                henyeyGreenstein(Math.cos((angle / 180) * Math.PI), g) / peak,
               color: palette.sky,
-              label: `g = ${g.toFixed(2)}`,
+              label: "点線：霧の球から目に届く向き",
             },
           ]);
         }
-        if (params["orbit"] === true) {
-          angle += dt * 0.5;
-        }
-        // 光源は球の周りを回り、奥（カメラの反対側）に来ると逆光になる
-        uniforms.uLight.value.set(
-          BALL_CENTER.x + Math.sin(angle) * 2.1,
-          BALL_CENTER.y + 0.3,
-          BALL_CENTER.z - Math.cos(angle) * 2.1
-        );
+        degrees =
+          params["orbit"] === true
+            ? (degrees + dt * 24) % 360
+            : Number(params["angle"]);
+        onOrbit((degrees / 180) * Math.PI, uniforms.uLight.value);
         uniforms.uG.value = g;
         bulb.position.copy(uniforms.uLight.value);
-        const backlit = Math.cos(angle) > 0.5;
+        // 球の中心での散乱角：光の進む向きと、目へ向かう向きのなす角
+        travel.subVectors(BALL_CENTER, uniforms.uLight.value).normalize();
+        toEye.subVectors(camera.position, BALL_CENTER).normalize();
+        const cosTheta = travel.dot(toEye);
+        const scatterAngle = (Math.acos(cosTheta) / Math.PI) * 180;
+        graph.setMarker(scatterAngle);
+        context.readout("目に届く散乱角", `${Math.round(scatterAngle)}°`);
         context.readout(
-          "右の光源",
-          backlit ? "霧の向こう側（逆光）" : "手前・横"
+          "その向きの強さ（等方散乱を 1 とする）",
+          `${(henyeyGreenstein(cosTheta, g) / ISOTROPIC).toFixed(2)} 倍`
         );
-        context.caption(
-          g > 0.3
-            ? "前方散乱（g > 0）が強いと、光の進む向きにばかり散らばる。光源を背にした霧や雲の縁が輝き、光源の手前から見ると暗く見える。"
-            : g < -0.3
-              ? "後方散乱（g < 0）では、光が来た方向へ跳ね返りやすい。光源の側から見ると明るい。"
-              : "g が 0 に近いと、全方向に均等に散らばる（等方散乱）。どこから見ても同じ明るさになる。"
-        );
+        context.caption(describe(params));
       },
     };
   },

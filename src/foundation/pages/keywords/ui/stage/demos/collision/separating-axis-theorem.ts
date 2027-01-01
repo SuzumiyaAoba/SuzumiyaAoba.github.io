@@ -7,110 +7,330 @@ import {
   Vector2,
   Vector3,
 } from "three";
-import { arrow, palette, polyline, segments } from "../../kit";
-import type { DemoModule } from "../../types";
-import { handle } from "../../widgets";
+import type { Vec2 } from "../../gjk2d";
+import { arrow, clamp, palette, polyline, segments, TAU } from "../../kit";
+import { poseTour } from "../../pose-tour";
+import type { DemoContext, DemoModule } from "../../types";
+import { handle, HUD_FONT, hudCanvas } from "../../widgets";
+import { leastIndex } from "../../numeric";
 
-type V2 = { x: number; y: number };
-
-const SHAPE_A: readonly V2[] = [
-  { x: 0, y: 1.1 },
-  { x: 1.05, y: 0.35 },
-  { x: 0.65, y: -0.9 },
-  { x: -0.65, y: -0.9 },
-  { x: -1.05, y: 0.35 },
+const PENTAGON: readonly Vec2[] = [0, 1, 2, 3, 4].map((corner) => ({
+  x: 1.08 * Math.sin((corner / 5) * TAU),
+  y: -1.08 * Math.cos((corner / 5) * TAU),
+}));
+const QUAD: readonly Vec2[] = [
+  { x: -1.35, y: -0.6 },
+  { x: 1.35, y: -0.6 },
+  { x: 1.05, y: 0.6 },
+  { x: -1.05, y: 0.6 },
 ];
-const SHAPE_B: readonly V2[] = [
-  { x: -1.5, y: -0.55 },
-  { x: 1.5, y: -0.55 },
-  { x: 1.2, y: 0.55 },
-  { x: -1.2, y: 0.55 },
-];
-/** 軸を描く位置（図形から離した直線）。 */
-const AXIS_OFFSET = 2.7;
+const CENTER_B: Vec2 = { x: 0.75, y: 0.25 };
+const ANGLE_B = -0.32;
+/** 影を落とす直線を、図形からどれだけ離して描くか。 */
+const AXIS_GAP = 0.42;
+const HOLD = 2.6;
+const ROW_HEIGHT = 27;
+/** 自動で動かすときに止まる、緑の形の位置。 */
+const STOPS = [
+  [-2.3, 0.55],
+  [-1.25, 0.1],
+  [-2.05, -0.75],
+  [-0.65, -0.55],
+] as const;
 
-const transform = (
-  points: readonly V2[],
-  x: number,
-  y: number,
-  angle: number
-) =>
-  points.map((p) => ({
-    x: x + p.x * Math.cos(angle) - p.y * Math.sin(angle),
-    y: y + p.x * Math.sin(angle) + p.y * Math.cos(angle),
-  }));
-
-/** 辺の外向きの法線（単位ベクトル）。 */
-const edgeNormals = (points: readonly V2[]) =>
-  points.map((p, i) => {
-    const q = points[(i + 1) % points.length] ?? p;
-    const dx = q.x - p.x;
-    const dy = q.y - p.y;
-    const length = Math.hypot(dx, dy);
-    return { x: dy / length, y: -dx / length };
-  });
-
-const project = (points: readonly V2[], axis: V2) => {
-  let min = Number.POSITIVE_INFINITY;
-  let max = Number.NEGATIVE_INFINITY;
-  for (const p of points) {
-    const t = p.x * axis.x + p.y * axis.y;
-    min = Math.min(min, t);
-    max = Math.max(max, t);
-  }
-  return { min, max };
+type AxisName = { shape: "A" | "B"; edge: number };
+type Shadow = { min: number; max: number };
+type AxisResult = AxisName & {
+  normal: Vec2;
+  a: Shadow;
+  b: Shadow;
+  /** 影が離れるまで A を動かす長さ。すでに隙間があるときは負。 */
+  overlap: number;
+  /** その長さに当たる、軸の上の範囲。 */
+  span: readonly [number, number];
+  /** 影を離すとき、A を軸の正の向き（1）と負の向き（-1）のどちらへ動かすか。 */
+  side: number;
 };
 
-const toWorld = (p: V2, y = 0.03) => new Vector3(p.x, y, p.y);
+const place = (points: readonly Vec2[], center: Vec2, angle: number): Vec2[] =>
+  points.map(({ x, y }) => ({
+    x: center.x + x * Math.cos(angle) - y * Math.sin(angle),
+    y: center.y + x * Math.sin(angle) + y * Math.cos(angle),
+  }));
 
-function polygonMesh(color: string, opacity: number) {
-  const mesh = new Mesh(
-    new ShapeGeometry(new Shape()),
+/** 辺ごとに、辺に垂直な単位ベクトルを求める。影を比べるだけなので、向きは内外を問わない。 */
+const edgeNormals = (points: readonly Vec2[]) =>
+  points.map((from, index) => {
+    const to = points[(index + 1) % points.length] ?? from;
+    const length = Math.hypot(to.x - from.x, to.y - from.y);
+    return { x: (to.y - from.y) / length, y: (from.x - to.x) / length };
+  });
+
+function shadowOf(points: readonly Vec2[], axis: Vec2): Shadow {
+  const values = points.map(({ x, y }) => x * axis.x + y * axis.y);
+  return { min: Math.min(...values), max: Math.max(...values) };
+}
+
+/** 両方の形のすべての辺について、垂直な軸に落ちる影を比べる。 */
+function compareShadows(shapeA: readonly Vec2[], shapeB: readonly Vec2[]) {
+  const candidates = [
+    { shape: "A" as const, points: shapeA },
+    { shape: "B" as const, points: shapeB },
+  ].flatMap(({ shape, points }) =>
+    edgeNormals(points).map((normal, index) => ({
+      shape,
+      edge: index + 1,
+      normal,
+    }))
+  );
+  return candidates.map((candidate): AxisResult => {
+    const a = shadowOf(shapeA, candidate.normal);
+    const b = shadowOf(shapeB, candidate.normal);
+    // 近いほうの端から抜ける。片方の影が他方に含まれるときも、外へ出るまでの長さになる
+    const forward = b.max - a.min;
+    const backward = a.max - b.min;
+    return forward < backward
+      ? { ...candidate, a, b, overlap: forward, span: [a.min, b.max], side: 1 }
+      : {
+          ...candidate,
+          a,
+          b,
+          overlap: backward,
+          span: [b.min, a.max],
+          side: -1,
+        };
+  });
+}
+
+/** A を B から押し出す、いちばん短いずらし方。 */
+function smallestPush(results: readonly AxisResult[]) {
+  const [best] = results.toSorted((p, q) => p.overlap - q.overlap);
+  const length = best ? best.overlap * best.side : 0;
+  return {
+    x: (best?.normal.x ?? 0) * length,
+    y: (best?.normal.y ?? 0) * length,
+  };
+}
+
+const nameOf = ({ shape, edge }: AxisName) => `${shape} の辺 ${edge}`;
+const shadowText = (overlap: number) =>
+  `${overlap < 0 ? "隙間" : "重なり"} ${Math.abs(overlap).toFixed(2)}`;
+const lift = ({ x, y }: Vec2, height = 0.04) => new Vector3(x, height, y);
+
+function polygonView(
+  context: DemoContext,
+  points: readonly Vec2[],
+  color: string
+) {
+  const fill = new Mesh(
+    new ShapeGeometry(
+      new Shape(points.map(({ x, y }) => new Vector2(x, -y)))
+    ).rotateX(-Math.PI / 2),
     new MeshBasicMaterial({
       color,
       transparent: true,
-      opacity,
+      opacity: 0.26,
       side: DoubleSide,
       depthWrite: false,
     })
   );
   const outline = polyline([], color, { width: 3 });
-  const set = (points: readonly V2[]) => {
-    const shape = new Shape(points.map((p) => new Vector2(p.x, -p.y)));
-    mesh.geometry.dispose();
-    mesh.geometry = new ShapeGeometry(shape);
-    mesh.rotation.x = -Math.PI / 2;
-    mesh.position.y = 0.02;
-    const closed = [...points, points[0] ?? { x: 0, y: 0 }];
-    outline.setPoints(closed.map((p) => toWorld(p, 0.04)));
+  context.scene.add(fill, outline);
+  return (center: Vec2, angle: number) => {
+    fill.position.set(center.x, 0.02, center.y);
+    fill.rotation.y = -angle;
+    const placed = place(points, center, angle);
+    outline.setPoints([...placed, ...placed.slice(0, 1)].map((p) => lift(p)));
+    return placed;
   };
-  return { mesh, outline, set };
 }
 
+/** 選んだ軸を図形から離した直線として描き、2 つの影と、その間の隙間を載せる。 */
+function axisView(context: DemoContext) {
+  const line = segments([], palette.amber, {
+    width: 1.5,
+    opacity: 0.7,
+    dashed: true,
+  });
+  const edgeLine = polyline([], palette.amber, { width: 6 });
+  const shadowA = segments([], palette.lime, { width: 8 });
+  const shadowB = segments([], palette.sky, { width: 8 });
+  const between = segments([], palette.ink, { width: 4 });
+  const guides = segments([], palette.muted, {
+    width: 1,
+    opacity: 0.6,
+    dashed: true,
+    dashSize: 0.08,
+    gapSize: 0.08,
+  });
+  const label = context.label("", { color: palette.ink });
+  context.scene.add(line, edgeLine, guides, shadowA, shadowB, between, label);
+
+  return (
+    result: AxisResult,
+    shapeA: readonly Vec2[],
+    shapeB: readonly Vec2[]
+  ) => {
+    const { normal, a, b, overlap, span } = result;
+    // 軸に垂直な 2 つの向きのうち、画面の奥になる側へ離して描く
+    const flip = normal.x > 0 ? -1 : 1;
+    const outward = { x: -normal.y * flip, y: normal.x * flip };
+    const offset =
+      Math.max(
+        ...[...shapeA, ...shapeB].map(
+          ({ x, y }) => x * outward.x + y * outward.y
+        )
+      ) + AXIS_GAP;
+    const onAxis = (at: number, lane = 0, height = 0.05) =>
+      lift(
+        {
+          x: outward.x * (offset + lane) + normal.x * at,
+          y: outward.y * (offset + lane) + normal.y * at,
+        },
+        height
+      );
+    line.setPoints([onAxis(-7), onAxis(7)]);
+    // 重なっても両方が見えるように、影の線を少しずらす
+    shadowA.setPoints([onAxis(a.min, 0.05), onAxis(a.max, 0.05)]);
+    shadowB.setPoints([onAxis(b.min, -0.05), onAxis(b.max, -0.05)]);
+    between.visible = overlap < 0;
+    between.setPoints(span.map((at) => onAxis(at, 0, 0.08)));
+    guides.setPoints(
+      [
+        { points: shapeA, shadow: a },
+        { points: shapeB, shadow: b },
+      ].flatMap(({ points, shadow }) =>
+        [shadow.min, shadow.max].flatMap((end) => {
+          const [corner = CENTER_B] = points.toSorted(
+            (p, q) =>
+              Math.abs(p.x * normal.x + p.y * normal.y - end) -
+              Math.abs(q.x * normal.x + q.y * normal.y - end)
+          );
+          return [lift(corner), onAxis(end)];
+        })
+      )
+    );
+    const source = result.shape === "A" ? shapeA : shapeB;
+    edgeLine.setPoints(
+      [result.edge - 1, result.edge % source.length].map((corner) =>
+        lift(source[corner] ?? CENTER_B, 0.06)
+      )
+    );
+    label.setText(shadowText(overlap), Math.abs(overlap).toFixed(2));
+    // 札の幅の分だけ、傾いた軸からは遠くに置く
+    label.position.copy(
+      onAxis((span[0] + span[1]) / 2, 0.28 + 0.45 * Math.abs(outward.x))
+    );
+  };
+}
+
+/** 調べた軸の影を、上から順に並べる図。 */
+function shadowTable(context: DemoContext, count: number) {
+  const { canvas, paint } = hudCanvas(context, {
+    title: "軸ごとの影（白は隙間、赤は最小の重なり）",
+    height: count * ROW_HEIGHT + 4,
+  });
+  const middle = 268;
+  const scale = 43;
+  return (
+    results: readonly AxisResult[],
+    progress: number,
+    shown: number,
+    best: number
+  ) => {
+    if (!paint) {
+      return;
+    }
+    paint.clearRect(0, 0, canvas.width, canvas.height);
+    paint.font = `20px ${HUD_FONT}`;
+    for (const [index, result] of results.entries()) {
+      const y = 2 + index * ROW_HEIGHT;
+      const { normal, a, b, overlap, span } = result;
+      const center = CENTER_B.x * normal.x + CENTER_B.y * normal.y;
+      const toX = (value: number) => middle + (value - center) * scale;
+      if (index === shown) {
+        paint.fillStyle = "rgb(247 182 76 / 0.22)";
+        paint.fillRect(0, y, canvas.width, ROW_HEIGHT - 1);
+      }
+      paint.fillStyle = index <= progress ? "#e9e5df" : "#6b665e";
+      paint.fillText(nameOf(result), 4, y + 20);
+      if (index > progress) {
+        continue;
+      }
+      paint.fillStyle = palette.lime;
+      paint.fillRect(toX(a.min), y + 4, (a.max - a.min) * scale, 8);
+      paint.fillStyle = palette.sky;
+      paint.fillRect(toX(b.min), y + 15, (b.max - b.min) * scale, 8);
+      const [from, to] = [toX(span[0]), toX(span[1])];
+      if (overlap < 0 || index === best) {
+        paint.fillStyle = overlap < 0 ? "#ffffff" : palette.coral;
+        paint.fillRect(Math.min(from, to), y + 10, Math.abs(to - from), 7);
+      }
+    }
+  };
+}
+
+type Phase = "moving" | "checking" | "apart" | "overlapping" | "pushed";
+
+const CAPTIONS: Record<Phase, string> = {
+  moving:
+    "形が動くと、軸に落ちる影も動く。どれか 1 本の軸で影が離れていれば、2 つの形は重なっていない。",
+  checking:
+    "辺に垂直な軸を 1 本ずつ取り、2 つの形の影を比べる。この軸では影が重なっているので、次の軸を調べる。",
+  apart:
+    "影の間に隙間がある（白い線）。軸に垂直な直線で 2 つの形を分けられるので、残りの軸は調べずに終わる。",
+  overlapping:
+    "どの軸でも影が重なるので、2 つの形は重なっている。重なりが最小の軸の向きへ、その長さだけずらせば離れる（赤い矢印）。",
+  pushed:
+    "緑の細い輪郭の位置から、最小移動ベクトル（赤い矢印）の分だけ押し出した。2 つの形は、ちょうど触れ合う。",
+};
+
+const phaseOf = (state: {
+  colliding: boolean;
+  finished: boolean;
+  pushed: boolean;
+  moving: boolean;
+}): Phase => {
+  if (!state.finished) {
+    return "checking";
+  }
+  if (state.pushed) {
+    return "pushed";
+  }
+  if (state.moving) {
+    return "moving";
+  }
+  return state.colliding ? "overlapping" : "apart";
+};
+
 export const demo: DemoModule = {
-  alt: "2 つの凸多角形が重なっているかを、分離軸定理で調べるデモ。両方の多角形の辺の法線を 1 本ずつ軸として取り、多角形の頂点をその軸に投影して、区間（影）を比べる。どれか 1 本の軸で 2 つの区間の間に隙間があれば、その軸が分離軸で、多角形は重なっていない。すべての軸で区間が重なっていれば、多角形は重なっており、重なりがいちばん小さい軸の方向へ、その量だけ押し出せば離れる（最小移動ベクトル）。緑の多角形はドラッグで動かせる。",
+  alt: "2 つの凸多角形が重なっているかを、分離軸定理で調べるデモ。五角形と四角形の辺に垂直な軸を 1 本ずつ取り、2 つの形をその軸に映した影を比べる。影の間に隙間のある軸が見つかれば、2 つの形は重なっていないと決まり、そこで打ち切る。9 本のどの軸でも影が重なれば、形は重なっており、重なりが最小の軸の向きへその長さだけ押し出せば離れる。",
   camera: {
-    position: [0, 11, 5.5],
-    target: [0, 0, 0.8],
-    fov: 42,
+    position: [-0.45, 7.3, 2.1],
+    target: [-0.45, 0, -0.12],
+    fov: 40,
     orbit: false,
   },
   controls: [
     {
       type: "range",
       key: "angle",
-      label: "緑の多角形の向き",
-      min: -180,
-      max: 180,
+      label: "緑の形の向き",
+      min: -36,
+      max: 36,
       step: 1,
-      value: 20,
+      value: 10,
       format: (value) => `${value}°`,
     },
     {
-      type: "toggle",
-      key: "cycle",
-      label: "軸を 1 本ずつ順に見せる",
-      value: true,
+      type: "range",
+      key: "interval",
+      label: "1 本の軸を見る時間",
+      min: 0.2,
+      max: 2,
+      step: 0.1,
+      value: 0.8,
+      format: (value) => `${value.toFixed(1)} 秒`,
     },
     {
       type: "toggle",
@@ -119,230 +339,145 @@ export const demo: DemoModule = {
       value: false,
     },
     { type: "toggle", key: "auto", label: "自動で動かす", value: true },
+    { type: "button", key: "replay", label: "軸をもう一度調べる" },
   ],
   legend: [
-    { color: palette.lime, label: "多角形 A（ドラッグで動かせる）とその影" },
-    { color: palette.sky, label: "多角形 B とその影" },
-    { color: palette.amber, label: "今見ている軸" },
-    { color: palette.coral, label: "最小移動ベクトル（重なっているとき）" },
+    { color: palette.lime, label: "形 A と、その影" },
+    { color: palette.sky, label: "形 B と、その影" },
+    { color: palette.amber, label: "調べている軸と、もとの辺" },
+    { color: palette.coral, label: "最小移動ベクトル" },
   ],
-  hint: "緑の多角形の中心の球をドラッグすると動かせます",
+  hint: "緑の形の中心の球をドラッグすると、動かせます。",
   setup(context) {
     const { scene, params } = context;
-    const a = polygonMesh(palette.lime, 0.28);
-    const b = polygonMesh(palette.sky, 0.28);
-    scene.add(a.mesh, a.outline, b.mesh, b.outline);
+    const drawA = polygonView(context, PENTAGON, palette.lime);
+    const drawB = polygonView(context, QUAD, palette.sky);
+    const drawAxis = axisView(context);
+    const before = polyline([], palette.lime, { width: 1.5, opacity: 0.55 });
+    const push = arrow(palette.coral, { radius: 0.032, overlay: true });
     const grip = handle(palette.lime, 0.12);
-    grip.position.set(-2.2, 0.1, 0.2);
-    scene.add(grip);
-    let dragging = 0;
+    grip.position.set(STOPS[0][0], 0.1, STOPS[0][1]);
+    scene.add(before, push, grip);
+    const drawTable = shadowTable(context, PENTAGON.length + QUAD.length);
+
+    const tour = poseTour(STOPS);
+    let checked = 0;
+    let timer = 0;
+    let dragged = false;
+    const replay = () => {
+      checked = 0;
+      timer = 0;
+    };
     context.draggable(grip, {
       normal: [0, 1, 0],
+      clamp: (position) => {
+        position.x = clamp(position.x, -2.9, 3);
+        position.z = clamp(position.z, -1, 1);
+      },
       onDrag: () => {
-        dragging = 3;
+        dragged = true;
+        context.setParam("auto", false);
       },
     });
-    const axisLine = segments([], palette.amber, {
-      width: 1.5,
-      opacity: 0.7,
-      dashed: true,
-    });
-    const shadowA = segments([], palette.lime, { width: 7 });
-    const shadowB = segments([], palette.sky, { width: 7 });
-    const gap = segments([], palette.ink, { width: 3 });
-    const guides = segments([], palette.muted, {
-      width: 1,
-      opacity: 0.6,
-      dashed: true,
-      dashSize: 0.08,
-      gapSize: 0.08,
-    });
-    const mtv = arrow(palette.coral, { radius: 0.03, overlay: true });
-    scene.add(axisLine, shadowA, shadowB, gap, guides, mtv);
-    const axisLabel = context.label("", { color: palette.amber });
-    scene.add(axisLabel);
 
-    let cycleTime = 0;
-    let bAngle = 0;
-
-    return {
-      update({ dt, time }) {
-        dragging = Math.max(0, dragging - dt);
-        if (params["auto"] === true && dragging === 0) {
-          grip.position.set(
-            Math.sin(time * 0.45) * 2.4,
-            0.1,
-            Math.cos(time * 0.3) * 0.9
-          );
+    const advance = (dt: number, last: number) => {
+      timer += dt;
+      if (checked < last) {
+        if (timer > Number(params["interval"])) {
+          checked++;
+          timer = 0;
         }
-        bAngle += dt * 0.15;
-        const angleA = (Number(params["angle"]) * Math.PI) / 180;
-        let polyA = transform(
-          SHAPE_A,
-          grip.position.x,
-          grip.position.z,
-          angleA
-        );
-        const polyB = transform(SHAPE_B, 0.4, 0.1, bAngle);
-        const axes = [
-          ...edgeNormals(polyA).map((n) => ({ n, owner: "A" })),
-          ...edgeNormals(polyB).map((n) => ({ n, owner: "B" })),
-        ];
-        // すべての軸で投影を比べ、隙間（分離軸）と最小の重なりを探す
-        let separating = -1;
-        let smallest = Number.POSITIVE_INFINITY;
-        let smallestAxis = 0;
-        const results = axes.map(({ n }, i) => {
-          const pa = project(polyA, n);
-          const pb = project(polyB, n);
-          const overlap = Math.min(pa.max, pb.max) - Math.max(pa.min, pb.min);
-          if (overlap < 0 && separating < 0) {
-            separating = i;
-          }
-          if (overlap < smallest) {
-            smallest = overlap;
-            smallestAxis = i;
-          }
-          return { pa, pb, overlap };
-        });
-        const colliding = separating < 0;
-        let pushed = false;
-        ({ polyA, pushed } = resolveOverlap(
-          colliding,
-          axes,
-          smallestAxis,
-          smallest,
-          polyA,
-          angleA,
-          pushed
-        ));
-        a.set(polyA);
-        b.set(polyB);
-
-        cycleTime += dt;
-        const shown =
-          params["cycle"] === true
-            ? Math.floor(cycleTime / 1.1) % axes.length
-            : colliding
-              ? smallestAxis
-              : Math.max(0, separating);
-        const current = axes[shown];
-        const result = results[shown];
-        renderProjectionAxis(current, result, polyA, polyB, shown, axes);
-        mtv.visible = colliding && !pushed;
-        if (colliding && !pushed) {
-          const axis = axes[smallestAxis]?.n ?? { x: 1, y: 0 };
-          const sign =
-            (grip.position.x - 0.4) * axis.x +
-              (grip.position.z - 0.1) * axis.y <
-            0
-              ? -1
-              : 1;
-          mtv.set(
-            new Vector3(grip.position.x, 0.12, grip.position.z),
-            new Vector3(
-              axis.x * smallest * sign,
-              0,
-              axis.y * smallest * sign
-            ).multiplyScalar(1.001)
-          );
-        }
-        context.readout("判定", colliding ? "重なっている" : "離れている");
-        context.readout(
-          "分離軸",
-          colliding
-            ? "なし（全部の軸で重なる）"
-            : `軸 ${separating + 1}（最初に見つかった隙間）`
-        );
-        context.readout(
-          "最小の重なり",
-          colliding ? `${smallest.toFixed(3)}（軸 ${smallestAxis + 1}）` : "—"
-        );
-        context.caption(
-          colliding
-            ? "両方の多角形の辺の法線（合わせて 9 本）のどれに投影しても、影が重なっている。凸多角形では、これが「重なっている」ことの証明になる。重なりがいちばん小さい軸の方向へ、その量だけ押し出せば離れる（赤い矢印、最小移動ベクトル）。"
-            : "ある軸に投影したとき、2 つの影の間に隙間があれば（白い線）、その軸に垂直な直線で 2 つの多角形を分けられる。1 本見つかった時点で「重なっていない」と決まり、残りの軸は調べなくてよい。"
-        );
-      },
+      } else if (timer > HOLD && params["auto"] === true) {
+        tour.next(grip.position);
+        replay();
+      }
     };
 
-    function resolveOverlap(
-      colliding: boolean,
-      axes: { n: { x: number; y: number }; owner: string }[],
-      smallestAxis: number,
-      smallest: number,
-      initialPolyA: { x: number; y: number }[],
-      angleA: number,
-      initialPushed: boolean
-    ) {
-      let polyA = initialPolyA;
-      let pushed = initialPushed;
-
-      if (colliding && params["resolve"] === true) {
-        const axis = axes[smallestAxis]?.n ?? { x: 1, y: 0 };
-        const centerA = { x: grip.position.x, y: grip.position.z };
-        const centerB = { x: 0.4, y: 0.1 };
-        const sign =
-          (centerA.x - centerB.x) * axis.x + (centerA.y - centerB.y) * axis.y <
-          0
-            ? -1
-            : 1;
-        grip.position.x += axis.x * smallest * sign;
-        grip.position.z += axis.y * smallest * sign;
-        polyA = transform(SHAPE_A, grip.position.x, grip.position.z, angleA);
-        pushed = true;
+    /** 調べる軸を進め、いまどこまで分かっているかを返す。 */
+    const examine = (results: readonly AxisResult[], dt: number) => {
+      const separating = results.findIndex(({ overlap }) => overlap < 0);
+      const colliding = separating === -1;
+      // 隙間のある軸が見つかった所で打ち切る
+      const last = colliding ? results.length - 1 : separating;
+      if (dragged) {
+        replay();
+        dragged = context.pointer.down;
       }
-      return { polyA, pushed };
-    }
+      const moving = tour.moving || dragged;
+      if (!moving) {
+        advance(dt, last);
+      }
+      const finished = moving || checked >= last;
+      const answer = colliding
+        ? leastIndex(results.map(({ overlap }) => overlap))
+        : separating;
+      return {
+        colliding,
+        moving,
+        finished,
+        /** 図に示す軸と、調べ終えた軸の番号。 */
+        shown: finished ? answer : checked,
+        progress: finished ? last : checked,
+      };
+    };
 
-    function renderProjectionAxis(
-      current: { n: { x: number; y: number }; owner: string } | undefined,
-      result:
-        | {
-            pa: { min: number; max: number };
-            pb: { min: number; max: number };
-            overlap: number;
-          }
-        | undefined,
-      polyA: { x: number; y: number }[],
-      polyB: { x: number; y: number }[],
-      shown: number,
-      axes: { n: { x: number; y: number }; owner: string }[]
-    ) {
-      if (current && result) {
-        const { n } = current;
-        const perp = { x: -n.y, y: n.x };
-        // 軸は図形から AXIS_OFFSET だけ離した直線として描く
-        const base = { x: perp.x * AXIS_OFFSET, y: perp.y * AXIS_OFFSET };
-        const onAxis = (t: number) =>
-          toWorld({ x: base.x + n.x * t, y: base.y + n.y * t }, 0.05);
-        axisLine.setPoints([onAxis(-6), onAxis(6)]);
-        shadowA.setPoints([onAxis(result.pa.min), onAxis(result.pa.max)]);
-        shadowB.setPoints([onAxis(result.pb.min), onAxis(result.pb.max)]);
-        const hasGap = result.overlap < 0;
-        gap.visible = hasGap;
-        if (hasGap) {
-          const from = Math.min(result.pa.max, result.pb.max);
-          const to = Math.max(result.pa.min, result.pb.min);
-          gap.setPoints([onAxis(from).setY(0.08), onAxis(to).setY(0.08)]);
+    return {
+      update({ dt }) {
+        if (params["auto"] === true) {
+          tour.advance(dt, grip.position);
         }
-        // 頂点から軸へ下ろした補助線（影の両端だけ）
-        const extremes: Vector3[] = [];
-        for (const poly of [polyA, polyB]) {
-          const values = poly.map((p) => p.x * n.x + p.y * n.y);
-          for (const value of [Math.min(...values), Math.max(...values)]) {
-            const p = poly[values.indexOf(value)];
-            if (p) {
-              extremes.push(toWorld(p, 0.05), onAxis(value));
-            }
-          }
-        }
-        guides.setPoints(extremes);
-        axisLabel.setText(
-          `軸 ${shown + 1} / ${axes.length}（${current.owner} の辺の法線）：${hasGap ? "隙間あり → 分離軸" : `重なり ${result.overlap.toFixed(2)}`}`
+        const center = { x: grip.position.x, y: grip.position.z };
+        const angle = (Number(params["angle"]) * Math.PI) / 180;
+        const shapeA = place(PENTAGON, center, angle);
+        const shapeB = drawB(CENTER_B, ANGLE_B);
+        const results = compareShadows(shapeA, shapeB);
+        const { colliding, moving, finished, shown, progress } = examine(
+          results,
+          dt
         );
-        axisLabel.position.copy(onAxis(-2.6)).setY(0.3);
-      }
-    }
+
+        const shift = smallestPush(results);
+        const isOverlapping = colliding && finished;
+        const pushed = isOverlapping && params["resolve"] === true;
+        const settled = pushed
+          ? { x: center.x + shift.x, y: center.y + shift.y }
+          : center;
+        const placedA = drawA(settled, angle);
+        before.visible = pushed;
+        before.setPoints(
+          [...shapeA, ...shapeA.slice(0, 1)].map((point) => lift(point))
+        );
+        push.set(
+          lift(center, 0.12),
+          isOverlapping ? lift(shift, 0) : new Vector3()
+        );
+
+        const current = results[shown];
+        const after = pushed ? compareShadows(placedA, shapeB)[shown] : current;
+        if (current && after) {
+          // 押し出した後は計算の丸めで、影がごくわずかに離れることがある
+          const touching = { ...after, overlap: Math.max(after.overlap, 0) };
+          drawAxis(pushed ? touching : after, placedA, shapeB);
+          context.readout("見ている軸", `${nameOf(current)} に垂直`);
+          context.readout(
+            "2 つの影",
+            `${shadowText(current.overlap)}${pushed ? " → 0.00" : ""}`
+          );
+        }
+        drawTable(results, progress, shown, isOverlapping ? shown : -1);
+        context.readout("調べた軸", `${progress + 1} / ${results.length} 本`);
+        const verdict = colliding ? "重なっている" : "離れている";
+        context.readout("結果", finished ? verdict : "調べている");
+
+        const phase = phaseOf({ colliding, finished, pushed, moving });
+        context.caption(CAPTIONS[phase]);
+      },
+      action: replay,
+      change(key) {
+        if (key === "angle") {
+          replay();
+        }
+      },
+    };
   },
 };

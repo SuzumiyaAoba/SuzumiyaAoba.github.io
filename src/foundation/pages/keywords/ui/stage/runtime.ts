@@ -1,10 +1,10 @@
 import {
   ACESFilmicToneMapping,
-  CanvasTexture,
   Color,
   DirectionalLight,
   Fog,
   HemisphereLight,
+  InstancedMesh,
   Mesh,
   PCFShadowMap,
   PerspectiveCamera,
@@ -31,7 +31,7 @@ import {
   CSS2DObject,
   CSS2DRenderer,
 } from "three/addons/renderers/CSS2DRenderer.js";
-import { disposeObject, palette } from "./kit";
+import { clamp, disposeObject, gradientBackdrop, palette } from "./kit";
 import type {
   DemoContext,
   DemoInstance,
@@ -39,12 +39,28 @@ import type {
   DemoParams,
   Vec3,
 } from "./types";
+import { viewInput } from "./view-input";
 
 type StageCallbacks = {
   onReadout: (values: readonly (readonly [string, string])[]) => void;
   onCaption: (text: string) => void;
   onParam: (key: string, value: number | boolean | string) => void;
 };
+
+/** 描画面がこの幅（px）より狭いと、ラベルを short に切り替える。 */
+const NARROW_STAGE = 520;
+
+/** 親までさかのぼって、どこも非表示になっていないか。 */
+function isShown(object: Object3D) {
+  let current: Object3D | null = object;
+  while (current) {
+    if (!current.visible) {
+      return false;
+    }
+    current = current.parent;
+  }
+  return true;
+}
 
 export type StageHandle = {
   setPlaying: (playing: boolean) => void;
@@ -56,26 +72,23 @@ export type StageHandle = {
   dispose: () => void;
 };
 
-const MAX_DT = 1 / 20;
-const READOUT_INTERVAL = 120;
+/** 描画面と、その上や下に置く要素。 */
+type StageElements = {
+  /** 描画面の大きさを決める枠。 */
+  container: HTMLElement;
+  canvas: HTMLCanvasElement;
+  /** 3D ラベルと、描画面に重ねる要素。 */
+  labelLayer: HTMLElement;
+  /** デモが追加するグラフの置き場所。 */
+  hud: HTMLElement;
+};
 
-function backgroundTexture(top: string, bottom: string) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 16;
-  canvas.height = 256;
-  const context = canvas.getContext("2d");
-  if (context) {
-    const gradient = context.createLinearGradient(0, 0, 0, 256);
-    gradient.addColorStop(0, top);
-    gradient.addColorStop(0.55, bottom);
-    gradient.addColorStop(1, bottom);
-    context.fillStyle = gradient;
-    context.fillRect(0, 0, 16, 256);
-  }
-  const texture = new CanvasTexture(canvas);
-  texture.colorSpace = SRGBColorSpace;
-  return texture;
-}
+const MAX_DT = 1 / 20;
+/** 床のある場面で、視点を下げられる高さの下限（m）。 */
+const MIN_EYE_HEIGHT = 0.15;
+const READOUT_INTERVAL = 120;
+/** 各デモの構図を決めたときの縦横比。これより縦長の画面では視野を縦に広げる。 */
+const DESIGN_ASPECT = 16 / 9;
 
 /** 距離で消えていく方眼の床。 */
 function gridFloor() {
@@ -124,10 +137,17 @@ function gridFloor() {
 const toVector = (value: Vec3 | undefined, fallback: Vec3) =>
   new Vector3(...(value ?? fallback));
 
+/** 左右が切れないように、縦長の画面で縦の視野角（度）を広げる。 */
+const fitFov = (fov: number, aspect: number) => {
+  if (aspect >= DESIGN_ASPECT) {
+    return fov;
+  }
+  const half = Math.tan((fov * Math.PI) / 360) * (DESIGN_ASPECT / aspect);
+  return (Math.atan(half) * 360) / Math.PI;
+};
+
 export function createStage(
-  container: HTMLElement,
-  canvas: HTMLCanvasElement,
-  labelLayer: HTMLElement,
+  { container, canvas, labelLayer, hud }: StageElements,
   demo: DemoModule,
   params: DemoParams,
   callbacks: StageCallbacks
@@ -145,15 +165,14 @@ export function createStage(
   renderer.shadowMap.type = PCFShadowMap;
 
   const labels = new CSS2DRenderer({ element: labelLayer });
-  const hudRoot = document.createElement("div");
-  hudRoot.className = "keyword-stage-hud-slot";
   const overlayRoot = document.createElement("div");
   overlayRoot.className = "keyword-stage-overlay-slot";
-  labelLayer.append(overlayRoot, hudRoot);
+  labelLayer.append(overlayRoot);
 
   const scene = new Scene();
   const cameraOptions = demo.camera ?? { position: [4, 3, 6] as const };
-  const camera = new PerspectiveCamera(cameraOptions.fov ?? 40, 1, 0.05, 200);
+  const designFov = cameraOptions.fov ?? 40;
+  const camera = new PerspectiveCamera(designFov, 1, 0.05, 200);
   const initialPosition = toVector(cameraOptions.position, [4, 3, 6]);
   const initialTarget = toVector(cameraOptions.target, [0, 0.5, 0]);
   camera.position.copy(initialPosition);
@@ -164,17 +183,16 @@ export function createStage(
     return resource;
   };
 
-  const studio =
-    demo.studio === false
-      ? undefined
-      : typeof demo.studio === "object"
-        ? demo.studio
-        : {};
+  const studioOptions = typeof demo.studio === "object" ? demo.studio : {};
+  const studio = demo.studio === false ? undefined : studioOptions;
   let environment: Texture | undefined;
   if (studio) {
     const background = studio.background ?? palette.background;
     scene.background = track(
-      backgroundTexture(palette.backgroundTop, background)
+      gradientBackdrop([
+        [0, palette.backgroundTop],
+        [0.55, background],
+      ])
     );
     if (studio.fog ?? true) {
       scene.fog = new Fog(background, 14, 34);
@@ -214,6 +232,7 @@ export function createStage(
     scene.background = new Color(palette.background);
   }
 
+  const orbit = cameraOptions.orbit ?? true;
   const controls = new OrbitControls(camera, canvas);
   controls.target.copy(initialTarget);
   controls.enableDamping = true;
@@ -222,27 +241,49 @@ export function createStage(
   controls.enablePan = false;
   controls.minDistance = 1;
   controls.maxDistance = 40;
-  controls.enabled = cameraOptions.orbit ?? true;
+  controls.enabled = orbit;
   controls.autoRotate = (cameraOptions.autoRotate ?? 0) !== 0;
   controls.autoRotateSpeed = (cameraOptions.autoRotate ?? 0) / 6;
   controls.update();
-  // 1 本指の縦スクロールはページに渡し、2 本指で視点を操作する。
-  canvas.style.touchAction = "pan-y";
-  controls.touches = { ONE: null, TWO: 2 };
+  const hasFloor = studio !== undefined && (studio.floor ?? true);
+  /** 床のある場面では、視点が床の下へ回り込まないようにする。 */
+  const keepAboveFloor = () => {
+    if (!hasFloor) {
+      return;
+    }
+    const lowest = Math.min(MIN_EYE_HEIGHT, initialPosition.y);
+    const distance = camera.position.distanceTo(controls.target);
+    controls.maxPolarAngle = Math.acos(
+      clamp((lowest - controls.target.y) / distance, -1, 1)
+    );
+  };
+  let needsRender = true;
+  const goHome = () => {
+    camera.position.copy(initialPosition);
+    controls.target.copy(initialTarget);
+    controls.update();
+    needsRender = true;
+  };
+  // 縦のスクロールはページに渡す。視点を動かさない場面では、ページの拡大も渡す
+  canvas.style.touchAction = orbit ? "pan-y" : "pan-y pinch-zoom";
+  const stopViewInput = orbit
+    ? viewInput(canvas, camera, controls, () => {
+        needsRender = true;
+      })
+    : undefined;
 
   const size = new Vector2(1, 1);
   const pointer = { ndc: new Vector2(), inside: false, down: false };
   const readouts = new Map<string, string>();
   const resizeHandlers: ((width: number, height: number) => void)[] = [];
   let customRender: (() => void) | null = null;
-  let needsRender = true;
 
   const raycaster = new Raycaster();
   const hoverRaycaster = new Raycaster();
   const hoverPlane = new Plane();
   type Draggable = {
     object: Object3D;
-    normal: Vector3;
+    normal: Vector3 | "view";
     origin: Vec3 | undefined;
     clamp: ((position: Vector3) => unknown) | undefined;
     onDrag: ((position: Vector3) => unknown) | undefined;
@@ -274,6 +315,11 @@ export function createStage(
     setAutoRotate: (enabled) => {
       controls.autoRotate = enabled && (cameraOptions.autoRotate ?? 0) !== 0;
     },
+    setView: (position, target) => {
+      initialPosition.set(...position);
+      initialTarget.set(...target);
+      goHome();
+    },
     setParam: (key, value) => {
       params[key] = value;
       callbacks.onParam(key, value);
@@ -284,20 +330,34 @@ export function createStage(
       element.className = "keyword-stage-label";
       element.dataset["tone"] = options.tone ?? "strong";
       element.dataset["size"] = options.size ?? "sm";
+      const setColor = (color: string) => {
+        element.style.setProperty("--label-color", color);
+      };
       if (options.color) {
-        element.style.setProperty("--label-color", options.color);
+        setColor(options.color);
       }
-      element.textContent = text;
       const object = new CSS2DObject(element);
-      const setText = (next: string) => {
+      let full = text;
+      let { short } = options;
+      const refresh = () => {
+        const next =
+          size.x < NARROW_STAGE && short !== undefined ? short : full;
         if (element.textContent !== next) {
           element.textContent = next;
         }
+        element.hidden = next === "";
       };
-      return Object.assign(object, { setText });
+      refresh();
+      resizeHandlers.push(refresh);
+      const setText = (next: string, nextShort?: string) => {
+        full = next;
+        short = nextShort;
+        refresh();
+      };
+      return Object.assign(object, { setText, setColor });
     },
     hud: (element) => {
-      hudRoot.append(element);
+      hud.append(element);
     },
     overlay: (element) => {
       overlayRoot.append(element);
@@ -311,7 +371,10 @@ export function createStage(
     draggable: (object, options) => {
       draggables.push({
         object,
-        normal: toVector(options.normal, [0, 1, 0]).normalize(),
+        normal:
+          options.normal === "view"
+            ? "view"
+            : toVector(options.normal, [0, 1, 0]).normalize(),
         origin: options.origin,
         clamp: options.clamp,
         onDrag: options.onDrag,
@@ -354,9 +417,24 @@ export function createStage(
     track(composer);
   }
 
+  /**
+   * デモの物を場面に足す。
+   * InstancedMesh を包む球は、最初に描くときに 1 度だけ計算される。そのあと個体を動かすと、
+   * 見えている物まで画面の外と判定されて消えるので、判定せずにいつも描く。
+   */
+  const setUpDemo = () => {
+    const created = demo.setup(context);
+    scene.traverse((object) => {
+      if (object instanceof InstancedMesh) {
+        object.frustumCulled = false;
+      }
+    });
+    return created;
+  };
+
   const baseChildren = scene.children.length;
   const baseDisposables = disposables.length;
-  let instance: DemoInstance = demo.setup(context);
+  let instance: DemoInstance = setUpDemo();
   let time = 0;
   let previous = 0;
   let frame = 0;
@@ -392,7 +470,9 @@ export function createStage(
     const dt =
       previous === 0 ? 1 / 60 : Math.min(MAX_DT, (timestamp - previous) / 1000);
     previous = timestamp;
-    const moved = controls.update(dt);
+    keepAboveFloor();
+    // 一時停止中は、自動回転も進めない
+    const moved = controls.update(playing ? dt : 0);
     if (playing) {
       time += dt;
       instance.update({ time, dt });
@@ -419,7 +499,7 @@ export function createStage(
     needsRender = true;
   });
 
-  const resize = () => {
+  const applySize = () => {
     const width = Math.max(1, container.clientWidth);
     const height = Math.max(1, container.clientHeight);
     size.set(width, height);
@@ -428,18 +508,28 @@ export function createStage(
     composer?.setSize(width, height);
     labels.setSize(width, height);
     camera.aspect = width / height;
+    camera.fov = fitFov(designFov, camera.aspect);
     camera.updateProjectionMatrix();
     for (const handler of resizeHandlers) {
       handler(width, height);
     }
     needsRender = true;
-    if (!active) {
-      render();
-    }
   };
-  const resizeObserver = new ResizeObserver(resize);
+  const resizeObserver = new ResizeObserver(() => {
+    // 隠れていて大きさがない間は、前の大きさのまま残す
+    if (container.clientWidth === 0 || container.clientHeight === 0) {
+      return;
+    }
+    applySize();
+    // 大きさを変えると描画面は消える。空のまま画面に出ないように、ここで描き直す
+    instance.update({ time, dt: 0 });
+    render();
+    needsRender = false;
+  });
   resizeObserver.observe(container);
-  resize();
+  // 最初の update より前には描かない。法線を update で計算する形は、法線のないまま
+  // 描くと、平らな陰影のシェーダーが作られて、そのまま使われ続ける
+  applySize();
 
   // ---- ポインター操作 ----
   const plane = new Plane();
@@ -454,21 +544,26 @@ export function createStage(
       -((event.clientY - rect.top) / rect.height) * 2 + 1
     );
     raycaster.setFromCamera(pointer.ndc, camera);
+    // 小窓に写さない物は別の層にある。カメラに見える層は、すべてつかめるようにする
+    raycaster.layers.mask = camera.layers.mask;
   };
 
   const findDraggable = () => {
-    if (draggables.length === 0) {
+    // 隠してある物は、線の上にあってもつかめないようにする
+    const shown = draggables.filter((item) => isShown(item.object));
+    if (shown.length === 0) {
       return;
     }
-    const hits = raycaster.intersectObjects(
-      draggables.map((item) => item.object),
-      true
-    );
-    const [first] = hits;
+    const first = raycaster
+      .intersectObjects(
+        shown.map((item) => item.object),
+        true
+      )
+      .find(({ object }) => isShown(object));
     if (!first) {
       return;
     }
-    return draggables.find((item) => {
+    return shown.find((item) => {
       let current: Object3D | null = first.object;
       while (current) {
         if (current === item.object) {
@@ -481,8 +576,15 @@ export function createStage(
   };
 
   const onPointerDown = (event: PointerEvent) => {
+    // 2 本目の指は視点の操作に使う。1 本目を離しても、押したことにしない
+    if (!event.isPrimary) {
+      downAt = undefined;
+      return;
+    }
     updatePointer(event);
     pointer.down = true;
+    pointer.inside = true;
+    needsRender = true;
     downAt = { x: event.clientX, y: event.clientY };
     const target = findDraggable();
     if (target) {
@@ -492,12 +594,27 @@ export function createStage(
       const origin = target.origin
         ? new Vector3(...target.origin)
         : target.object.getWorldPosition(new Vector3());
-      plane.setFromNormalAndCoplanarPoint(target.normal, origin);
+      const normal =
+        target.normal === "view"
+          ? camera.getWorldDirection(new Vector3())
+          : target.normal;
+      plane.setFromNormalAndCoplanarPoint(normal, origin);
       canvas.style.cursor = "grabbing";
     }
   };
 
+  /** つかめる物の上か、押せる場所があるかを示すカーソル。 */
+  const hoverCursor = () => {
+    if (findDraggable()) {
+      return "grab";
+    }
+    return pickers.length > 0 ? "crosshair" : "";
+  };
+
   const onPointerMove = (event: PointerEvent) => {
+    if (!event.isPrimary) {
+      return;
+    }
     updatePointer(event);
     pointer.inside = true;
     needsRender = true;
@@ -514,21 +631,25 @@ export function createStage(
       return;
     }
     if (event.pointerType === "mouse") {
-      canvas.style.cursor = findDraggable()
-        ? "grab"
-        : pickers.length > 0
-          ? "crosshair"
-          : "";
+      canvas.style.cursor = hoverCursor();
     }
   };
 
-  const onPointerUp = (event: PointerEvent) => {
+  /** つかんでいた物を放す。つかんでいなければ false を返す。 */
+  const release = () => {
     pointer.down = false;
-    if (dragging) {
-      dragging = undefined;
-      controls.enabled = cameraOptions.orbit ?? true;
-      canvas.releasePointerCapture(event.pointerId);
-      canvas.style.cursor = "";
+    if (!dragging) {
+      return false;
+    }
+    dragging = undefined;
+    downAt = undefined;
+    controls.enabled = orbit;
+    canvas.style.cursor = "";
+    return true;
+  };
+
+  const onPointerUp = (event: PointerEvent) => {
+    if (!event.isPrimary || release()) {
       return;
     }
     const moved = downAt
@@ -548,34 +669,34 @@ export function createStage(
     }
   };
 
+  /** ブラウザが操作を引き取ったとき。押したことにはしない。 */
+  const onPointerCancel = (event: PointerEvent) => {
+    if (event.isPrimary) {
+      release();
+      downAt = undefined;
+    }
+  };
+
   const onPointerLeave = () => {
     pointer.inside = false;
     needsRender = true;
   };
 
-  const onWheel = (event: WheelEvent) => {
-    // 通常のスクロールはページに渡し、Ctrl/⌘（トラックパッドのピンチ）でのみズームする。
-    if (!(event.ctrlKey || event.metaKey) || !(cameraOptions.orbit ?? true)) {
-      return;
+  /** 物をつかむ指と、視点を動かす 2 本の指を、ページのスクロールに取られないようにする。 */
+  const onTouch = (event: TouchEvent) => {
+    const isView = orbit && event.touches.length > 1;
+    if ((dragging || isView) && event.cancelable) {
+      event.preventDefault();
     }
-    event.preventDefault();
-    const offset = camera.position.clone().sub(controls.target);
-    const scale = Math.exp(event.deltaY * 0.004);
-    const distance = Math.min(
-      controls.maxDistance,
-      Math.max(controls.minDistance, offset.length() * scale)
-    );
-    offset.setLength(distance);
-    camera.position.copy(controls.target).add(offset);
-    needsRender = true;
   };
 
   canvas.addEventListener("pointerdown", onPointerDown);
   canvas.addEventListener("pointermove", onPointerMove);
   canvas.addEventListener("pointerup", onPointerUp);
-  canvas.addEventListener("pointercancel", onPointerUp);
+  canvas.addEventListener("pointercancel", onPointerCancel);
   canvas.addEventListener("pointerleave", onPointerLeave);
-  canvas.addEventListener("wheel", onWheel, { passive: false });
+  canvas.addEventListener("touchstart", onTouch, { passive: false });
+  canvas.addEventListener("touchmove", onTouch, { passive: false });
 
   const teardownInstance = () => {
     instance.dispose?.();
@@ -602,12 +723,7 @@ export function createStage(
       instance.action?.(key);
       needsRender = true;
     },
-    resetCamera: () => {
-      camera.position.copy(initialPosition);
-      controls.target.copy(initialTarget);
-      controls.update();
-      needsRender = true;
-    },
+    resetCamera: goHome,
     restart: () => {
       time = 0;
       teardownInstance();
@@ -621,15 +737,19 @@ export function createStage(
       for (const resource of disposables.splice(baseDisposables)) {
         resource.dispose();
       }
-      hudRoot.replaceChildren();
+      hud.replaceChildren();
       overlayRoot.replaceChildren();
       draggables.length = 0;
       pickers.length = 0;
       resizeHandlers.length = 0;
       customRender = null;
       readouts.clear();
-      instance = demo.setup(context);
-      resize();
+      // デモが前に変えた視野や位置のずれを、開いたときの値に戻す
+      camera.fov = designFov;
+      camera.zoom = 1;
+      camera.clearViewOffset();
+      instance = setUpDemo();
+      applySize();
       instance.update({ time: 0, dt: 0 });
       needsRender = true;
       if (!active) {
@@ -643,9 +763,11 @@ export function createStage(
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);
       canvas.removeEventListener("pointerup", onPointerUp);
-      canvas.removeEventListener("pointercancel", onPointerUp);
+      canvas.removeEventListener("pointercancel", onPointerCancel);
       canvas.removeEventListener("pointerleave", onPointerLeave);
-      canvas.removeEventListener("wheel", onWheel);
+      canvas.removeEventListener("touchstart", onTouch);
+      canvas.removeEventListener("touchmove", onTouch);
+      stopViewInput?.();
       teardownInstance();
       controls.dispose();
       disposeObject(scene);
@@ -654,8 +776,12 @@ export function createStage(
       }
       environment?.dispose();
       labelLayer.replaceChildren();
+      hud.replaceChildren();
       renderer.dispose();
-      renderer.forceContextLoss();
+      // 取り上げられた後に重ねて手放すと、警告が出る
+      if (!renderer.getContext().isContextLost()) {
+        renderer.forceContextLoss();
+      }
     },
   };
 }

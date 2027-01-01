@@ -1,19 +1,58 @@
-import { CylinderGeometry, Mesh, Vector3 } from "three";
-import { arrowheadGeometry, crowd, limit } from "../../agents";
-import { palette, rng, segments, standard } from "../../kit";
+import { Vector3 } from "three";
+import { limit } from "../../agents";
+import { fishSchool } from "../../creatures";
+import { clamp, palette, rng, segments } from "../../kit";
+import { boulder } from "../../rocks";
+import { undersea } from "../../undersea";
 import type { DemoModule } from "../../types";
 
 const AGENTS = 28;
 const AGENT_RADIUS = 0.18;
-const HEIGHT = 0.15;
+/** 魚が泳ぐ高さと、岩の高さ（m）。 */
+const HEIGHT = 0.5;
+const ROCK_HEIGHT = 1.15;
+const FISH_SCALE = 1.35;
 const START_X = -5.6;
 const END_X = 5.6;
 
 type Pillar = { center: Vector3; radius: number };
 
+/** 泳ぐ速さ 1 m/s あたりに進む、くねりの位相（ラジアン/秒）。 */
+const WAG = 7;
+/** 魚の体の色。 */
+const SCALES = ["#f2c46b", "#f5d79a", "#ecb04c"];
+/** 泳ぐ範囲の外に置く岩と海藻（x, z, 大きさ）。 */
+const SEA_FLOOR = {
+  rocks: [
+    [-6.6, -3.9, 1.1],
+    [-5.4, -4.4, 0.7],
+    [5.9, -4.1, 1],
+    [7, -2.9, 0.7],
+    [-7, 3.7, 0.8],
+    [6.6, 3.9, 0.9],
+    [1.2, -4.7, 0.9],
+  ],
+  weeds: [
+    [-5.9, -3.5, 1],
+    [-3.6, -4.3, 1.1],
+    [-1, -4.4, 0.9],
+    [2.4, -4.4, 1.2],
+    [4.8, -4.3, 0.9],
+    [6.4, -3.3, 1],
+    [-6.2, 3.9, 0.7],
+    [5.7, 4.1, 0.7],
+    [-7.2, 0.5, 0.9],
+  ],
+} as const;
+
+/** 泳ぎ始める所と泳ぎ終わる所で、魚が急に現れたり消えたりしないようにする倍率。 */
+const entrance = (x: number) =>
+  clamp((x - START_X) / 0.7) * clamp((END_X - x) / 0.7);
+
 export const demo: DemoModule = {
-  alt: "柱が立ち並ぶ広場を、左から右へ横切るエージェントの群れ。各エージェントは進行方向に触角のような先読み線を伸ばし、柱に触れそうなら横へ舵を切ってよける。回避をオフにすると柱にぶつかって詰まる。",
-  camera: { position: [0, 9.2, 6.6], target: [0, 0, 0.3] },
+  alt: "大きな岩が並ぶ海底を、左から右へ横切る魚の群れ。1 匹ずつが進行方向に触角のような先読み線を伸ばし、岩に触れそうなら横へ舵を切ってよける。回避をオフにすると岩にぶつかって詰まる。",
+  camera: { position: [0, 8, 5.9], target: [0, 0.2, 0.15] },
+  studio: { floor: false },
   controls: [
     { type: "toggle", key: "avoid", label: "障害物回避", value: true },
     {
@@ -39,8 +78,16 @@ export const demo: DemoModule = {
     { type: "toggle", key: "feelers", label: "先読み線を表示", value: true },
   ],
   legend: [
-    { color: palette.muted, label: "先読み線（何もない）" },
-    { color: palette.coral, label: "先読み線（柱を検知）" },
+    {
+      color: palette.ink,
+      label: "先読み線（何もない）",
+      when: [{ key: "feelers", is: [true] }],
+    },
+    {
+      color: palette.coral,
+      label: "先読み線（岩を検知）",
+      when: [{ key: "feelers", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
@@ -62,20 +109,17 @@ export const demo: DemoModule = {
         pillars.push({ center, radius });
       }
     }
-    for (const pillar of pillars) {
-      const mesh = new Mesh(
-        new CylinderGeometry(pillar.radius, pillar.radius, 1.2, 32),
-        standard("#4a566b", { roughness: 0.5 })
-      );
-      mesh.position.set(pillar.center.x, 0.6, pillar.center.z);
-      mesh.castShadow = true;
-      mesh.receiveShadow = true;
-      scene.add(mesh);
+    for (const { center, radius } of pillars) {
+      const rock = boulder(radius, ROCK_HEIGHT);
+      rock.position.set(center.x, 0, center.z);
+      rock.rotation.y = center.x * 5;
+      scene.add(rock);
     }
-    const agents = crowd(AGENTS, palette.cyan, {
-      geometry: arrowheadGeometry(0.4, 0.16),
-    });
-    scene.add(agents);
+    const agents = fishSchool(AGENTS);
+    scene.add(
+      undersea(context, { width: 32, depth: 24, fog: [12, 26], ...SEA_FLOOR }),
+      agents
+    );
     const positions = Array.from(
       { length: AGENTS },
       (_, index) =>
@@ -87,8 +131,9 @@ export const demo: DemoModule = {
     );
     const velocities = positions.map(() => new Vector3(1.4, 0, 0));
     const lanes = positions.map((position) => position.z);
-    const quiet = segments([], palette.muted, { width: 1.2, opacity: 0.6 });
-    const alert = segments([], palette.coral, { width: 2 });
+    const wags = positions.map(() => random() * 6);
+    const quiet = segments([], palette.ink, { width: 1.4, opacity: 0.45 });
+    const alert = segments([], palette.coral, { width: 2.6 });
     scene.add(quiet, alert);
 
     const desired = new Vector3();
@@ -124,18 +169,12 @@ export const demo: DemoModule = {
         if (alert.visible) {
           alert.setPoints(alertPoints);
         }
-        context.readout(
-          "柱を検知しているエージェント",
-          `${alertPoints.length / 2} 体`
-        );
-        context.readout(
-          "柱に接触していた時間（合計）",
-          `${bumps.toFixed(1)} 秒`
-        );
+        context.readout("岩を検知している魚", `${alertPoints.length / 2} 匹`);
+        context.readout("岩に触れていた時間（合計）", `${bumps.toFixed(1)} 秒`);
         context.caption(
           avoid
-            ? "進行方向に伸ばした先読み線が柱にかかったら、柱から離れる横向きの力を足す。目標へ向かう力と合成され、流れるように迂回する。"
-            : "回避なし：目標へまっすぐ進む力しかないので、柱に正面からぶつかり、押し戻されながら滑るように回り込むしかない。"
+            ? "進行方向に伸ばした先読み線が岩にかかったら、岩から離れる横向きの力を足す。目標へ向かう力と合成され、流れるように迂回する。"
+            : "回避なし：目標へまっすぐ進む力しかないので、岩に正面からぶつかり、押し戻されながら滑るように回り込むしかない。"
         );
       },
     };
@@ -171,7 +210,7 @@ export const demo: DemoModule = {
         velocity.addScaledVector(limit(steer, 30), dt);
         limit(velocity, 2.2);
         position.addScaledVector(velocity, dt);
-        // 柱にめり込んだら押し戻す（回避しない場合はここで詰まる）
+        // 岩にめり込んだら押し戻す（回避しない場合はここで詰まる）
         for (const pillar of pillars) {
           toCenter.copy(position).sub(pillar.center.clone().setY(HEIGHT));
           const overlap = pillar.radius + AGENT_RADIUS - toCenter.length();
@@ -184,10 +223,16 @@ export const demo: DemoModule = {
         if (position.x > END_X) {
           position.x = START_X;
         }
-        agents.set(index, position, velocity);
+        wags[index] = (wags[index] ?? 0) + velocity.length() * WAG * dt;
+        agents.set(index, position, velocity, {
+          scale: FISH_SCALE * entrance(position.x),
+          phase: -(wags[index] ?? 0),
+          swing: 0.035,
+        });
+        agents.paint(index, SCALES[index % SCALES.length] ?? "#ffffff");
         (threat ? alertPoints : quietPoints).push(
-          position.clone().setY(0.2),
-          ahead.clone().setY(0.2)
+          position.clone(),
+          ahead.clone()
         );
       }
     }
@@ -200,7 +245,7 @@ export const demo: DemoModule = {
       lookAhead: number
     ) {
       if (threat && avoid) {
-        // 柱の中心から見て先読み点が外れる向きへ、横方向の力をかける
+        // 岩の中心から見て先読み点が外れる向きへ、横方向の力をかける
         const away = ahead.clone().sub(threat.center.clone().setY(HEIGHT));
         away.addScaledVector(heading, -away.dot(heading));
         if (away.lengthSq() < 1e-4) {
@@ -223,7 +268,7 @@ export const demo: DemoModule = {
       let threat = initialThreat;
 
       for (const pillar of pillars) {
-        // 先読み線分上で柱の中心に最も近い点を求める
+        // 先読み線分上で岩の中心に最も近い点を求める
         toCenter.copy(pillar.center).setY(HEIGHT).sub(position);
         const along = Math.max(0, Math.min(lookAhead, toCenter.dot(heading)));
         closest.copy(position).addScaledVector(heading, along);

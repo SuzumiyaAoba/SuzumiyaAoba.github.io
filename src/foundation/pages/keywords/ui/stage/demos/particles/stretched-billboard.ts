@@ -38,7 +38,7 @@ export const demo: DemoModule = {
   ],
   legend: [
     { color: palette.amber, label: "火花" },
-    { color: palette.sky, label: "雨粒" },
+    { color: palette.sky, label: "雨粒", when: [{ key: "rain", is: [true] }] },
   ],
   setup(context) {
     const { scene, params } = context;
@@ -160,10 +160,10 @@ export const demo: DemoModule = {
         rainDots.visible = !stretched && rain;
         flash.intensity = 2.5 + Math.sin(time * 40) * 0.8;
         context.readout("火花", `${SPARKS} 粒`);
-        context.readout("雨粒", rain ? `${RAIN} 粒` : "—");
+        context.readout("雨粒", rain ? `${RAIN} 粒` : "");
         context.caption(
           stretched
-            ? "板の長軸を画面上の速度方向に合わせ、速いほど長く伸ばす。1 フレームの間に動いた軌跡が残像のように見え、速さが伝わる。"
+            ? "板の長軸を画面上の速度方向に合わせ、速いほど長く伸ばす。動いた跡の残像のように見え、速さが伝わる。"
             : "同じ速度で飛んでいても、丸い点のままでは止まった粉がばらまかれているように見える。"
         );
       },

@@ -1,332 +1,143 @@
 import {
+  BufferAttribute,
   BufferGeometry,
-  Float32BufferAttribute,
+  LineBasicMaterial,
+  LineSegments,
   Mesh,
-  MeshBasicMaterial,
   MeshStandardMaterial,
   Vector3,
 } from "three";
-import { palette, pointCloud, segments } from "../../kit";
-import type { DemoModule } from "../../types";
+import {
+  applyStencil,
+  gapToLimit,
+  refine,
+  smoothNormals,
+} from "../../catmull-clark";
+import type { PolyMesh, Stencil } from "../../catmull-clark";
+import { cubeCage, dogCage, mugCage } from "../../control-cages";
+import type { Cage } from "../../control-cages";
+import { palette, segments } from "../../kit";
+import type { DemoModule, Vec3 } from "../../types";
+import { handle } from "../../widgets";
 
-type PolyMesh = { vertices: Vector3[]; faces: number[][]; sharp: Set<string> };
+const MAX_LEVEL = 4;
+/** 制御点の数の上限（いちばん多い犬に合わせる）。 */
+const MAX_POINTS = 128;
 
-/** 点の平均（空なら原点）。 */
-function average(points: readonly Vector3[]) {
-  const sum = new Vector3();
-  for (const point of points) {
-    sum.add(point);
-  }
-  return points.length > 0 ? sum.divideScalar(points.length) : sum;
-}
+type Shape = {
+  make: () => Cage;
+  color: string;
+  view: { position: Vec3; target: Vec3 };
+};
 
-const edgeKey = (a: number, b: number) => (a < b ? `${a},${b}` : `${b},${a}`);
+const SHAPES: Record<string, Shape> = {
+  dog: {
+    make: dogCage,
+    color: "#d9a066",
+    view: { position: [4.6, 3.1, 5.4], target: [0, 1.32, 0.25] },
+  },
+  mug: {
+    make: mugCage,
+    color: "#7fb2d9",
+    view: { position: [2.5, 3.7, 4.9], target: [0.35, 1.05, 0] },
+  },
+  cube: {
+    make: cubeCage,
+    color: "#c9b08d",
+    view: { position: [3.6, 3.6, 5.6], target: [0, 1.32, 0] },
+  },
+};
 
-/** 立方体（外から見て反時計回りの四角形 6 枚）。 */
-function cube(): PolyMesh {
-  const vertices = [
-    [-1, -1, -1],
-    [1, -1, -1],
-    [1, 1, -1],
-    [-1, 1, -1],
-    [-1, -1, 1],
-    [1, -1, 1],
-    [1, 1, 1],
-    [-1, 1, 1],
-  ].map(([x, y, z]) => new Vector3(x, y, z));
-  const faces = [
-    [4, 5, 6, 7],
-    [1, 0, 3, 2],
-    [5, 1, 2, 6],
-    [0, 4, 7, 3],
-    [7, 6, 2, 3],
-    [0, 1, 5, 4],
-  ];
-  return { vertices, faces, sharp: new Set() };
-}
+const toArray = (points: readonly Vector3[]) =>
+  new Float32Array(points.flatMap((point) => point.toArray()));
 
-/** 面を法線の向きへ押し出す（側面の四角形を足し、元の面を持ち上げる）。 */
-function extrude(
-  mesh: PolyMesh,
-  faceIndex: number,
-  distance: number,
-  scale = 1
-) {
-  const face = mesh.faces[faceIndex];
-  if (!face) {
-    return;
-  }
-  const points = face.map((index) => mesh.vertices[index] ?? new Vector3());
-  const center = average(points);
-  const normal = new Vector3()
-    .subVectors(points[1] ?? center, points[0] ?? center)
-    .cross(new Vector3().subVectors(points[2] ?? center, points[1] ?? center))
-    .normalize();
-  const top = points.map((point) => {
-    mesh.vertices.push(
-      point
-        .clone()
-        .sub(center)
-        .multiplyScalar(scale)
-        .add(center)
-        .addScaledVector(normal, distance)
-    );
-    return mesh.vertices.length - 1;
-  });
-  for (let k = 0; k < face.length; k++) {
-    const a = face[k] ?? 0;
-    const b = face[(k + 1) % face.length] ?? 0;
-    mesh.faces.push([a, b, top[(k + 1) % face.length] ?? 0, top[k] ?? 0]);
-  }
-  mesh.faces[faceIndex] = top;
-}
-
-/** 立方体の 4 つの側面と上面を押し出した、腕の生えた形。 */
-function creature(): PolyMesh {
-  const mesh = cube();
-  for (const face of [2, 3, 0, 1]) {
-    extrude(mesh, face, 0.9, 0.7);
-    extrude(mesh, face, 1.1, 0.75);
-  }
-  extrude(mesh, 4, 0.5, 0.8);
-  extrude(mesh, 4, 0.9, 1.2);
-  return mesh;
-}
-
-/** 八角柱のカップ（底あり、上は縁に厚みのある開口）。上の縁をとがった辺にできる。 */
-function cup(): PolyMesh {
-  const sides = 8;
-  const vertices: Vector3[] = [];
-  const faces: number[][] = [];
-  const ring = (radius: number, y: number) => {
-    const start = vertices.length;
-    for (let k = 0; k < sides; k++) {
-      const angle = (k / sides) * Math.PI * 2;
-      vertices.push(
-        new Vector3(Math.cos(angle) * radius, y, Math.sin(angle) * radius)
-      );
-    }
-    return start;
-  };
-  const bottom = ring(0.9, -1);
-  const outerTop = ring(1.2, 1);
-  const innerTop = ring(1, 1);
-  const innerBottom = ring(0.75, -0.7);
-  const quadStrip = (a: number, b: number, flip: boolean) => {
-    for (let k = 0; k < sides; k++) {
-      const k1 = (k + 1) % sides;
-      const face = [a + k, a + k1, b + k1, b + k];
-      faces.push(flip ? face.toReversed() : face);
-    }
-  };
-  quadStrip(bottom, outerTop, true);
-  quadStrip(outerTop, innerTop, true);
-  quadStrip(innerTop, innerBottom, true);
-  faces.push(Array.from({ length: sides }, (_, k) => bottom + k));
-  faces.push(
-    Array.from({ length: sides }, (_, k) => innerBottom + sides - 1 - k)
-  );
-  const sharp = new Set<string>();
-  for (let k = 0; k < sides; k++) {
-    sharp.add(edgeKey(outerTop + k, outerTop + ((k + 1) % sides)));
-    sharp.add(edgeKey(innerTop + k, innerTop + ((k + 1) % sides)));
-    sharp.add(edgeKey(bottom + k, bottom + ((k + 1) % sides)));
-  }
-  return { vertices, faces, sharp };
-}
-
-/**
- * カトマル・クラーク細分割を 1 回行う。
- * 面点 = 面の頂点の平均、辺点 = 辺の両端と両側の面点の平均、
- * 元の頂点 = (Q + 2R + (n − 3)P) / n（Q: 周りの面点の平均、R: 周りの辺の中点の平均、n: つながる辺の数）。
- * とがった辺（sharp）では、辺点を中点にし、頂点も辺に沿った規則で動かす。
- */
-function catmullClark(
-  mesh: PolyMesh,
-  useSharp: boolean,
-  smooth: boolean
-): PolyMesh {
-  const { vertices, faces } = mesh;
-  const facePoints = faces.map((face) =>
-    average(face.map((index) => vertices[index] ?? new Vector3()))
-  );
-  const edgeFaces = new Map<string, number[]>();
-  for (const [f, face] of faces.entries()) {
-    for (let k = 0; k < face.length; k++) {
-      const key = edgeKey(face[k] ?? 0, face[(k + 1) % face.length] ?? 0);
-      edgeFaces.set(key, [...(edgeFaces.get(key) ?? []), f]);
-    }
-  }
-  const isSharp = (key: string) =>
-    (useSharp && mesh.sharp.has(key)) || (edgeFaces.get(key)?.length ?? 0) < 2;
-  const newVertices: Vector3[] = [];
-  const faceIndex = facePoints.map((point) => {
-    newVertices.push(point.clone());
-    return newVertices.length - 1;
-  });
-  const edgeIndex = new Map<string, number>();
-  appendSubdivisionEdgeVertices(
-    edgeFaces,
-    vertices,
-    smooth,
-    isSharp,
-    facePoints,
-    newVertices,
-    edgeIndex
-  );
-  // 元の頂点の新しい位置
-  const vertexFaces = vertices.map(() => [] as number[]);
-  const vertexEdges = vertices.map(() => [] as string[]);
-  for (const [f, face] of faces.entries()) {
-    for (const index of face) {
-      vertexFaces[index]?.push(f);
-    }
-  }
-  for (const key of edgeFaces.keys()) {
-    const [a, b] = key.split(",").map(Number);
-    vertexEdges[a ?? 0]?.push(key);
-    vertexEdges[b ?? 0]?.push(key);
-  }
-  const vertexIndex = vertices.map((point, v) => {
-    let next = point.clone();
-    if (smooth) {
-      const edges = vertexEdges[v] ?? [];
-      const sharpEdges = edges.filter(isSharp);
-      const other = (key: string) => {
-        const [a, b] = key.split(",").map(Number);
-        return vertices[a === v ? (b ?? 0) : (a ?? 0)] ?? point;
-      };
-      if (sharpEdges.length === 2) {
-        const [e0, e1] = sharpEdges;
-        next = other(e0 ?? "")
-          .clone()
-          .add(other(e1 ?? ""))
-          .addScaledVector(point, 6)
-          .multiplyScalar(1 / 8);
-      } else if (sharpEdges.length < 2) {
-        const n = edges.length;
-        const q = average(
-          (vertexFaces[v] ?? []).map((f) => facePoints[f] ?? point)
-        );
-        const r = average(
-          edges.map((key) => other(key).clone().add(point).multiplyScalar(0.5))
-        );
-        next = q
-          .add(r.multiplyScalar(2))
-          .addScaledVector(point, n - 3)
-          .divideScalar(n);
-      }
-    }
-    newVertices.push(next);
-    return newVertices.length - 1;
-  });
-  // 面ごとに、元の頂点・辺点・面点・辺点で四角形を作る
-  const newFaces: number[][] = [];
-  for (const [f, face] of faces.entries()) {
-    for (let k = 0; k < face.length; k++) {
-      const previous = face[(k + face.length - 1) % face.length] ?? 0;
-      const current = face[k] ?? 0;
-      const next = face[(k + 1) % face.length] ?? 0;
-      newFaces.push([
-        vertexIndex[current] ?? 0,
-        edgeIndex.get(edgeKey(current, next)) ?? 0,
-        faceIndex[f] ?? 0,
-        edgeIndex.get(edgeKey(previous, current)) ?? 0,
-      ]);
-    }
-  }
-  // とがった辺は、分けた後の 2 本もとがった辺として引き継ぐ
-  const sharp = new Set<string>();
-  for (const key of mesh.sharp) {
-    const [a, b] = key.split(",").map(Number);
-    const middle = edgeIndex.get(key);
-    if (middle !== undefined) {
-      sharp.add(edgeKey(vertexIndex[a ?? 0] ?? 0, middle));
-      sharp.add(edgeKey(middle, vertexIndex[b ?? 0] ?? 0));
-    }
-  }
-  return { vertices: newVertices, faces: newFaces, sharp };
-}
-
-function appendSubdivisionEdgeVertices(
-  edgeFaces: Map<string, number[]>,
-  vertices: Vector3[],
-  smooth: boolean,
-  isSharp: (key: string) => boolean,
-  facePoints: Vector3[],
-  newVertices: Vector3[],
-  edgeIndex: Map<string, number>
-) {
-  for (const [key, adjacent] of edgeFaces) {
-    const [a, b] = key.split(",").map(Number);
-    const pa = vertices[a ?? 0] ?? new Vector3();
-    const pb = vertices[b ?? 0] ?? new Vector3();
-    const mid = pa.clone().add(pb).multiplyScalar(0.5);
-    let point = mid;
-    if (smooth && !isSharp(key)) {
-      point = pa
-        .clone()
-        .add(pb)
-        .add(facePoints[adjacent[0] ?? 0] ?? mid)
-        .add(facePoints[adjacent[1] ?? 0] ?? mid)
-        .multiplyScalar(0.25);
-    }
-    newVertices.push(point);
-    edgeIndex.set(key, newVertices.length - 1);
-  }
-}
-
-function toGeometry(mesh: PolyMesh) {
-  const positions: number[] = [];
-  for (const point of mesh.vertices) {
-    positions.push(point.x, point.y, point.z);
-  }
-  const indices: number[] = [];
-  for (const face of mesh.faces) {
-    for (let k = 1; k + 1 < face.length; k++) {
-      indices.push(face[0] ?? 0, face[k] ?? 0, face[k + 1] ?? 0);
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
-function cageLines(mesh: PolyMesh) {
-  const seen = new Set<string>();
-  const points: Vector3[] = [];
-  for (const face of mesh.faces) {
-    for (let k = 0; k < face.length; k++) {
-      const a = face[k] ?? 0;
-      const b = face[(k + 1) % face.length] ?? 0;
-      const key = edgeKey(a, b);
+/** 重なりを除いた、面の輪郭の辺。 */
+function outlineIndex({ count, faces }: PolyMesh) {
+  const seen = new Set<number>();
+  const index: number[] = [];
+  for (const face of faces) {
+    for (const [corner, a] of face.entries()) {
+      const b = face[(corner + 1) % face.length] ?? a;
+      const key = Math.min(a, b) * count + Math.max(a, b);
       if (!seen.has(key)) {
         seen.add(key);
-        points.push(
-          mesh.vertices[a] ?? new Vector3(),
-          mesh.vertices[b] ?? new Vector3()
-        );
+        index.push(a, b);
       }
     }
   }
-  return points;
+  return index;
+}
+
+/** 面を、最初の頂点から扇形に三角形へ分ける。 */
+const triangleIndex = ({ faces }: PolyMesh) =>
+  faces.flatMap((face) =>
+    face
+      .slice(2)
+      .flatMap((vertex, n) => [face[0] ?? 0, face[n + 1] ?? 0, vertex])
+  );
+
+/** 犬の制御点を少し動かす。しっぽを振り、首から上を上下させる。 */
+function sway(cage: Cage, points: readonly Vector3[], time: number) {
+  const moved = points.map((point) => point.clone());
+  const { neck = [], head = [], tail = [] } = cage.parts;
+  for (const vertex of tail) {
+    const lift = (cage.points[vertex]?.y ?? 0) - 1.5;
+    const point = moved[vertex];
+    if (point) {
+      point.x += Math.sin(time * 7) * 0.45 * lift;
+    }
+  }
+  for (const [vertices, share] of [
+    [neck, 0.35],
+    [head, 1],
+  ] as const) {
+    for (const vertex of vertices) {
+      const point = moved[vertex];
+      if (point) {
+        point.y += Math.sin(time * 1.7) * 0.07 * share;
+        point.x += Math.sin(time * 0.9) * 0.16 * share;
+      }
+    }
+  }
+  return moved;
+}
+
+function describe(state: {
+  shape: string;
+  level: number;
+  isPlain: boolean;
+  crease: number;
+}) {
+  if (state.level === 0) {
+    return "細分割する前の、角ばった形。白い線と黄の点が、これから形を操る制御メッシュになる。";
+  }
+  if (state.isPlain) {
+    return "面を 4 つに分けるだけで点を動かさないと、面が増えても角ばったまま。丸くなるのは、点を平均の位置へ寄せるから。";
+  }
+  if (state.shape === "cube") {
+    return "立方体の角が取れて、球に近い形になる。ただし球そのものではなく、半径に 3% ほどのむらが残る。";
+  }
+  if (state.shape === "mug" && state.crease > 0) {
+    return state.crease < state.level
+      ? "とがらせる規則は最初の数回だけにし、残りは丸める規則に戻した。縁に、幅の狭い丸みが付く。"
+      : "口と底の縁では、辺に沿った隣とだけ平均する。縁の角が残り、ほかの所はなめらかになる。";
+  }
+  return "面を 4 つに分けながら、点をまわりの点の平均の位置へ寄せる。黄の点を動かすと、なめらかな面が付いてくる。";
 }
 
 export const demo: DemoModule = {
-  alt: "少ない面でできた角ばった形（制御メッシュ）を、面を 4 つに分けながら丸めていくサブディビジョンサーフェスのデモ。カトマル・クラーク法では、分けるたびに新しい点を周りの点の重み付き平均の位置に置くので、くり返すほどなめらかな曲面に近づく。立方体は丸い形に、腕を押し出した形は生き物のような形になる。カップの縁のように、とがらせたい辺を指定すると、そこだけ角を残せる。白い線が元の制御メッシュ。",
-  camera: { position: [3.4, 3.6, 4.4], target: [0, 1.5, 0], fov: 42 },
+  alt: "少ない面でできた角ばった形（制御メッシュ）を、面を 4 つに分けながら丸めていくサブディビジョンサーフェスのデモ。角ばった犬の制御メッシュの中に、なめらかな犬の形ができている。制御メッシュの点をドラッグすると、なめらかな面も付いて変わる。マグカップでは、口と底の縁をとがらせる強さを選べる。白い線が制御メッシュ、黄の点が制御点。",
+  camera: { position: [4.6, 3.1, 5.4], target: [0, 1.32, 0.25], fov: 34 },
   controls: [
     {
       type: "select",
       key: "shape",
       label: "制御メッシュ",
-      value: "creature",
+      value: "dog",
       options: [
+        { value: "dog", label: "犬" },
+        { value: "mug", label: "マグカップ" },
         { value: "cube", label: "立方体" },
-        { value: "creature", label: "腕を押し出した形" },
-        { value: "cup", label: "カップ" },
       ],
     },
     {
@@ -334,7 +145,7 @@ export const demo: DemoModule = {
       key: "level",
       label: "細分割の回数",
       min: 0,
-      max: 4,
+      max: MAX_LEVEL,
       step: 1,
       value: 3,
     },
@@ -349,99 +160,217 @@ export const demo: DemoModule = {
       ],
     },
     {
-      type: "toggle",
-      key: "sharp",
-      label: "とがった辺を使う（カップの縁）",
-      value: true,
+      type: "range",
+      key: "crease",
+      label: "縁をとがらせる回数",
+      min: 0,
+      max: MAX_LEVEL,
+      step: 1,
+      value: 2,
+      format: (value) => (value === 0 ? "なし" : `最初の ${value} 回`),
+      when: { key: "shape", is: ["mug"] },
     },
     { type: "toggle", key: "cage", label: "制御メッシュを表示", value: true },
     { type: "toggle", key: "wire", label: "分割後の辺を表示", value: true },
+    {
+      type: "toggle",
+      key: "sway",
+      label: "制御点を少し揺らす",
+      value: true,
+      when: { key: "shape", is: ["dog"] },
+    },
+    { type: "button", key: "reset", label: "動かした点を元に戻す" },
   ],
   legend: [
-    { color: palette.ink, label: "制御メッシュ（元の角ばった形）" },
-    { color: palette.amber, label: "制御点" },
+    {
+      color: palette.ink,
+      label: "制御メッシュ",
+      when: [{ key: "cage", is: [true] }],
+    },
+    {
+      color: palette.amber,
+      label: "制御点",
+      when: [{ key: "cage", is: [true] }],
+    },
   ],
+  hint: "黄の点をドラッグすると、形が変わります。",
   setup(context) {
     const { scene, params } = context;
     const material = new MeshStandardMaterial({
-      color: "#7fb2d9",
-      roughness: 0.4,
-      metalness: 0.05,
+      roughness: 0.7,
       polygonOffset: true,
       polygonOffsetFactor: 1,
       polygonOffsetUnits: 1,
     });
     const mesh = new Mesh(new BufferGeometry(), material);
-    mesh.position.y = 1.6;
     mesh.castShadow = true;
-    scene.add(mesh);
-    const wire = new Mesh(
-      mesh.geometry,
-      new MeshBasicMaterial({
-        color: "#16202e",
-        wireframe: true,
+    mesh.receiveShadow = true;
+    const wire = new LineSegments(
+      new BufferGeometry(),
+      new LineBasicMaterial({
+        color: "#1b2230",
         transparent: true,
         opacity: 0.35,
       })
     );
-    wire.position.y = 1.6;
-    scene.add(wire);
-    const cage = segments([], palette.ink, { width: 2 });
-    cage.position.y = 1.6;
-    scene.add(cage);
-    const points = pointCloud(200, { size: 16, color: palette.amber });
-    points.position.y = 1.6;
-    scene.add(points);
+    const cageLines = segments([], palette.ink, { width: 2, opacity: 0.75 });
+    scene.add(mesh, wire, cageLines);
+    for (const object of [mesh, wire]) {
+      object.frustumCulled = false;
+    }
 
-    let signature = "";
+    let cage: Cage = cubeCage();
+    /** 利用者が動かしたあとの、制御点の位置。 */
+    let points: Vector3[] = [];
+    let shapeUsed = "";
+    let made = "";
+    let shown = "";
+    let stencils: Stencil[] = [];
+    let fine: PolyMesh = cage.mesh;
+    /** 制御メッシュの辺の、両端の頂点番号。 */
+    let cageOutline: number[] = [];
+    let clock = 0;
+
+    const pins = Array.from({ length: MAX_POINTS }, (_, index) => {
+      const pin = handle(palette.amber, 0.045);
+      pin.castShadow = false;
+      scene.add(pin);
+      context.draggable(pin, {
+        normal: "view",
+        onDrag: (position) => {
+          context.setParam("sway", false);
+          points[index]?.copy(position);
+        },
+      });
+      return pin;
+    });
+
+    const matchShape = () => {
+      const name = String(params["shape"]);
+      const shape = SHAPES[name];
+      if (name === shapeUsed || !shape) {
+        return;
+      }
+      shapeUsed = name;
+      cage = shape.make();
+      points = cage.points.map((point) => point.clone());
+      material.color.set(shape.color);
+      context.setView(shape.view.position, shape.view.target);
+    };
+
+    /** 形か回数が変わったら、重みの表と面の並びを作り直す。 */
+    const prepare = () => {
+      const level = Number(params["level"]);
+      const smooth = params["method"] === "catmull";
+      const crease = Number(params["crease"]);
+      const key = [shapeUsed, level, smooth, crease].join("|");
+      if (key === made) {
+        return;
+      }
+      made = key;
+      shown = "";
+      stencils = [];
+      fine = cage.mesh;
+      cageOutline = outlineIndex(cage.mesh);
+      const counts = [fine.faces.length];
+      for (let n = 0; n < level; n++) {
+        const next = refine(fine, { smooth, useCreases: n < crease });
+        stencils.push(next.stencil);
+        fine = next.mesh;
+        counts.push(fine.faces.length);
+      }
+      // 角ばった形は、面ごとの平らな陰影で見せる
+      const isFlat = level === 0 || !smooth;
+      if (material.flatShading !== isFlat) {
+        material.flatShading = isFlat;
+        material.needsUpdate = true;
+      }
+      const position = new BufferAttribute(new Float32Array(fine.count * 3), 3);
+      mesh.geometry.dispose();
+      mesh.geometry = new BufferGeometry();
+      mesh.geometry.setAttribute("position", position);
+      mesh.geometry.setAttribute(
+        "normal",
+        new BufferAttribute(new Float32Array(fine.count * 3), 3)
+      );
+      mesh.geometry.setIndex(triangleIndex(fine));
+      wire.geometry.dispose();
+      wire.geometry = new BufferGeometry();
+      wire.geometry.setAttribute("position", position);
+      wire.geometry.setIndex(outlineIndex(fine));
+      context.readout("制御点", `${cage.points.length} 個`);
+      context.readout(
+        "面の数",
+        counts.map((count) => count.toLocaleString()).join(" → ")
+      );
+    };
+
+    /** 制御点の位置から、細分割後の位置を計算し直す。 */
+    const place = (now: readonly Vector3[]) => {
+      let positions = toArray(now);
+      for (const stencil of stencils) {
+        positions = applyStencil(stencil, positions);
+      }
+      const normals = new Float32Array(positions.length);
+      smoothNormals(fine, positions, normals);
+      for (const [name, values] of [
+        ["position", positions],
+        ["normal", normals],
+      ] as const) {
+        const attribute = mesh.geometry.getAttribute(name);
+        attribute.array.set(values);
+        attribute.needsUpdate = true;
+      }
+      cageLines.setPoints(
+        cageOutline.map((vertex) => now[vertex] ?? new Vector3())
+      );
+      for (const [index, pin] of pins.entries()) {
+        const point = now[index];
+        if (point) {
+          pin.position.copy(point);
+        }
+      }
+      const isLimitKnown =
+        stencils.length > 0 &&
+        params["method"] === "catmull" &&
+        (cage.mesh.creases.length === 0 || Number(params["crease"]) === 0);
+      context.readout(
+        "極限の曲面までの距離",
+        isLimitKnown
+          ? `${(gapToLimit(fine, positions) * 100).toFixed(1)} cm`
+          : ""
+      );
+    };
+
     return {
-      update({ time }) {
-        mesh.rotation.y = time * 0.25;
-        wire.rotation.y = mesh.rotation.y;
-        cage.rotation.y = mesh.rotation.y;
-        points.rotation.y = mesh.rotation.y;
-        const key = [
-          params["shape"],
-          params["level"],
-          params["method"],
-          params["sharp"],
-        ].join("|");
-        if (key !== signature) {
-          signature = key;
-          const shape = String(params["shape"]);
-          const base =
-            shape === "cube" ? cube() : shape === "cup" ? cup() : creature();
-          const scale = shape === "creature" ? 0.55 : 1;
-          for (const point of base.vertices) {
-            point.multiplyScalar(scale);
-          }
-          let result = base;
-          for (let level = 0; level < Number(params["level"]); level++) {
-            result = catmullClark(
-              result,
-              params["sharp"] === true,
-              params["method"] === "catmull"
-            );
-          }
-          mesh.geometry.dispose();
-          mesh.geometry = toGeometry(result);
-          wire.geometry = mesh.geometry;
-          cage.setPoints(cageLines(base));
-          for (const [index, point] of base.vertices.entries()) {
-            points.positions.set([point.x, point.y, point.z], index * 3);
-          }
-          points.geometry.setDrawRange(0, base.vertices.length);
-          points.commit();
-          context.readout("制御メッシュの面", `${base.faces.length}`);
-          context.readout("細分割後の面", result.faces.length.toLocaleString());
+      action() {
+        points = cage.points.map((point) => point.clone());
+        shown = "";
+      },
+      update({ dt }) {
+        matchShape();
+        prepare();
+        const isSwaying = params["sway"] === true && shapeUsed === "dog";
+        clock += isSwaying ? dt : 0;
+        const now = isSwaying ? sway(cage, points, clock) : points;
+        const key = now.map(({ x, y, z }) => `${x},${y},${z}`).join(";");
+        if (key !== shown) {
+          shown = key;
+          place(now);
+        }
+        const showsCage = params["cage"] === true;
+        cageLines.visible = showsCage;
+        for (const [index, pin] of pins.entries()) {
+          pin.visible = showsCage && index < points.length;
         }
         wire.visible = params["wire"] === true;
-        cage.visible = params["cage"] === true;
-        points.visible = params["cage"] === true;
         context.caption(
-          params["method"] === "catmull"
-            ? "1 回ごとに、四角形を 4 つに分け、新しい点を周りの点の重み付き平均に置く。元の頂点も周りへ引き寄せられるので、分けるほど角が取れ、制御メッシュの内側に収まるなめらかな曲面に近づく。とがった辺では平均を取らず、辺に沿ってだけ動かすので角が残る。"
-            : "面を分けるだけで点を動かさないと、面の数が増えても形は角ばったまま変わらない。丸くなるのは、分けるたびに点を周りの平均の位置へ動かしているからだとわかる。"
+          describe({
+            shape: shapeUsed,
+            level: Number(params["level"]),
+            isPlain: params["method"] === "linear",
+            crease: Number(params["crease"]),
+          })
         );
       },
     };

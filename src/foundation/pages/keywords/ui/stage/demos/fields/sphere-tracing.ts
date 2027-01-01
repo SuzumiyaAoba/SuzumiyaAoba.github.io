@@ -11,7 +11,7 @@ import {
 import { marker, palette, polyline, segments, standard, TAU } from "../../kit";
 import { glslSdf, raymarchWorld } from "../../raymarch";
 import { sdBox, sdSphere } from "../../sdf";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
 import { handle } from "../../widgets";
 
 const EYE = new Vector3(-2.7, 1.5, 0);
@@ -38,8 +38,34 @@ const sceneGlsl = /* glsl */ `
 
 type Step = { point: Vector3; radius: number };
 
+/** 光線を最後までたどった結果。 */
+type Outcome = "hit" | "overshoot" | "miss" | "limit";
+
+const outcomes: Record<Outcome, string> = {
+  hit: "表面に到達",
+  overshoot: "表面を踏み越えた",
+  miss: "何にも当たらない",
+  limit: "反復の上限に達した",
+};
+
+function describe(params: DemoParams, outcome: Outcome | undefined) {
+  if (params["heat"] === true) {
+    return "明るい画素ほど反復が多い。物体の縁や、床を浅い角度で見る遠方では、距離が小さいままで先へ進めない。";
+  }
+  if (outcome === "overshoot") {
+    return "距離より大きく進んだので、表面を飛び越えて形の内側に入った。";
+  }
+  if (outcome === "miss") {
+    return "どの形にも当たらない光線は、遠ざかるほど歩幅が大きくなり、少ない歩数で抜けていく。";
+  }
+  if (Number(params["scale"]) < 1) {
+    return "歩幅を距離より小さくすると、踏み越えない代わりに歩数が増える。";
+  }
+  return "いまいる点の距離を半径とする円の中には、何もない。その半径だけ前進し、そこでまた距離を測る。";
+}
+
 export const demo: DemoModule = {
-  alt: "距離場の中で視線を進めるスフィアトレーシングのデモ。視点から伸びる 1 本の光線について、各地点の距離を半径とする円（その内側には何もないと保証された範囲）を描き、その半径だけ前進することを繰り返す。表面に近づくほど歩幅が小さくなり、距離がほぼ 0 になったら表面に当たったと判断する。",
+  alt: "距離場の中で視線を進めるスフィアトレーシングのデモ。視点から伸びる 1 本の光線について、各地点の距離を半径とする円（内側に何もない範囲）を描き、その半径だけ前進することを繰り返す。表面に近づくほど歩幅が小さくなり、距離がほぼ 0 になったら表面に当たったと判断する。",
   camera: { position: [0.6, 1.8, 7.4], target: [0.3, 0.9, 0] },
   studio: { floor: false },
   bloom: { strength: 0.5, radius: 0.3, threshold: 0.85 },
@@ -52,7 +78,7 @@ export const demo: DemoModule = {
       max: 1.6,
       step: 0.05,
       value: 1,
-      hint: "1 を超えると、表面を踏み越えて内側に入ってしまうことがあります。",
+      hint: "1 を超えると、表面を踏み越えることがあります。",
     },
     {
       type: "range",
@@ -62,8 +88,16 @@ export const demo: DemoModule = {
       max: 0.2,
       step: 0.005,
       value: 0.02,
+      format: (value) => `${value.toFixed(3)} m`,
+      when: { key: "heat", is: [false] },
     },
-    { type: "toggle", key: "auto", label: "1 歩ずつ再生", value: true },
+    {
+      type: "toggle",
+      key: "auto",
+      label: "1 歩ずつ再生",
+      value: true,
+      when: { key: "heat", is: [false] },
+    },
     {
       type: "toggle",
       key: "heat",
@@ -73,11 +107,23 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.cyan, label: "安全に進める円（半径 = 距離）" },
-    { color: palette.amber, label: "光線" },
-    { color: palette.coral, label: "当たった点" },
+    {
+      color: palette.cyan,
+      label: "安全に進める円（半径 = 距離）",
+      when: [{ key: "heat", is: [false] }],
+    },
+    {
+      color: palette.amber,
+      label: "光線",
+      when: [{ key: "heat", is: [false] }],
+    },
+    {
+      color: palette.coral,
+      label: "当たった点",
+      when: [{ key: "heat", is: [false] }],
+    },
   ],
-  hint: "黄色の目標点をドラッグして、光線の向きを変えてください。",
+  hint: "黄色の目標点をドラッグすると、光線の向きが変わります。",
   setup(context) {
     const { scene, params } = context;
     const world = raymarchWorld(context, {
@@ -86,8 +132,7 @@ export const demo: DemoModule = {
         ${sceneGlsl}
         float map(vec3 p) { return max(shapes(p), p.z + 0.006); }
         vec4 surface(vec3 p, vec3 n) {
-          if (p.z > -0.01) return vec4(0.16, 0.2, 0.26, 0.8);
-          return vec4(0.72, 0.76, 0.84, 0.45);
+          return vec4(0.78, 0.76, 0.72, 0.45);
         }
       `,
     });
@@ -173,27 +218,30 @@ export const demo: DemoModule = {
     const direction = new Vector3();
     const matrix = new Matrix4();
     let steps: Step[] = [];
-    let hitPoint: Vector3 | null = null;
+    let outcome: Outcome = "miss";
     let reveal = 0;
     let signature = "";
+    /** 線にした反復の数。変わったときだけ作り直す。 */
+    let drawn = -1;
 
     const trace = () => {
       direction.subVectors(aim.position, EYE).normalize();
       const scale = Number(params["scale"]);
       const epsilon = Number(params["epsilon"]);
       steps = [];
-      hitPoint = null;
+      outcome = "limit";
       let t = 0;
       for (let index = 0; index < MAX_STEPS; index++) {
         const point = EYE.clone().addScaledVector(direction, t);
         const distance = sceneDistance(point.x, point.y, point.z);
         steps.push({ point, radius: distance });
         if (Math.abs(distance) < epsilon || distance < 0) {
-          hitPoint = point;
+          outcome = distance < -epsilon ? "overshoot" : "hit";
           break;
         }
         t += distance * scale;
         if (t > 12) {
+          outcome = "miss";
           break;
         }
       }
@@ -229,21 +277,43 @@ export const demo: DemoModule = {
       const last = shown.at(-1);
       ray.setPoints(last ? [EYE, last.point] : [EYE, EYE]);
       guide.setPoints([EYE, EYE.clone().addScaledVector(direction, 12)]);
-      const finished = visible >= steps.length;
-      hit.visible = finished && hitPoint !== null;
-      if (hitPoint) {
-        hit.position.copy(hitPoint);
+      if (last) {
+        hit.position.copy(last.point);
       }
     };
+
+    /** 反復を 1 回ずつ増やしながら見せる。自動でないときは、全部を並べる。 */
+    const advanceReveal = (dt: number) => {
+      if (params["auto"] !== true) {
+        reveal = steps.length;
+        return;
+      }
+      reveal += dt / 0.45;
+      if (reveal > steps.length + 4) {
+        reveal = 0;
+      }
+    };
+
+    // 画面全体の反復回数を見るあいだは、断面と 1 本の光線を隠す
+    const diagram = [
+      section,
+      eye,
+      eyeLabel,
+      aim,
+      ray,
+      guide,
+      rings,
+      dots,
+    ] as const;
 
     return {
       update({ dt }) {
         const heat = params["heat"] === true;
-        const stepView = world.uniforms["uStepView"];
-        if (stepView) {
-          stepView.value = heat ? 1 : 0;
+        const { uStepView, uStepScale } = world.uniforms;
+        if (uStepView && uStepScale) {
+          uStepView.value = heat ? 1 : 0;
+          uStepScale.value = heat ? Number(params["scale"]) : 1;
         }
-        section.visible = !heat;
         const key = [
           aim.position.x.toFixed(3),
           aim.position.y.toFixed(3),
@@ -253,37 +323,27 @@ export const demo: DemoModule = {
         if (key !== signature) {
           signature = key;
           trace();
-          reveal = params["auto"] === true ? 0 : steps.length;
+          reveal = 0;
+          drawn = -1;
         }
-        if (params["auto"] === true) {
-          reveal += dt / 0.45;
-          if (reveal > steps.length + 4) {
-            reveal = 0;
-          }
-        } else {
-          reveal = steps.length;
-        }
+        advanceReveal(dt);
         const visible = Math.min(steps.length, Math.floor(reveal) + 1);
-        draw(visible);
-        const current = steps[visible - 1];
-        context.readout("反復", `${visible} / ${steps.length} 回`);
-        context.readout(
-          "現在の距離",
-          current ? `${current.radius.toFixed(3)} m` : "―"
-        );
-        context.readout(
-          "結果",
-          hitPoint
-            ? (steps.at(-1)?.radius ?? 0) < 0
-              ? "表面を踏み越えた"
-              : "表面に到達"
-            : "何にも当たらない"
-        );
-        context.caption(
-          heat
-            ? "明るいほど反復回数が多い。物体の縁をかすめる光線や、床を浅い角度で見る遠方では、距離が小さいまま進まず反復が増える。"
-            : "各地点の距離は「その半径の円の中には何もない」ことを保証する。だから距離の分だけ前進しても何にもぶつからない。表面に近づくほど歩幅は縮む。"
-        );
+        const finished = visible >= steps.length;
+        if (visible !== drawn) {
+          drawn = visible;
+          draw(visible);
+        }
+        for (const item of diagram) {
+          item.visible = !heat;
+        }
+        hit.visible =
+          !heat && finished && (outcome === "hit" || outcome === "overshoot");
+        const distance = steps[visible - 1]?.radius ?? 0;
+        const progress = finished ? outcomes[outcome] : "前進中";
+        context.readout("反復", heat ? "" : `${visible} / ${steps.length} 回`);
+        context.readout("現在の距離", heat ? "" : `${distance.toFixed(3)} m`);
+        context.readout("結果", heat ? "" : progress);
+        context.caption(describe(params, finished ? outcome : undefined));
       },
     };
   },

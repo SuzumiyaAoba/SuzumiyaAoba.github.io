@@ -1,15 +1,4 @@
-import {
-  BoxGeometry,
-  Group,
-  Mesh,
-  PerspectiveCamera,
-  SphereGeometry,
-  Vector2,
-  Vector3,
-} from "three";
-import type { Object3D } from "three";
-import { palette, polyline, standard } from "./kit";
-import type { DemoContext } from "./types";
+import { Vector2 } from "three";
 
 /** 足場（左下 x・y、幅 w・高さ h）。 */
 export type Block = { x: number; y: number; w: number; h: number };
@@ -41,6 +30,9 @@ export const COURSE: readonly Block[] = [
 
 export type Input = { move: number; jumpPressed: boolean; jumpHeld: boolean };
 
+/** 何も押していない状態。 */
+export const IDLE: Input = { move: 0, jumpPressed: false, jumpHeld: false };
+
 export type PlayerOptions = {
   /** 足場を離れてからジャンプを受け付ける猶予（秒）。 */
   coyote?: number;
@@ -63,9 +55,14 @@ export type JumpEvent = {
   kind: "jump" | "miss" | "coyote" | "buffer" | "corner";
 };
 
+/** 時間の比較で、刻みを足し合わせた誤差を許す幅（秒）。 */
+const TIME_EPSILON = 1e-6;
+
 /** 横スクロールのプレイヤー（軸ごとに当たり判定を解く、よくある作り）。 */
 export class Player {
   readonly position = new Vector2(0, 0);
+  /** 1 刻み前の位置。描画するときの補間に使う。 */
+  readonly previous = new Vector2(0, 0);
   readonly velocity = new Vector2();
   onGround = false;
   facing = 1;
@@ -73,17 +70,33 @@ export class Player {
   sinceGround = 0;
   sincePressed = Number.POSITIVE_INFINITY;
   jumped = false;
-  landedAt = 0;
+  landedAt = -1;
   leftGroundAt = 0;
   events: JumpEvent[] = [];
   readonly blocks: readonly Block[];
 
   constructor(blocks: readonly Block[], start: Vector2) {
     this.blocks = blocks;
-    this.position.copy(start);
+    this.place(start);
   }
 
-  private overlaps(x: number, y: number) {
+  /** 止まった状態で置き直す。 */
+  place(position: Vector2) {
+    this.position.copy(position);
+    this.previous.copy(position);
+    this.velocity.set(0, 0);
+    this.onGround = false;
+    this.jumped = false;
+    this.sinceGround = 0;
+    this.sincePressed = Number.POSITIVE_INFINITY;
+  }
+
+  /** 前の刻みと今の刻みのあいだの位置。 */
+  at(alpha: number, target: Vector2) {
+    return target.lerpVectors(this.previous, this.position, alpha);
+  }
+
+  overlaps(x: number, y: number) {
     const hw = PLAYER.width / 2;
     for (const block of this.blocks) {
       if (
@@ -99,6 +112,7 @@ export class Player {
   }
 
   update(dt: number, input: Input, options: PlayerOptions = {}) {
+    this.previous.copy(this.position);
     this.time += dt;
     // 横の動き：入力へ向かって加速する
     const targetVx = input.move * PLAYER.run;
@@ -119,25 +133,16 @@ export class Player {
     this.sinceGround = this.onGround ? 0 : this.sinceGround + dt;
     const buffer = options.buffer ?? 0;
     const coyote = options.coyote ?? 0;
-    const wantsJump = this.sincePressed <= buffer + 1e-6;
+    const wantsJump = this.sincePressed <= buffer + TIME_EPSILON;
     const canJump =
-      !this.jumped && (this.onGround || this.sinceGround <= coyote);
+      !this.jumped &&
+      (this.onGround ||
+        (coyote > 0 && this.sinceGround <= coyote + TIME_EPSILON));
     this.applyBufferedJump(wantsJump, canJump, input, buffer);
-    // 重力：頂点付近で弱める・ボタンを離したら強める
-    let { gravity } = PLAYER;
-    if (
-      input.jumpHeld &&
-      Math.abs(this.velocity.y) < (options.apexThreshold ?? 2.5)
-    ) {
-      gravity *= options.apexHang ?? 1;
-    }
-    if (!input.jumpHeld && this.velocity.y > 0) {
-      gravity *= options.variableJump ?? 1;
-    }
-    if (this.velocity.y < 0) {
-      gravity *= options.fallMultiplier ?? 1.2;
-    }
-    this.velocity.y = Math.max(-22, this.velocity.y - gravity * dt);
+    this.velocity.y = Math.max(
+      -22,
+      this.velocity.y - this.gravity(input, options) * dt
+    );
 
     // 横に動いて、ぶつかれば押し戻す
     let x = this.position.x + this.velocity.x * dt;
@@ -162,6 +167,24 @@ export class Player {
     this.position.y = y;
   }
 
+  /** 重力：頂点付近で弱める・ボタンを離したら強める・落ちるときは強める。 */
+  private gravity(input: Input, options: PlayerOptions) {
+    let gravity: number = PLAYER.gravity;
+    if (
+      input.jumpHeld &&
+      Math.abs(this.velocity.y) < (options.apexThreshold ?? 2.5)
+    ) {
+      gravity *= options.apexHang ?? 1;
+    }
+    if (!input.jumpHeld && this.velocity.y > 0) {
+      gravity *= options.variableJump ?? 1;
+    }
+    if (this.velocity.y < 0) {
+      gravity *= options.fallMultiplier ?? 1.2;
+    }
+    return gravity;
+  }
+
   private applyBufferedJump(
     wantsJump: boolean,
     canJump: boolean,
@@ -173,7 +196,7 @@ export class Player {
       this.jumped = true;
       let kind: JumpEvent["kind"] = "coyote";
       if (this.onGround) {
-        kind = this.sincePressed > 1e-6 ? "buffer" : "jump";
+        kind = this.sincePressed > TIME_EPSILON ? "buffer" : "jump";
       }
       this.events.push({ time: this.time, kind });
       this.sincePressed = Number.POSITIVE_INFINITY;
@@ -201,14 +224,14 @@ export class Player {
         const rightGap = hitY.x + hitY.w - (x - hw);
         if (
           corner > 0 &&
-          leftGap < corner &&
+          leftGap <= corner + 1e-6 &&
           !this.overlaps(hitY.x - hw - 1e-3, y)
         ) {
           this.position.x = hitY.x - hw - 1e-3;
           this.events.push({ time: this.time, kind: "corner" });
         } else if (
           corner > 0 &&
-          rightGap < corner &&
+          rightGap <= corner + 1e-6 &&
           !this.overlaps(hitY.x + hitY.w + hw + 1e-3, y)
         ) {
           this.position.x = hitY.x + hitY.w + hw + 1e-3;
@@ -247,208 +270,58 @@ export class Player {
   }
 }
 
-/** コースを箱で描く。 */
-export function courseView(blocks: readonly Block[], parent: Object3D) {
-  const top = standard("#7aa35a", { roughness: 0.8 });
-  const dirt = standard("#6b5140", { roughness: 0.9 });
-  for (const block of blocks) {
-    const mesh = new Mesh(new BoxGeometry(block.w, block.h, 2), dirt);
-    mesh.position.set(block.x + block.w / 2, block.y + block.h / 2, 0);
-    mesh.receiveShadow = true;
-    mesh.castShadow = true;
-    const grass = new Mesh(new BoxGeometry(block.w, 0.12, 2.02), top);
-    grass.position.set(block.x + block.w / 2, block.y + block.h - 0.06, 0);
-    grass.receiveShadow = true;
-    parent.add(mesh, grass);
-  }
-}
+export type Route = {
+  /** 折り返す位置（左・右）。 */
+  from?: number;
+  to?: number;
+  /** 折り返す前に立ち止まる秒数。 */
+  rest?: number;
+  /** 途中で立ち止まる位置。 */
+  stops?: readonly number[];
+};
 
-/** プレイヤーの見た目（目の付いた箱）。 */
-export function playerView(color: string = palette.amber) {
-  const group = new Group();
-  const body = new Mesh(
-    new BoxGeometry(PLAYER.width, PLAYER.height, 0.6),
-    standard(color, { roughness: 0.45 })
-  );
-  body.position.y = PLAYER.height / 2;
-  body.castShadow = true;
-  const eyeMaterial = standard("#1b1f27");
-  for (const dz of [-0.14, 0.14]) {
-    const eye = new Mesh(new SphereGeometry(0.07, 12, 8), eyeMaterial);
-    eye.position.set(0.24, 0.72, dz);
-    group.add(eye);
-  }
-  group.add(body);
-  const squash = { value: 1 };
-  const update = (player: Player) => {
-    group.position.set(player.position.x, player.position.y, 0);
-    group.scale.x = player.facing;
-    // 着地の瞬間に少しつぶす
-    const sinceLand = player.time - player.landedAt;
-    squash.value = sinceLand < 0.12 ? 1 - 0.18 * (1 - sinceLand / 0.12) : 1;
-    body.scale.set(1 / Math.sqrt(squash.value), squash.value, 1);
-    body.position.y = (PLAYER.height * squash.value) / 2;
-  };
-  return Object.assign(group, { update });
-}
-
-/** 簡単な自動操縦：右へ走り、穴や壁の手前で跳び、端で折り返す。 */
-export function autopilot(
-  player: Player,
-  options: { lateJump?: number; earlyJump?: number } = {}
-) {
-  let pendingJump = -1;
+/** 簡単な自動操縦：穴や壁の手前で跳びながら、決めた範囲を行き来する。 */
+export function autopilot(player: Player, route: Route = {}) {
+  const { from = -4, to = 61, rest = 0.6, stops = [] } = route;
   let held = 0;
+  let resting = 0;
+  let turning = false;
+  let lastX = player.position.x;
   return (dt: number): Input => {
-    let jumpPressed = false;
-    if (player.position.x > 61) {
-      player.facing = -1;
-    } else if (player.position.x < -4) {
-      player.facing = 1;
-    }
-    const move = player.facing;
-    if (pendingJump >= 0) {
-      pendingJump -= dt;
-      if (pendingJump < 0) {
-        jumpPressed = true;
-        held = 0.35;
+    if (resting > 0) {
+      resting -= dt;
+      if (resting <= 0 && turning) {
+        turning = false;
+        player.facing *= -1;
       }
-    } else if (
+      lastX = player.position.x;
+      return IDLE;
+    }
+    const { x } = player.position;
+    const atEnd = player.facing > 0 ? x > to : x < from;
+    const passedStop = stops.some(
+      (stop) =>
+        Math.min(lastX, x) < stop &&
+        Math.max(lastX, x) >= stop &&
+        player.onGround
+    );
+    lastX = x;
+    if (atEnd || passedStop) {
+      resting = rest;
+      turning = atEnd;
+      return IDLE;
+    }
+    let jumpPressed = false;
+    if (
       player.onGround &&
       (!player.groundAhead(0.9) || player.wallAhead(1.2))
     ) {
-      // 穴の縁や壁の手前で跳ぶ（lateJump だけ遅らせて押す）
-      pendingJump = options.lateJump ?? 0;
-      if (pendingJump <= 0) {
-        pendingJump = -1;
-        jumpPressed = true;
-        held = 0.35;
-      }
+      jumpPressed = true;
+      held = 0.35;
     }
     held -= dt;
-    return { move, jumpPressed, jumpHeld: held > 0 };
+    return { move: player.facing, jumpPressed, jumpHeld: held > 0 };
   };
-}
-
-/** キーボード入力（←→ / A D と スペース / ↑ / W）。 */
-export function keyboard() {
-  const keys = new Set<string>();
-  let pressed = false;
-  const down = (event: KeyboardEvent) => {
-    if (
-      !keys.has(event.code) &&
-      ["Space", "ArrowUp", "KeyW"].includes(event.code)
-    ) {
-      pressed = true;
-    }
-    if (
-      [
-        "Space",
-        "ArrowUp",
-        "ArrowLeft",
-        "ArrowRight",
-        "KeyA",
-        "KeyD",
-        "KeyW",
-      ].includes(event.code)
-    ) {
-      keys.add(event.code);
-    }
-  };
-  const up = (event: KeyboardEvent) => {
-    keys.delete(event.code);
-  };
-  window.addEventListener("keydown", down);
-  window.addEventListener("keyup", up);
-  return {
-    read(): Input {
-      const move =
-        (keys.has("ArrowRight") || keys.has("KeyD") ? 1 : 0) -
-        (keys.has("ArrowLeft") || keys.has("KeyA") ? 1 : 0);
-      const result = {
-        move,
-        jumpPressed: pressed,
-        jumpHeld: keys.has("Space") || keys.has("ArrowUp") || keys.has("KeyW"),
-      };
-      pressed = false;
-      return result;
-    },
-    active: () => keys.size > 0,
-    dispose() {
-      window.removeEventListener("keydown", down);
-      window.removeEventListener("keyup", up);
-    },
-  };
-}
-
-/** ゲームカメラの設定：z = 14 から -Z を向く縦 40° の透視カメラ。 */
-export const GAME_VIEW = {
-  distance: 14,
-  fov: 40,
-  halfHeight: 14 * Math.tan((20 * Math.PI) / 180),
-  aspect: 16 / 9,
-} as const;
-
-export function gameCamera() {
-  return new PerspectiveCamera(GAME_VIEW.fov, GAME_VIEW.aspect, 0.1, 200);
-}
-
-/** ゲームカメラ（プレイヤーが実際に見る画面）の枠。 */
-export function cameraFrame(parent: Group, color: string = palette.ink) {
-  const frame = polyline([], color, { width: 2.5 });
-  parent.add(frame);
-  const set = (center: Vector2, halfWidth: number, halfHeight: number) => {
-    const z = 1.05;
-    frame.setPoints([
-      new Vector3(center.x - halfWidth, center.y - halfHeight, z),
-      new Vector3(center.x + halfWidth, center.y - halfHeight, z),
-      new Vector3(center.x + halfWidth, center.y + halfHeight, z),
-      new Vector3(center.x - halfWidth, center.y + halfHeight, z),
-      new Vector3(center.x - halfWidth, center.y - halfHeight, z),
-    ]);
-  };
-  return Object.assign(frame, { set });
-}
-
-/**
- * ゲームカメラの映像を画面右下の小窓に描く。
- * 観察用のカメラ（context.camera）の絵を描いたあと、小窓の範囲だけゲームカメラで描き直す。
- */
-export function pictureInPicture(
-  context: DemoContext,
-  view: PerspectiveCamera,
-  beforeInset?: (visible: boolean) => void
-) {
-  const { renderer, scene, camera } = context;
-  const size = new Vector2();
-  context.setRender(() => {
-    renderer.getSize(size);
-    renderer.setScissorTest(false);
-    renderer.setViewport(0, 0, size.x, size.y);
-    beforeInset?.(false);
-    renderer.render(scene, camera);
-    // 左下（数値表示の上）に 16:9 の小窓を置く
-    const width = Math.round(size.x * 0.3);
-    const height = Math.round(width * 0.5625);
-    const x = 14;
-    const y = 64;
-    view.aspect = width / height;
-    view.updateProjectionMatrix();
-    beforeInset?.(true);
-    renderer.setScissorTest(true);
-    renderer.setScissor(x - 2, y - 2, width + 4, height + 4);
-    renderer.setViewport(x - 2, y - 2, width + 4, height + 4);
-    renderer.setClearColor("#e9e5df", 1);
-    renderer.clear();
-    renderer.setScissor(x, y, width, height);
-    renderer.setViewport(x, y, width, height);
-    renderer.setClearColor("#10161f", 1);
-    renderer.clear();
-    renderer.render(scene, view);
-    renderer.setScissorTest(false);
-    renderer.setViewport(0, 0, size.x, size.y);
-    beforeInset?.(false);
-  });
 }
 
 /** 足場と穴が交互に並ぶコース（左端から right 方向へ）。 */
@@ -462,61 +335,4 @@ export function gapCourse(
     blocks.push({ x: i * (platform + gap), y: -3, w: platform, h: 3 });
   }
   return blocks;
-}
-
-/**
- * 右下に置く、時間の流れを横に並べた小さな図。
- * marks に「足場を離れた」「ボタンを押した」などの時刻を渡すと、縦線で描く。
- */
-export function timelineHud(context: DemoContext, title: string) {
-  const figure = document.createElement("figure");
-  figure.className = "keyword-stage-graph";
-  const caption = document.createElement("figcaption");
-  caption.textContent = title;
-  const canvas = document.createElement("canvas");
-  canvas.width = 440;
-  canvas.height = 150;
-  canvas.style.width = "220px";
-  canvas.style.height = "75px";
-  figure.append(caption, canvas);
-  context.hud(figure);
-  const draw = (
-    range: [number, number],
-    window: [number, number] | null,
-    windowColor: string,
-    marks: { time: number; color: string; label: string }[]
-  ) => {
-    const context2d = canvas.getContext("2d");
-    if (!context2d) {
-      return;
-    }
-    const toX = (t: number) =>
-      20 + ((t - range[0]) / (range[1] - range[0])) * (canvas.width - 40);
-    context2d.clearRect(0, 0, canvas.width, canvas.height);
-    context2d.fillStyle = "#3a3733";
-    context2d.fillRect(20, 70, canvas.width - 40, 4);
-    if (window) {
-      context2d.fillStyle = windowColor;
-      context2d.globalAlpha = 0.35;
-      context2d.fillRect(
-        toX(window[0]),
-        40,
-        toX(window[1]) - toX(window[0]),
-        64
-      );
-      context2d.globalAlpha = 1;
-    }
-    context2d.font = "22px sans-serif";
-    for (const [index, mark] of marks.entries()) {
-      const x = toX(mark.time);
-      context2d.fillStyle = mark.color;
-      context2d.fillRect(x - 3, 30, 6, 84);
-      context2d.fillText(
-        mark.label,
-        Math.min(canvas.width - 150, Math.max(4, x - 30)),
-        index % 2 === 0 ? 24 : 142
-      );
-    }
-  };
-  return { draw };
 }

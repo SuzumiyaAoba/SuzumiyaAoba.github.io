@@ -169,6 +169,15 @@ export class ParticleSystem {
     }
   }
 
+  collideCeiling(y: number) {
+    const p = this.positions;
+    for (let index = 0; index < this.count; index++) {
+      if ((p[index * 3 + 1] ?? 0) > y) {
+        p[index * 3 + 1] = y;
+      }
+    }
+  }
+
   /** 3. 補正後の位置と予測前の位置の差から、速度を求め直す。 */
   updateVelocities(dt: number) {
     for (let index = 0; index < this.count * 3; index++) {

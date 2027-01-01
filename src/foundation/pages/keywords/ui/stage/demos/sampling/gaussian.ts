@@ -4,304 +4,334 @@ import {
   Matrix4,
   Mesh,
   MeshBasicMaterial,
-  MeshStandardMaterial,
+  PlaneGeometry,
   Vector3,
 } from "three";
-import { TAU, marker, palette, rng, segments } from "../../kit";
-import type { DemoModule } from "../../types";
-import { hudGraph } from "../../widgets";
+import { TAU, palette, pointCloud, polyline, rng, segments } from "../../kit";
+import type { DemoContext, DemoModule } from "../../types";
+import { length2 } from "../../numeric";
 
-const BOARD = 3.3;
-const MAX = 500;
+/** 的の半分の幅と、左右の的の中心の、中央からの距離。 */
+const HALF = 1.95;
+const SIDE = 2.5;
+const BOARD_Y = 0.92;
+/** 的の下に置くヒストグラムの、横軸の高さと、密度 1 あたりの高さ。 */
+const BASE_Y = -2.42;
+const DENSITY_HEIGHT = 2.3;
+const TALLEST = 1.2;
+const MAX = 2000;
 const BINS = 28;
+/** ヒストグラムの範囲（σ の倍数）。 */
 const RANGE = 3.5;
-/** 2 次元の正規分布で、半径 kσ の円の内側に入る割合 1 - e^{-k²/2}。 */
-const INSIDE = [1, 2, 3].map((k) => 1 - Math.exp((-k * k) / 2));
+const FLASHES = 24;
+const FLASH_SECONDS = 0.25;
 
-type Method = "gaussian" | "irwin" | "square" | "disk";
+type Method = "gaussian" | "disk" | "square" | "radius" | "sum";
+type Pair = readonly [number, number];
+
+const NAMES: Record<Method, string> = {
+  gaussian: "正規分布",
+  disk: "円の中に一様",
+  square: "四角の中に一様",
+  radius: "距離だけ正規分布",
+  sum: "一様乱数 3 個の和",
+};
 const isMethod = (value: unknown): value is Method =>
-  value === "gaussian" ||
-  value === "irwin" ||
-  value === "square" ||
-  value === "disk";
+  typeof value === "string" && value in NAMES;
 
-/** 平均 0、分散 1 になる 2 つの値を作る（方法ごと）。 */
-function offset(method: Method, random: () => number): [number, number] {
-  switch (method) {
-    case "gaussian": {
-      // ボックス＝ミュラー法：半径 √(-2 ln u1)、角度 2π u2
-      const u1 = Math.max(1e-12, random());
-      const radius = Math.sqrt(-2 * Math.log(u1));
-      const angle = TAU * random();
-      return [radius * Math.cos(angle), radius * Math.sin(angle)];
-    }
-    case "irwin": {
-      // 一様乱数 3 個の和（中心極限定理でつりがね形に近づく）。分散 3/12 を 1 にそろえる
-      const sum = () => (random() + random() + random() - 1.5) * 2;
-      return [sum(), sum()];
-    }
-    case "square": {
-      // 分散 1 の一様分布は ±√3
-      const s = Math.sqrt(3);
-      return [(random() * 2 - 1) * s, (random() * 2 - 1) * s];
-    }
-    case "disk": {
-      // 半径 2 の円盤に一様（各軸の分散が 1）
-      const r = 2 * Math.sqrt(random());
-      const angle = TAU * random();
-      return [r * Math.cos(angle), r * Math.sin(angle)];
-    }
-    default: {
-      return [0, 0];
-    }
-  }
+/** ボックス＝ミュラー法。2 つの一様乱数から、2 つの独立した正規乱数を作る。 */
+function gaussianPair(random: () => number): Pair {
+  const radius = Math.sqrt(-2 * Math.log(1 - random()));
+  const angle = TAU * random();
+  return [radius * Math.cos(angle), radius * Math.sin(angle)];
 }
+
+const onCircle = (radius: number, random: () => number): Pair => {
+  const angle = TAU * random();
+  return [radius * Math.cos(angle), radius * Math.sin(angle)];
+};
+
+/** 縦と横のずれ（σ の倍数）。円と四角は、縦も横も標準偏差が 1 になる大きさにそろえる。 */
+const OFFSETS: Record<Method, (random: () => number) => Pair> = {
+  gaussian: gaussianPair,
+  disk: (random) => onCircle(2 * Math.sqrt(random()), random),
+  square: (random) => [
+    (random() * 2 - 1) * Math.sqrt(3),
+    (random() * 2 - 1) * Math.sqrt(3),
+  ],
+  radius: (random) => onCircle(gaussianPair(random)[0], random),
+  sum: (random) => {
+    const total = () => (random() + random() + random() - 1.5) * 2;
+    return [total(), total()];
+  },
+};
 
 const normal = (x: number) => Math.exp((-x * x) / 2) / Math.sqrt(TAU);
 
 const CAPTIONS: Record<Method, string> = {
-  gaussian:
-    "ボックス＝ミュラー法で作った正規分布。弾の多くは中心の近くに集まり、外れるほどまれになる。1σ の円に約 39%、2σ に約 86%、3σ に約 99% が入る（2 次元の場合）。下のヒストグラムは横方向のずれで、つりがね形になる。",
-  irwin:
-    "一様乱数を 3 個足しただけでも、中心極限定理により、つりがね形にかなり近づく。計算が軽いので、見た目のばらつきには十分なことが多い。ただし、±3σ より外には決して出ない。",
+  gaussian: "",
+  disk: "右は、同じ大きさのばらつきを円の中に一様に散らした。中心に集まらず、ふちに境目ができる。",
   square:
-    "同じ分散の一様分布。四角い範囲にまんべんなく散らばり、中心に集まらないので、狙いの感じがしない。範囲の端にも中心と同じ確率で当たる。",
-  disk: "同じ分散の、円盤に一様な分布。形は丸いが、中心への集まりがなく、ふちにくっきりとした境目ができて不自然に見える。",
+    "右は、縦と横をそれぞれ一様に選んだ。四角く広がり、角にも中心と同じ確率で当たる。",
+  radius:
+    "右は、中心からの距離だけを正規分布にした。面積の小さい中心に、弾が集まりすぎる。",
+  sum: "右は、一様乱数を 3 個ずつ足した。形は正規分布に近いが、縦も横も 3σ より外には出ない。",
 };
 
+const RINGS = [1, 2, 3];
+/** 初めから当たっている弾の数。 */
+const ALREADY = 200;
+
+/** 1 枚の的と、横のずれのヒストグラム。 */
+function target(context: DemoContext, x: number) {
+  const { scene } = context;
+  const board = new Mesh(
+    new PlaneGeometry(HALF * 2, HALF * 2),
+    new MeshBasicMaterial({ color: "#cfc8b8", toneMapped: false })
+  );
+  board.position.set(x, BOARD_Y, 0);
+  const cross = segments(
+    [
+      new Vector3(x - HALF, BOARD_Y, 0.004),
+      new Vector3(x + HALF, BOARD_Y, 0.004),
+      new Vector3(x, BASE_Y, 0.004),
+      new Vector3(x, BOARD_Y + HALF, 0.004),
+    ],
+    "#8d8576",
+    { width: 1.2 }
+  );
+  const rings = segments([], "#b5542e", { width: 2 });
+  const holes = new InstancedMesh(
+    new CircleGeometry(0.03, 10),
+    new MeshBasicMaterial({ color: "#1c1a18" }),
+    MAX
+  );
+  holes.position.set(x, BOARD_Y, 0.01);
+  holes.frustumCulled = false;
+  holes.count = 0;
+  const flash = pointCloud(FLASHES, {
+    size: 26,
+    color: palette.amber,
+    additive: true,
+  });
+  flash.position.set(x, BOARD_Y, 0.03);
+  const bars = new InstancedMesh(
+    new PlaneGeometry(1, 1).translate(0, 0.5, 0),
+    new MeshBasicMaterial({ color: palette.sky, toneMapped: false }),
+    BINS
+  );
+  bars.position.set(x, BASE_Y, 0);
+  bars.frustumCulled = false;
+  const curve = polyline([], palette.ink, { width: 2.2 });
+  curve.position.set(x, BASE_Y, 0.02);
+  const axis = segments(
+    [new Vector3(x - HALF, BASE_Y, 0), new Vector3(x + HALF, BASE_Y, 0)],
+    palette.muted,
+    { width: 1.4 }
+  );
+  const name = context.label("", { tone: "strong" });
+  name.position.set(x, BASE_Y - 0.33, 0);
+  const tags = RINGS.map((k) =>
+    context.label(`${k}σ`, { tone: "muted", color: "#8f3d1c", short: "" })
+  );
+  scene.add(
+    board,
+    cross,
+    rings,
+    holes,
+    flash,
+    bars,
+    curve,
+    axis,
+    name,
+    ...tags
+  );
+
+  const matrix = new Matrix4();
+  const shots: Pair[] = [];
+  const recent: { x: number; y: number; age: number }[] = [];
+  let next = 0;
+  let sigma = 1;
+
+  const reset = (method: Method, size: number) => {
+    sigma = size;
+    shots.length = 0;
+    recent.length = 0;
+    next = 0;
+    holes.count = 0;
+    name.setText(NAMES[method]);
+    rings.setPoints(
+      RINGS.flatMap((k) =>
+        Array.from({ length: 96 }, (_, step) => [step, step + 1])
+          .flat()
+          .map(
+            (step) =>
+              new Vector3(
+                x + Math.cos((step / 96) * TAU) * k * sigma,
+                BOARD_Y + Math.sin((step / 96) * TAU) * k * sigma,
+                0.006
+              )
+          )
+      )
+    );
+    for (const [index, tag] of tags.entries()) {
+      tag.position.set(x, BOARD_Y - (index + 1) * sigma - 0.1, 0.05);
+    }
+    curve.setPoints(
+      Array.from({ length: 81 }, (_, index) => {
+        const t = (index / 80) * 2 * RANGE - RANGE;
+        return new Vector3(t * sigma, normal(t) * DENSITY_HEIGHT, 0);
+      })
+    );
+  };
+
+  /** 1 発撃つ。いちばん古い穴から消していく。 */
+  const shoot = ([dx, dy]: Pair) => {
+    shots[next] = [dx, dy];
+    matrix.makeTranslation(dx * sigma, dy * sigma, 0);
+    holes.setMatrixAt(next, matrix);
+    holes.instanceMatrix.needsUpdate = true;
+    next = (next + 1) % MAX;
+    holes.count = shots.length;
+    recent.unshift({ x: dx * sigma, y: dy * sigma, age: 0 });
+    recent.length = Math.min(recent.length, FLASHES);
+  };
+
+  const drawFlashes = (dt: number) => {
+    for (const [index, hit] of recent.entries()) {
+      hit.age += dt;
+      flash.positions.set([hit.x, hit.y, 0], index * 3);
+      flash.sizes[index] = Math.max(0, 1 - hit.age / FLASH_SECONDS);
+    }
+    flash.geometry.setDrawRange(0, recent.length);
+    flash.commit();
+  };
+
+  /** 円に入った割合と、横のずれの分布を数え直す。 */
+  const count = () => {
+    const inside = [0, 0, 0];
+    const histogram = new Float32Array(BINS);
+    for (const [dx, dy] of shots) {
+      const distance = length2(dx, dy);
+      for (const [index, total] of inside.entries()) {
+        inside[index] = total + (distance <= index + 1 ? 1 : 0);
+      }
+      const bin = Math.floor(((dx + RANGE) / (2 * RANGE)) * BINS);
+      histogram[bin] = (histogram[bin] ?? 0) + 1;
+    }
+    const total = Math.max(1, shots.length);
+    const width = (2 * RANGE) / BINS;
+    for (const [index, value] of histogram.entries()) {
+      const height = (value / total / width) * DENSITY_HEIGHT;
+      matrix.makeScale(
+        width * sigma * 0.86,
+        Math.max(1e-4, Math.min(TALLEST, height)),
+        1
+      );
+      matrix.setPosition((-RANGE + (index + 0.5) * width) * sigma, 0, 0);
+      bars.setMatrixAt(index, matrix);
+    }
+    bars.instanceMatrix.needsUpdate = true;
+    return inside.map((value) => `${((value / total) * 100).toFixed(0)}%`);
+  };
+  /** 当たった光と集計を描き直し、円の内側に入った割合を返す。 */
+  const update = (dt: number) => {
+    drawFlashes(dt);
+    return count();
+  };
+  const dispose = () => {
+    holes.dispose();
+    bars.dispose();
+  };
+  return { reset, shoot, update, dispose, shots };
+}
+
 export const demo: DemoModule = {
-  alt: "的に向けて撃った弾のばらつきを、正規分布（ガウス分布）で作るデモ。ボックス＝ミュラー法で作ったずれは、中心に多く集まり、外へ行くほどまれになる。一様乱数を 3 個足す方法でも、つりがね形に近くなる。同じ大きさのばらつき（分散）でも、一様分布では四角い範囲にまんべんなく散らばり、円盤に一様な分布では、ふちに境目ができる。1σ・2σ・3σ の円に入った弾の割合と、横方向のずれのヒストグラムで比べられる。",
-  camera: { position: [0, 0.6, 10.5], target: [0, 0, 0], fov: 42 },
-  studio: { floor: false },
+  alt: "2 枚の的に弾を撃ち込み、ばらつきの作り方を比べるデモ。左は正規分布で、中心の近くに多く当たり、外へ行くほどまれになる。右は、円の中に一様、四角の中に一様、中心からの距離だけ正規分布、一様乱数 3 個の和から選べる。1σ・2σ・3σ の円の内側に入った弾の割合を数え、的の下に、横のずれのヒストグラムと正規分布の曲線を重ねる。",
+  camera: {
+    position: [-0.62, 0, 11.6],
+    target: [-0.62, 0, 0],
+    orbit: false,
+    fov: 30,
+  },
+  studio: { floor: false, fog: false, shadows: false },
   controls: [
     {
       type: "select",
       key: "method",
-      label: "ばらつきの作り方",
-      value: "gaussian",
+      label: "右の的のばらつき",
+      value: "disk",
       options: [
-        { value: "gaussian", label: "正規分布（ボックス＝ミュラー）" },
-        { value: "irwin", label: "一様乱数 3 個の和" },
-        { value: "square", label: "一様（四角）" },
-        { value: "disk", label: "一様（円盤）" },
+        { value: "disk", label: NAMES.disk },
+        { value: "square", label: NAMES.square },
+        { value: "radius", label: NAMES.radius },
+        { value: "sum", label: NAMES.sum },
       ],
     },
     {
       type: "range",
       key: "sigma",
       label: "ばらつきの大きさ σ",
-      min: 0.2,
-      max: 1,
+      min: 0.3,
+      max: 0.6,
       step: 0.05,
-      value: 0.7,
+      value: 0.5,
     },
     {
       type: "range",
       key: "rate",
       label: "1 秒に撃つ弾の数",
-      min: 2,
-      max: 120,
-      step: 2,
-      value: 30,
+      min: 5,
+      max: 300,
+      step: 5,
+      value: 100,
     },
-    { type: "button", key: "clear", label: "的をきれいにする" },
   ],
   legend: [
-    { color: palette.coral, label: "最新の弾" },
-    { color: palette.amber, label: "1σ・2σ・3σ の円" },
-    { color: palette.sky, label: "横方向のずれのヒストグラム" },
+    { color: "#b5542e", label: "1σ・2σ・3σ の円" },
+    { color: palette.sky, label: "横のずれのヒストグラム" },
+    { color: palette.ink, label: "正規分布の曲線" },
   ],
   setup(context) {
-    const { scene, params } = context;
-    const board = new Mesh(
-      new CircleGeometry(BOARD, 96),
-      new MeshStandardMaterial({ color: "#d9d2c3", roughness: 0.9 })
-    );
-    board.receiveShadow = true;
-    scene.add(board);
-    const back = new Mesh(
-      new CircleGeometry(BOARD + 0.12, 96),
-      new MeshStandardMaterial({ color: "#5b4a3a", roughness: 0.8 })
-    );
-    back.position.z = -0.02;
-    scene.add(back);
-    const bullseye = new Mesh(
-      new CircleGeometry(0.12, 32),
-      new MeshBasicMaterial({ color: palette.coral })
-    );
-    bullseye.position.z = 0.005;
-    scene.add(bullseye);
-    const cross = segments(
-      [
-        new Vector3(-BOARD, 0, 0.004),
-        new Vector3(BOARD, 0, 0.004),
-        new Vector3(0, -BOARD, 0.004),
-        new Vector3(0, BOARD, 0.004),
-      ],
-      "#8f8676",
-      { width: 1 }
-    );
-    scene.add(cross);
-    const ringLines = segments([], palette.amber, { width: 2.2 });
-    scene.add(ringLines);
-    const ringLabels = [1, 2, 3].map((k) => {
-      const label = context.label(`${k}σ`, { color: palette.amber });
-      scene.add(label);
-      return label;
-    });
-
-    const holes = new InstancedMesh(
-      new CircleGeometry(0.04, 12),
-      new MeshBasicMaterial({ color: "#1d232c" }),
-      MAX
-    );
-    holes.count = 0;
-    holes.frustumCulled = false;
-    holes.position.z = 0.01;
-    scene.add(holes);
-    const latest = marker(palette.coral, 0.08);
-    latest.visible = false;
-    scene.add(latest);
-    const graph = hudGraph(context, {
-      title: "横方向のずれ（点線が正規分布）",
-      min: 0,
-      max: 0.6,
-      xLabel: "-3.5σ 〜 +3.5σ",
-      samples: BINS * 6,
-    });
-
+    const { params } = context;
+    const left = target(context, -SIDE);
+    const right = target(context, SIDE);
     const random = rng(8);
-    const shots: [number, number][] = [];
-    let cursor = 0;
+    let settings = "";
+    let method: Method = "disk";
     let budget = 0;
-    let method: Method = "gaussian";
-    let sigma = 0;
-    const matrix = new Matrix4();
-
-    const clear = () => {
-      shots.length = 0;
-      cursor = 0;
-      holes.count = 0;
-      latest.visible = false;
-    };
 
     return {
       update({ dt }) {
-        const next = params["method"];
-        if (isMethod(next) && next !== method) {
-          method = next;
-          clear();
+        const { method: chosen } = params;
+        const now = `${String(chosen)}|${String(params["sigma"])}`;
+        if (now !== settings && isMethod(chosen)) {
+          settings = now;
+          method = chosen;
+          left.reset("gaussian", Number(params["sigma"]));
+          right.reset(method, Number(params["sigma"]));
+          budget = ALREADY;
+          context.caption(CAPTIONS[method]);
         }
-        const nextSigma = Number(params["sigma"]);
-        updateSigmaContours(nextSigma);
         budget += dt * Number(params["rate"]);
         while (budget >= 1) {
           budget -= 1;
-          const [x, y] = offset(method, random);
-          const shot: [number, number] = [x, y];
-          if (shots.length < MAX) {
-            shots.push(shot);
-          } else {
-            shots[cursor] = shot;
-          }
-          const slot = shots.length < MAX ? shots.length - 1 : cursor;
-          cursor = (cursor + 1) % MAX;
-          matrix.makeTranslation(x * sigma, y * sigma, 0);
-          holes.setMatrixAt(slot, matrix);
-          holes.count = shots.length;
-          holes.instanceMatrix.needsUpdate = true;
-          latest.position.set(x * sigma, y * sigma, 0.05);
-          latest.visible = Math.hypot(x * sigma, y * sigma) < BOARD;
+          left.shoot(OFFSETS.gaussian(random));
+          right.shoot(OFFSETS[method](random));
         }
-
-        const inside = [0, 0, 0];
-        const histogram = new Float64Array(BINS);
-        accumulateShotDistribution(inside, histogram);
-        const count = Math.max(1, shots.length);
-        const binWidth = (2 * RANGE) / BINS;
-        graph.setSeries([
-          {
-            color: palette.sky,
-            fn: (t) =>
-              shots.length === 0
-                ? 0
-                : (histogram[Math.min(BINS - 1, Math.floor(t * BINS))] ?? 0) /
-                  count /
-                  binWidth,
-          },
-          {
-            color: palette.ink,
-            dashed: true,
-            fn: (t) => normal(-RANGE + t * 2 * RANGE),
-          },
-        ]);
-        graph.setMarker(0.5);
-        context.readout("弾の数", `${shots.length}`);
-        context.readout(
-          "円の内側に入った割合（1σ / 2σ / 3σ）",
-          shots.length === 0
-            ? "—"
-            : inside
-                .map((value) => `${((value / count) * 100).toFixed(0)}%`)
-                .join(" / ")
-        );
-        context.readout(
-          "正規分布なら",
-          INSIDE.map((value) => `${(value * 100).toFixed(0)}%`).join(" / ")
-        );
-        context.caption(CAPTIONS[method]);
-      },
-      action(key) {
-        if (key === "clear") {
-          clear();
+        const inside = [left.update(dt), right.update(dt)];
+        context.readout("弾の数", String(left.shots.length));
+        for (const [index, k] of RINGS.entries()) {
+          context.readout(
+            `${k}σ の内側（左 / 右）`,
+            inside.map((side) => side[index] ?? "").join(" / ")
+          );
         }
       },
       dispose() {
-        holes.dispose();
+        left.dispose();
+        right.dispose();
       },
     };
-
-    function updateSigmaContours(nextSigma: number) {
-      if (nextSigma !== sigma) {
-        sigma = nextSigma;
-        clear();
-        const points: Vector3[] = [];
-        for (const k of [1, 2, 3]) {
-          const r = k * sigma;
-          for (let s = 0; s < 96; s++) {
-            const a0 = (s / 96) * TAU;
-            const a1 = ((s + 1) / 96) * TAU;
-            points.push(
-              new Vector3(Math.cos(a0) * r, Math.sin(a0) * r, 0.006),
-              new Vector3(Math.cos(a1) * r, Math.sin(a1) * r, 0.006)
-            );
-          }
-        }
-        ringLines.setPoints(points);
-        for (const [index, label] of ringLabels.entries()) {
-          const r = (index + 1) * sigma;
-          label.position.set(r * 0.72, r * 0.72, 0.05);
-          label.visible = r < BOARD;
-        }
-      }
-    }
-
-    function accumulateShotDistribution(
-      inside: number[],
-      histogram: Float64Array<ArrayBuffer>
-    ) {
-      for (const [x, y] of shots) {
-        const r = Math.hypot(x, y);
-        for (let k = 0; k < 3; k++) {
-          if (r <= k + 1) {
-            inside[k] = (inside[k] ?? 0) + 1;
-          }
-        }
-        const bin = Math.floor(((x + RANGE) / (2 * RANGE)) * BINS);
-        if (bin >= 0 && bin < BINS) {
-          histogram[bin] = (histogram[bin] ?? 0) + 1;
-        }
-      }
-    }
   },
 };

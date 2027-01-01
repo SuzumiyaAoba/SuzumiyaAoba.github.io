@@ -1,5 +1,6 @@
 import { Mesh, SphereGeometry, Vector3, Vector4 } from "three";
 import { palette, polyline, segments, standard, trail } from "../../kit";
+import { planet, starfield } from "../../space";
 import type { DemoModule } from "../../types";
 
 const RADIUS = 3;
@@ -38,10 +39,33 @@ function nurbs(points: readonly Vector4[], u: number, out: Vector3) {
   return out.set(result.x / result.w, result.y / result.w, result.z / result.w);
 }
 
+const isCircle = (weight: number) => Math.abs(weight - Math.SQRT1_2) < 0.002;
+
+/** 両端の重みが 1 の 2 次有理曲線は、中央の重みが 1 より小さいか大きいかで種類が決まる。 */
+function conicName(weight: number) {
+  if (isCircle(weight)) {
+    return "円弧";
+  }
+  if (Math.abs(weight - 1) < 0.002) {
+    return "放物線";
+  }
+  return weight < 1 ? "楕円弧" : "双曲線";
+}
+
+function describe(weight: number) {
+  if (isCircle(weight)) {
+    return "角の重みを √2/2 にした有理 2 次曲線は、多項式では表せない円を誤差ゼロで表す。";
+  }
+  return weight > Math.SQRT1_2
+    ? "重みを大きくすると、曲線がその制御点に強く引き寄せられ、角ばった形になる。"
+    : "重みを小さくすると制御点の影響が弱まり、曲線は内側へしぼんでいく。";
+}
+
 export const demo: DemoModule = {
   alt: "惑星の周りを回る衛星の軌道を NURBS で描くデモ。四角形の角にある制御点の重みを約 0.707 にすると軌道は正確な円になり、重みを変えると円から外れて膨らんだりしぼんだりする。",
   camera: { position: [0, 7.2, 7.4], target: [0, 1, 0] },
   bloom: { strength: 0.5, radius: 0.4, threshold: 0.8 },
+  studio: { floor: false, fog: false },
   controls: [
     {
       type: "range",
@@ -62,24 +86,24 @@ export const demo: DemoModule = {
   ],
   legend: [
     { color: palette.cyan, label: "NURBS 曲線" },
-    { color: palette.muted, label: "真円" },
+    {
+      color: palette.muted,
+      label: "真円",
+      when: [{ key: "reference", is: [true] }],
+    },
     { color: palette.amber, label: "角の制御点（重み付き）" },
   ],
   setup(context) {
     const { scene, params } = context;
-    const planet = new Mesh(
-      new SphereGeometry(0.9, 64, 48),
-      standard("#3f6fb5", { roughness: 0.55 })
-    );
-    planet.position.y = HEIGHT;
-    planet.castShadow = true;
+    const globe = planet(1);
+    globe.position.y = HEIGHT;
     const moon = new Mesh(
       new SphereGeometry(0.18, 32, 24),
       standard("#e7e2d6", { roughness: 0.7, emissive: 0.1 })
     );
     moon.castShadow = true;
     const moonTrail = trail(60, palette.cyan, { width: 3 });
-    scene.add(planet, moon, moonTrail);
+    scene.add(starfield(), globe, moon, moonTrail);
 
     const square = [
       [1, 0],
@@ -125,15 +149,57 @@ export const demo: DemoModule = {
     const weightLabels = cornerMarkers
       .filter((_, index) => index % 2 === 1)
       .map((item) => {
-        const label = context.label("", {
-          color: palette.amber,
-          tone: "muted",
-        });
-        label.position.copy(item.position).add(new Vector3(0, 0.3, 0));
+        const label = context.label("", { color: palette.amber });
+        const outward = Math.sign(item.position.x) * 0.45;
+        label.position.copy(item.position).add(new Vector3(outward, 0.36, 0));
         scene.add(label);
         return label;
       });
     let angle = 0;
+    let homogeneous: Vector4[] = [];
+    let currentWeight = Number.NaN;
+    let maxError = 0;
+
+    /** 重みが変わったときだけ、曲線と真円からのずれを計算し直す。 */
+    const rebuild = (weight: number) => {
+      homogeneous = square.map(([x, z], index) => {
+        const w = index % 2 === 1 ? weight : 1;
+        return new Vector4(
+          (x ?? 0) * RADIUS * w,
+          HEIGHT * w,
+          (z ?? 0) * RADIUS * w,
+          w
+        );
+      });
+      const points: Vector3[] = [];
+      const spokes: Vector3[] = [];
+      maxError = 0;
+      for (let sample = 0; sample <= SAMPLES; sample++) {
+        const point = nurbs(homogeneous, (sample / SAMPLES) * 4, new Vector3());
+        points.push(point);
+        const radius = Math.hypot(point.x, point.z);
+        maxError = Math.max(maxError, Math.abs(radius - RADIUS));
+        if (sample % 12 === 0) {
+          const toCircle = RADIUS / radius;
+          spokes.push(
+            point,
+            new Vector3(point.x * toCircle, HEIGHT, point.z * toCircle)
+          );
+        }
+      }
+      curve.setPoints(points);
+      errors.setPoints(spokes);
+      errors.visible = maxError > 0.01;
+      moonTrail.reset();
+      for (const label of weightLabels) {
+        label.setText(`w = ${weight.toFixed(3)}`);
+      }
+      for (const [index, item] of cornerMarkers.entries()) {
+        if (index % 2 === 1) {
+          item.scale.setScalar(0.6 + Math.min(2.4, weight) * 0.6);
+        }
+      }
+    };
 
     return {
       action(key) {
@@ -143,62 +209,21 @@ export const demo: DemoModule = {
       },
       update({ dt }) {
         const weight = Number(params["weight"]);
-        const homogeneous = square.map(([x, z], index) => {
-          const w = index % 2 === 1 ? weight : 1;
-          return new Vector4(
-            (x ?? 0) * RADIUS * w,
-            HEIGHT * w,
-            (z ?? 0) * RADIUS * w,
-            w
-          );
-        });
-        const points: Vector3[] = [];
-        const spokes: Vector3[] = [];
-        let maxError = 0;
-        for (let sample = 0; sample <= SAMPLES; sample++) {
-          const point = nurbs(
-            homogeneous,
-            (sample / SAMPLES) * 4,
-            new Vector3()
-          );
-          points.push(point);
-          const radius = Math.hypot(point.x, point.z);
-          maxError = Math.max(maxError, Math.abs(radius - RADIUS));
-          if (sample % 12 === 0) {
-            const onCircle = point.clone().setY(HEIGHT).setLength(1);
-            spokes.push(
-              point,
-              new Vector3(onCircle.x * RADIUS, HEIGHT, onCircle.z * RADIUS)
-            );
-          }
+        if (weight !== currentWeight) {
+          currentWeight = weight;
+          rebuild(weight);
         }
-        curve.setPoints(points);
-        errors.setPoints(spokes);
-        errors.visible = maxError > 0.01;
         reference.visible = params["reference"] === true;
-        for (const label of weightLabels) {
-          label.setText(`w = ${weight.toFixed(3)}`);
-        }
-        for (const [index, item] of cornerMarkers.entries()) {
-          if (index % 2 === 1) {
-            item.scale.setScalar(0.6 + Math.min(2.4, weight) * 0.6);
-          }
-        }
 
         angle = (angle + dt * 0.25) % 1;
         nurbs(homogeneous, angle * 4, moon.position);
         moonTrail.push(moon.position);
-        planet.rotation.y += dt * 0.2;
+        globe.rotation.y += dt * 0.12;
 
         context.readout("真円からの最大ずれ", `${maxError.toFixed(4)} m`);
         context.readout("重み w", weight.toFixed(3));
-        context.caption(
-          Math.abs(weight - Math.SQRT1_2) < 0.002
-            ? "角の重みを √2/2 にした有理 2 次曲線は、多項式では表せない円を誤差ゼロで表す。"
-            : weight > Math.SQRT1_2
-              ? "重みを大きくすると、曲線がその制御点に強く引き寄せられ、角ばった形になる。"
-              : "重みを小さくすると制御点の影響が弱まり、曲線は内側へしぼんでいく。"
-        );
+        context.readout("各区間の形", conicName(weight));
+        context.caption(describe(weight));
       },
     };
   },

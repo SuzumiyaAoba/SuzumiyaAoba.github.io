@@ -176,24 +176,61 @@ export function gridTerrain(options: {
   mesh.receiveShadow = true;
   mesh.castShadow = true;
   const color = new Color();
+  const normal = geometry.getAttribute("normal");
+  const heights = new Float32Array(count);
+  const columns = options.segments + 1;
+  const rows = segmentsZ + 1;
+  const stepX = options.width / options.segments;
+  const stepZ = depth / segmentsZ;
+  /** 隣の頂点との高低差から、行方向・列方向の傾きを求める。 */
+  const slopeAlong = (from: number, to: number, distance: number) =>
+    ((heights[to] ?? 0) - (heights[from] ?? 0)) / distance;
   const update = (
     height: (x: number, z: number) => number,
-    paint: (x: number, z: number, h: number, out: Color) => void
+    /** slope は高さの傾き（水平に 1 進むと何だけ上がるか）。 */
+    paint: (x: number, z: number, h: number, out: Color, slope: number) => void
   ) => {
     for (let index = 0; index < count; index++) {
-      const x = base[index * 2] ?? 0;
-      const z = base[index * 2 + 1] ?? 0;
-      const h = height(x, z);
-      position.setY(index, h);
-      paint(x, z, h, color);
-      colors[index * 3] = color.r;
-      colors[index * 3 + 1] = color.g;
-      colors[index * 3 + 2] = color.b;
+      heights[index] = height(base[index * 2] ?? 0, base[index * 2 + 1] ?? 0);
+    }
+    // 法線と色に使う傾きは格子から求め、重くなりがちな height を呼び直さない。
+    for (let row = 0; row < rows; row++) {
+      const above = Math.max(0, row - 1);
+      const below = Math.min(rows - 1, row + 1);
+      for (let column = 0; column < columns; column++) {
+        const left = Math.max(0, column - 1);
+        const right = Math.min(columns - 1, column + 1);
+        const index = row * columns + column;
+        const slopeX = slopeAlong(
+          row * columns + left,
+          row * columns + right,
+          (right - left) * stepX
+        );
+        const slopeZ = slopeAlong(
+          above * columns + column,
+          below * columns + column,
+          (below - above) * stepZ
+        );
+        const squared = slopeX * slopeX + slopeZ * slopeZ;
+        const up = 1 / Math.sqrt(squared + 1);
+        const h = heights[index] ?? 0;
+        position.setY(index, h);
+        normal.setXYZ(index, -slopeX * up, up, -slopeZ * up);
+        paint(
+          base[index * 2] ?? 0,
+          base[index * 2 + 1] ?? 0,
+          h,
+          color,
+          Math.sqrt(squared)
+        );
+        colors[index * 3] = color.r;
+        colors[index * 3 + 1] = color.g;
+        colors[index * 3 + 2] = color.b;
+      }
     }
     position.needsUpdate = true;
-    const colorAttribute = geometry.getAttribute("color");
-    colorAttribute.needsUpdate = true;
-    geometry.computeVertexNormals();
+    normal.needsUpdate = true;
+    geometry.getAttribute("color").needsUpdate = true;
     geometry.computeBoundingSphere();
   };
   return Object.assign(mesh, { update });

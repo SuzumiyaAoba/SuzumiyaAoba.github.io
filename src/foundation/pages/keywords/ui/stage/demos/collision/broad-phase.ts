@@ -1,104 +1,320 @@
 import {
+  Box3,
+  BufferAttribute,
+  BufferGeometry,
   CircleGeometry,
   Color,
   InstancedMesh,
+  LineBasicMaterial,
+  LineSegments,
   Matrix4,
   MeshBasicMaterial,
   PlaneGeometry,
   Quaternion,
   Vector3,
 } from "three";
-import { TAU, palette, rng, segments } from "../../kit";
-import type { DemoModule } from "../../types";
-import { historyGraph } from "../../widgets";
+import { buildBvh, queryBvh } from "../../bvh";
+import { clamp, floorRect, palette, rng, segments, TAU } from "../../kit";
+import type { DemoContext, DemoModule } from "../../types";
+import { hudGraph } from "../../widgets";
 
-const MAX = 700;
-const WIDTH = 12;
-const DEPTH = 6.4;
+const MAX = 600;
+const COUNT_STEP = 50;
+const HALF_WIDTH = 6;
+const HALF_DEPTH = 2.4;
+const SPEED = 0.45;
+/** 格子の一辺。いちばん大きい物体の直径より少し大きくする。 */
+const CELL = 0.5;
+/** 全部の組を結ぶ線は、この数の物体までに限る。これ以上は画面が埋まって見分けがつかない。 */
+const WEB_BODIES = 300;
+/** 木のうち、線で見せる段。 */
+const SHOWN_LEVEL = 5;
+const LANES = 7;
 
 type Body = {
+  circle: boolean;
   x: number;
-  y: number;
+  z: number;
   vx: number;
-  vy: number;
+  vz: number;
   angle: number;
   spin: number;
-  circle: boolean;
-  /** 円なら半径、箱なら半分の幅と高さ。 */
+  /** 円なら a が半径、箱なら半分の幅と奥行き。 */
   a: number;
   b: number;
-  /** AABB の半分の大きさ（毎フレーム更新）。 */
-  ex: number;
-  ey: number;
+  cos: number;
+  sin: number;
+  box: Box3;
 };
 
-/** 箱の 4 つの角。 */
-const corners = (body: Body) => {
-  const c = Math.cos(body.angle);
-  const s = Math.sin(body.angle);
-  return [
-    [-1, -1],
-    [1, -1],
-    [1, 1],
-    [-1, 1],
-  ].map(([sx = 0, sy = 0]) => ({
-    x: body.x + sx * body.a * c - sy * body.b * s,
-    y: body.y + sx * body.a * s + sy * body.b * c,
-  }));
+type Method = "none" | "grid" | "sweep" | "tree";
+type Broad = {
+  /** AABB を比べた回数。 */
+  compared: number;
+  /** AABB が重なった組。 */
+  pairs: [number, number][];
+  /** 絞り込みに使った区切りを描く線。 */
+  lines: Vector3[];
 };
 
-/** 詳細判定：円と円、円と箱、箱と箱（分離軸）。 */
-function narrow(p: Body, q: Body) {
+/** 軸に投影した影の長さの半分。 */
+const reach = (body: Body, x: number, z: number) =>
+  body.a * Math.abs(body.cos * x + body.sin * z) +
+  body.b * Math.abs(body.cos * z - body.sin * x);
+
+const separates = (p: Body, q: Body, x: number, z: number) =>
+  Math.abs((q.x - p.x) * x + (q.z - p.z) * z) > reach(p, x, z) + reach(q, x, z);
+
+/** 円の中心から箱のいちばん近い点までの距離を、半径と比べる。 */
+function circleTouchesBox(circle: Body, box: Body) {
+  const dx = circle.x - box.x;
+  const dz = circle.z - box.z;
+  const u = dx * box.cos + dz * box.sin;
+  const v = dz * box.cos - dx * box.sin;
+  const outX = u - clamp(u, -box.a, box.a);
+  const outZ = v - clamp(v, -box.b, box.b);
+  return Math.hypot(outX, outZ) < circle.a;
+}
+
+/** 詳細判定。形の組み合わせごとに、専用の計算を使う。 */
+function touches(p: Body, q: Body) {
   if (p.circle && q.circle) {
-    return Math.hypot(p.x - q.x, p.y - q.y) < p.a + q.a;
+    return Math.hypot(q.x - p.x, q.z - p.z) < p.a + q.a;
   }
-  if (p.circle !== q.circle) {
-    const circle = p.circle ? p : q;
-    const box = p.circle ? q : p;
-    // 円の中心を箱の座標へ回し、箱の中の最も近い点との距離を比べる
-    const dx = circle.x - box.x;
-    const dy = circle.y - box.y;
-    const c = Math.cos(-box.angle);
-    const s = Math.sin(-box.angle);
-    const lx = dx * c - dy * s;
-    const ly = dx * s + dy * c;
-    const cx = Math.max(-box.a, Math.min(box.a, lx));
-    const cy = Math.max(-box.b, Math.min(box.b, ly));
-    return Math.hypot(lx - cx, ly - cy) < circle.a;
+  if (p.circle) {
+    return circleTouchesBox(p, q);
   }
-  const pa = corners(p);
-  const pb = corners(q);
-  for (const body of [p, q]) {
-    for (const axis of [
-      { x: Math.cos(body.angle), y: Math.sin(body.angle) },
-      { x: -Math.sin(body.angle), y: Math.cos(body.angle) },
-    ]) {
-      const project = (points: { x: number; y: number }[]) =>
-        points.map((point) => point.x * axis.x + point.y * axis.y);
-      const ra = project(pa);
-      const rb = project(pb);
-      if (
-        Math.max(...ra) < Math.min(...rb) ||
-        Math.max(...rb) < Math.min(...ra)
-      ) {
-        return false;
+  if (q.circle) {
+    return circleTouchesBox(q, p);
+  }
+  return !(
+    separates(p, q, p.cos, p.sin) ||
+    separates(p, q, -p.sin, p.cos) ||
+    separates(p, q, q.cos, q.sin) ||
+    separates(p, q, -q.sin, q.cos)
+  );
+}
+
+function createBodies(): Body[] {
+  const random = rng(17);
+  return Array.from({ length: MAX }, () => {
+    const heading = random() * TAU;
+    const circle = random() < 0.5;
+    const body: Body = {
+      circle,
+      x: (random() * 2 - 1) * HALF_WIDTH,
+      z: (random() * 2 - 1) * HALF_DEPTH,
+      vx: Math.cos(heading) * SPEED,
+      vz: Math.sin(heading) * SPEED,
+      angle: random() * TAU,
+      spin: (random() * 2 - 1) * 1.2,
+      a: 0.09 + random() * (circle ? 0.07 : 0.11),
+      b: 0.05 + random() * 0.05,
+      cos: 1,
+      sin: 0,
+      box: new Box3(),
+    };
+    fitBox(body);
+    return body;
+  });
+}
+
+function fitBox(body: Body) {
+  body.cos = Math.cos(body.angle);
+  body.sin = Math.sin(body.angle);
+  const halfX = body.circle ? body.a : reach(body, 1, 0);
+  const halfZ = body.circle ? body.a : reach(body, 0, 1);
+  body.box.min.set(body.x - halfX, 0, body.z - halfZ);
+  body.box.max.set(body.x + halfX, 0.1, body.z + halfZ);
+}
+
+function moveBody(body: Body, dt: number) {
+  body.x += body.vx * dt;
+  body.z += body.vz * dt;
+  body.angle += body.spin * dt;
+  if (Math.abs(body.x) > HALF_WIDTH) {
+    body.vx = -Math.sign(body.x) * Math.abs(body.vx);
+  }
+  if (Math.abs(body.z) > HALF_DEPTH) {
+    body.vz = -Math.sign(body.z) * Math.abs(body.vz);
+  }
+  fitBox(body);
+}
+
+/** 物体の番号を、AABB がまたぐマスのすべてに登録した表。 */
+function cellsOf(bodies: readonly Body[]) {
+  const cells = new Map<number, number[]>();
+  for (const [index, { box }] of bodies.entries()) {
+    for (let i = Math.floor(box.min.x / CELL); i * CELL <= box.max.x; i++) {
+      for (let j = Math.floor(box.min.z / CELL); j * CELL <= box.max.z; j++) {
+        const key = i * 1000 + j;
+        const list = cells.get(key);
+        if (list) {
+          list.push(index);
+        } else {
+          cells.set(key, [index]);
+        }
       }
     }
   }
-  return true;
+  return cells;
 }
 
-const overlapAabb = (p: Body, q: Body) =>
-  Math.abs(p.x - q.x) < p.ex + q.ex && Math.abs(p.y - q.y) < p.ey + q.ey;
+/** 一様な格子：AABB がまたぐマスに登録し、同じマスの物体どうしだけを比べる。 */
+function byGrid(bodies: readonly Body[]): Broad {
+  const result: Broad = { compared: 0, pairs: [], lines: [] };
+  const seen = new Set<number>();
+  const compare = (i: number, j: number) => {
+    const p = bodies[i];
+    const q = bodies[j];
+    result.compared++;
+    // 2 つのマスにまたがる組は、2 回目からは数えない
+    if (p && q && p.box.intersectsBox(q.box) && !seen.has(i * MAX + j)) {
+      seen.add(i * MAX + j);
+      result.pairs.push([i, j]);
+    }
+  };
+  for (const list of cellsOf(bodies).values()) {
+    for (const [at, i] of list.entries()) {
+      for (const j of list.slice(at + 1)) {
+        compare(i, j);
+      }
+    }
+  }
+  for (let x = -HALF_WIDTH; x <= HALF_WIDTH; x += CELL) {
+    result.lines.push(
+      new Vector3(x, 0, -HALF_DEPTH - 0.1),
+      new Vector3(x, 0, HALF_DEPTH + 0.1)
+    );
+  }
+  for (let z = -HALF_DEPTH - 0.1; z <= HALF_DEPTH + 0.2; z += CELL) {
+    result.lines.push(
+      new Vector3(-HALF_WIDTH, 0, z),
+      new Vector3(HALF_WIDTH, 0, z)
+    );
+  }
+  return result;
+}
 
-type Method = "none" | "grid" | "sap";
+/** スイープ・アンド・プルーン：x の範囲が始まる順に並べ、範囲の重なる相手とだけ比べる。 */
+function bySweep(bodies: readonly Body[]): Broad {
+  const order = [...bodies.keys()].toSorted(
+    (i, j) => (bodies[i]?.box.min.x ?? 0) - (bodies[j]?.box.min.x ?? 0)
+  );
+  const result: Broad = { compared: 0, pairs: [], lines: [] };
+  for (const [at, i] of order.entries()) {
+    const box = bodies[i]?.box;
+    if (!box) {
+      continue;
+    }
+    for (let next = at + 1; next < order.length; next++) {
+      const j = order[next] ?? 0;
+      const other = bodies[j]?.box;
+      if (!other || other.min.x > box.max.x) {
+        break;
+      }
+      result.compared++;
+      if (box.intersectsBox(other)) {
+        result.pairs.push([i, j]);
+      }
+    }
+    const z = -HALF_DEPTH - 0.28 - (at % LANES) * 0.07;
+    result.lines.push(
+      new Vector3(box.min.x, 0, z),
+      new Vector3(box.max.x, 0, z)
+    );
+  }
+  return result;
+}
+
+/** AABB の木：物体ごとに、根からたどって重なる相手を探す。 */
+function byTree(bodies: readonly Body[]): Broad {
+  const tree = buildBvh(bodies.map((body) => body.box));
+  const result: Broad = { compared: 0, pairs: [], lines: [] };
+  for (const [i, { box }] of bodies.entries()) {
+    // 途中の箱との比較に、葉に入っていた物体との比較を足して数える
+    result.compared += queryBvh(tree, box, (j) => {
+      if (j <= i) {
+        return;
+      }
+      result.compared++;
+      if (bodies[j]?.box.intersectsBox(box)) {
+        result.pairs.push([i, j]);
+      }
+    });
+  }
+  for (const node of tree.nodes) {
+    if (node.depth === SHOWN_LEVEL) {
+      const { min, max } = node.box;
+      result.lines.push(
+        ...floorRect(
+          { left: min.x, right: max.x, back: min.z, front: max.z },
+          0
+        )
+      );
+    }
+  }
+  return result;
+}
+
+const BROAD_PHASES = {
+  grid: byGrid,
+  sweep: bySweep,
+  tree: byTree,
+} as const satisfies Record<
+  Exclude<Method, "none">,
+  (bodies: readonly Body[]) => Broad
+>;
+
+const pairCount = (count: number) => (count * (count - 1)) / 2;
+
+/** すべての組を結ぶ線。頂点は物体の位置だけなので、数万本でも毎フレーム動かせる。 */
+function pairWeb(context: DemoContext) {
+  const positions = new Float32Array(WEB_BODIES * 3);
+  const index: number[] = [];
+  for (let j = 1; j < WEB_BODIES; j++) {
+    for (let i = 0; i < j; i++) {
+      index.push(i, j);
+    }
+  }
+  const geometry = new BufferGeometry();
+  const attribute = new BufferAttribute(positions, 3);
+  geometry.setAttribute("position", attribute);
+  geometry.setIndex(index);
+  const material = new LineBasicMaterial({
+    color: palette.sky,
+    transparent: true,
+    depthWrite: false,
+  });
+  const lines = new LineSegments(geometry, material);
+  lines.frustumCulled = false;
+  context.scene.add(lines);
+  return (bodies: readonly Body[]) => {
+    const count = Math.min(WEB_BODIES, bodies.length);
+    for (const [at, body] of bodies.slice(0, count).entries()) {
+      positions.set([body.x, 0.005, body.z], at * 3);
+    }
+    attribute.needsUpdate = true;
+    geometry.setDrawRange(0, pairCount(count) * 2);
+    material.opacity = clamp(9 / count, 0.03, 0.2);
+    return lines;
+  };
+}
+
+const CAPTIONS: Record<Method, string> = {
+  none: "どの組にも、円や回転した箱の正確な判定をかける。物体が 2 倍になると、組の数はおよそ 4 倍になる。",
+  grid: "平面をマス目に区切り、同じマスに入った物体どうしだけ AABB を比べる。重なった組だけを、正確な判定に回す。",
+  sweep:
+    "物体の左右の範囲（奥に並ぶ線）を端から順に見て、範囲の重なる相手とだけ AABB を比べる。",
+  tree: "物体の AABB を箱の木に入れ、物体ごとに根からたどって、重なる相手を探す。紫の枠は、木の途中の段の箱。",
+};
 
 export const demo: DemoModule = {
-  alt: "衝突判定を、候補を大まかに絞る広域判定（ブロードフェーズ）と、候補だけを正確に調べる詳細判定（ナローフェーズ）の 2 段階に分けるデモ。広域判定なしでは、物体の数を N として N(N−1)/2 組すべてを正確に判定するので、物体が増えると時間が急に増える。格子やスイープ・アンド・プルーンで、AABB が重なりそうな組（青い線）だけに絞ってから、円や回転した箱の正確な判定をかけ、本当に接触した組（赤）を求める。右下のグラフは 1 フレームの判定にかかった時間。",
+  alt: "たくさんの円と回転する箱の衝突判定を、大まかに絞る広域判定（ブロードフェーズ）と、残った組だけを正確に調べる詳細判定（ナローフェーズ）に分けるデモ。広域判定なしでは、すべての組を結ぶ線が画面を埋める。格子、スイープ・アンド・プルーン、AABB の木のどれかで絞ると、AABB の重なった組（水色の枠）だけが残り、その中から本当に接触した物体（赤）が見つかる。添えたグラフは、物体の数と、詳細判定にかける組の数の関係。",
   camera: {
-    position: [0, 10.5, 5],
-    target: [0, 0, 0.2],
-    fov: 42,
+    position: [0, 12.2, 4.6],
+    target: [0, 0, 0.95],
+    fov: 36,
     orbit: false,
   },
   controls: [
@@ -108,48 +324,44 @@ export const demo: DemoModule = {
       label: "広域判定",
       value: "grid",
       options: [
-        { value: "none", label: "なし（全部の組を詳細判定）" },
+        { value: "none", label: "なし（全部の組）" },
         { value: "grid", label: "一様な格子" },
-        { value: "sap", label: "スイープ・アンド・プルーン" },
+        { value: "sweep", label: "スイープ・アンド・プルーン" },
+        { value: "tree", label: "AABB の木" },
       ],
     },
     {
       type: "range",
       key: "count",
       label: "物体の数",
-      min: 50,
+      min: COUNT_STEP,
       max: MAX,
-      step: 50,
-      value: 300,
+      step: COUNT_STEP,
+      value: 200,
+      format: (value) => `${value} 個`,
     },
-    { type: "toggle", key: "lines", label: "候補の組を線で表示", value: true },
+    {
+      type: "toggle",
+      key: "structure",
+      label: "絞り込みに使う区切りを表示",
+      value: true,
+      when: { key: "method", is: ["grid", "sweep", "tree"] },
+    },
   ],
   legend: [
-    { color: palette.sky, label: "広域判定で残った候補の組" },
-    { color: palette.coral, label: "詳細判定で接触していた物体" },
+    { color: palette.coral, label: "接触していた物体" },
+    { color: palette.sky, label: "AABB の重なった組（詳細判定にかける）" },
+    {
+      color: palette.violet,
+      label: "絞り込みに使う区切り",
+      when: [{ key: "structure", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
-    const random = rng(17);
-    const bodies: Body[] = Array.from({ length: MAX }, () => {
-      const angle = random() * TAU;
-      const circle = random() < 0.5;
-      return {
-        x: (random() - 0.5) * WIDTH,
-        y: (random() - 0.5) * DEPTH,
-        vx: Math.cos(angle) * 0.6,
-        vy: Math.sin(angle) * 0.6,
-        angle: random() * TAU,
-        spin: (random() - 0.5) * 2,
-        circle,
-        a: circle ? 0.05 + random() * 0.08 : 0.05 + random() * 0.1,
-        b: 0.04 + random() * 0.06,
-        ex: 0,
-        ey: 0,
-      };
-    });
+    const all = createBodies();
     const circles = new InstancedMesh(
-      new CircleGeometry(1, 20).rotateX(-Math.PI / 2),
+      new CircleGeometry(1, 24).rotateX(-Math.PI / 2),
       new MeshBasicMaterial(),
       MAX
     );
@@ -158,272 +370,167 @@ export const demo: DemoModule = {
       new MeshBasicMaterial(),
       MAX
     );
-    circles.frustumCulled = false;
-    boxes.frustumCulled = false;
-    scene.add(circles, boxes);
-    const candidateLines = segments([], palette.sky, {
-      width: 1,
-      opacity: 0.6,
+    for (const mesh of [circles, boxes]) {
+      mesh.frustumCulled = false;
+    }
+    const outlines = segments([], palette.sky, { width: 1.6 });
+    const structure = segments([], palette.violet, {
+      width: 1.2,
+      opacity: 0.5,
     });
-    scene.add(candidateLines);
-    const graph = historyGraph(context, {
-      title: "1 フレームの判定時間（ミリ秒）",
-      min: 0,
-      max: 4,
-      series: [{ color: palette.amber }],
+    scene.add(circles, boxes, outlines, structure);
+    const drawWeb = pairWeb(context);
+
+    // 広域判定のあとに残る組の数を、物体の数ごとに数えておく
+    const remaining = Array.from({ length: MAX / COUNT_STEP + 1 }, (_, step) =>
+      step === 0 ? 0 : byGrid(all.slice(0, step * COUNT_STEP)).pairs.length
+    );
+    const graph = hudGraph(context, {
+      title: "詳細判定にかける組（縦：万組、横：物体の数）",
+      max: pairCount(MAX) / 10_000,
+      xMax: MAX,
+      xLabel: `${MAX} 個`,
     });
+    graph.setSeries([
+      {
+        fn: (count) => pairCount(count) / 10_000,
+        color: palette.ink,
+        label: "広域判定なし",
+      },
+      {
+        fn: (count) =>
+          (remaining[Math.round(count / COUNT_STEP)] ?? 0) / 10_000,
+        color: palette.sky,
+        label: "広域判定あり",
+      },
+    ]);
+
     const matrix = new Matrix4();
-    const rotation = new Quaternion();
+    const turn = new Quaternion();
+    const position = new Vector3();
+    const scale = new Vector3();
     const up = new Vector3(0, 1, 0);
-    const base = new Color("#8a97ab");
-    const hit = new Color(palette.coral);
-    let smoothed = 0;
+    const colors = {
+      idle: new Color("#7d899c"),
+      candidate: new Color("#a9c4e6"),
+      touching: new Color(palette.coral),
+    };
+    let milliseconds = 0;
+
+    /** 2 段階の判定を行い、結果と、かかった時間を返す。 */
+    const detect = (bodies: readonly Body[], method: Method) => {
+      const start = performance.now();
+      const touching = new Set<number>();
+      let contacts = 0;
+      const check = (i: number, j: number) => {
+        const p = bodies[i];
+        const q = bodies[j];
+        if (p && q && touches(p, q)) {
+          contacts++;
+          touching.add(i).add(j);
+        }
+      };
+      let broad: Broad | undefined;
+      if (method === "none") {
+        for (let i = 0; i < bodies.length; i++) {
+          for (let j = i + 1; j < bodies.length; j++) {
+            check(i, j);
+          }
+        }
+      } else {
+        broad = BROAD_PHASES[method](bodies);
+        for (const [i, j] of broad.pairs) {
+          check(i, j);
+        }
+      }
+      return { broad, contacts, touching, time: performance.now() - start };
+    };
+
+    const drawBodies = (
+      bodies: readonly Body[],
+      colorOf: (index: number) => Color
+    ) => {
+      circles.count = 0;
+      boxes.count = 0;
+      for (const [index, body] of bodies.entries()) {
+        const mesh = body.circle ? circles : boxes;
+        position.set(body.x, 0.02, body.z);
+        turn.setFromAxisAngle(up, body.circle ? 0 : -body.angle);
+        scale.set(body.a, 1, body.circle ? body.a : body.b);
+        mesh.setMatrixAt(mesh.count, matrix.compose(position, turn, scale));
+        mesh.setColorAt(mesh.count, colorOf(index));
+        mesh.count++;
+      }
+      for (const mesh of [circles, boxes]) {
+        mesh.instanceMatrix.needsUpdate = true;
+        if (mesh.instanceColor) {
+          mesh.instanceColor.needsUpdate = true;
+        }
+      }
+    };
 
     return {
       update({ dt }) {
-        const count = Number(params["count"]);
-        const { method: raw } = params;
-        const method: Method = raw === "none" || raw === "sap" ? raw : "grid";
-        advanceBodies(count, dt);
-        const start = performance.now();
-        // 広域判定：候補の組を作る
-        const candidates: [number, number][] = [];
-        collectCandidates(method, count, candidates);
-        // 詳細判定：候補だけを正確に調べる
-        const touching = new Set<number>();
-        let contacts = 0;
-        for (const [i, j] of candidates) {
-          const p = bodies[i];
-          const q = bodies[j];
-          if (p && q && narrow(p, q)) {
-            contacts++;
-            touching.add(i);
-            touching.add(j);
-          }
+        const { method: chosen } = params;
+        const method: Method =
+          chosen === "none" || chosen === "sweep" || chosen === "tree"
+            ? chosen
+            : "grid";
+        const bodies = all.slice(0, Number(params["count"]));
+        for (const body of bodies) {
+          moveBody(body, dt);
         }
-        const elapsed = performance.now() - start;
-        smoothed += (elapsed - smoothed) * 0.1;
-        graph.push([smoothed]);
+        const { broad, contacts, touching, time } = detect(bodies, method);
+        milliseconds += (time - milliseconds) * (milliseconds === 0 ? 1 : 0.08);
 
-        let circleCount = 0;
-        let boxCount = 0;
-        ({ circleCount, boxCount } = renderBodies(
-          count,
-          touching,
-          circleCount,
-          boxCount
-        ));
-        circles.count = circleCount;
-        boxes.count = boxCount;
-        for (const mesh of [circles, boxes]) {
-          mesh.instanceMatrix.needsUpdate = true;
-          if (mesh.instanceColor) {
-            mesh.instanceColor.needsUpdate = true;
+        const candidates = new Set(broad?.pairs.flat());
+        drawBodies(bodies, (index) => {
+          if (touching.has(index)) {
+            return colors.touching;
           }
-        }
-        const showLines = params["lines"] === true && candidates.length < 1500;
-        candidateLines.visible = showLines && candidates.length > 0;
-        renderCandidateLines(showLines, candidates);
-        context.readout("全部の組", `${(count * (count - 1)) / 2}`);
-        context.readout("詳細判定にかけた組", `${candidates.length}`);
-        context.readout("接触していた組", `${contacts}`);
-        context.readout("判定の時間", `${smoothed.toFixed(2)} ms`);
-        context.caption(
-          method === "none"
-            ? "広域判定なしでは、すべての組に正確な判定をかける。組の数は物体の数の 2 乗に比例して増えるので、物体を増やすと時間が急に増える。接触しているのはほんの一部なのに、ほとんどの判定がむだになる。"
-            : "広域判定で、AABB が重なりそうな組（青い線）だけに絞ってから、円や回転した箱の正確な判定をかける。候補の数は接触の数に近く、物体を増やしても時間はゆるやかにしか増えない。"
+          return candidates.has(index) ? colors.candidate : colors.idle;
+        });
+        outlines.setPoints(
+          [...candidates].flatMap((index) => {
+            const { min, max } = bodies[index]?.box ?? new Box3();
+            return floorRect(
+              { left: min.x, right: max.x, back: min.z, front: max.z },
+              0.03
+            );
+          })
         );
+        structure.visible = params["structure"] === true && Boolean(broad);
+        structure.setPoints(broad?.lines ?? []);
+        drawWeb(bodies).visible = method === "none";
+        graph.setMarker(bodies.length);
+
+        const total = pairCount(bodies.length);
+        const checked = broad ? broad.pairs.length : total;
+        context.readout("全部の組", `${total.toLocaleString("ja-JP")} 組`);
+        context.readout(
+          "AABB を比べた回数",
+          broad ? `${broad.compared.toLocaleString("ja-JP")} 回` : "なし"
+        );
+        context.readout(
+          "詳細判定にかけた組",
+          `${checked.toLocaleString("ja-JP")} 組`
+        );
+        context.readout("接触していた組", `${contacts} 組`);
+        context.readout(
+          "判定の時間（この端末）",
+          `${milliseconds.toFixed(2)} ms`
+        );
+        context.caption(CAPTIONS[method]);
+      },
+      change(key) {
+        if (key !== "structure") {
+          milliseconds = 0;
+        }
       },
       dispose() {
         circles.dispose();
         boxes.dispose();
       },
     };
-
-    function renderCandidateLines(
-      showLines: boolean,
-      candidates: [number, number][]
-    ) {
-      if (showLines) {
-        const points: Vector3[] = [];
-        for (const [i, j] of candidates) {
-          const p = bodies[i];
-          const q = bodies[j];
-          if (p && q) {
-            points.push(
-              new Vector3(p.x, 0.04, p.y),
-              new Vector3(q.x, 0.04, q.y)
-            );
-          }
-        }
-        candidateLines.setPoints(points);
-      }
-    }
-
-    function collectCandidates(
-      method: Method,
-      count: number,
-      candidates: [number, number][]
-    ) {
-      if (method === "none") {
-        for (let i = 0; i < count; i++) {
-          for (let j = i + 1; j < count; j++) {
-            candidates.push([i, j]);
-          }
-        }
-      } else if (method === "grid") {
-        const cell = 0.4;
-        const cells = new Map<number, number[]>();
-        indexBodiesByCell(count, cell, cells);
-        const seen = new Set<number>();
-        collectGridCandidates(cells, seen, candidates);
-      } else {
-        const order = Array.from({ length: count }, (_, i) => i).toSorted(
-          (i, j) =>
-            (bodies[i]?.x ?? 0) -
-            (bodies[i]?.ex ?? 0) -
-            ((bodies[j]?.x ?? 0) - (bodies[j]?.ex ?? 0))
-        );
-        collectSweepCandidates(order, candidates);
-      }
-    }
-
-    function renderBodies(
-      count: number,
-      touching: Set<number>,
-      initialCircleCount: number,
-      initialBoxCount: number
-    ) {
-      let circleCount = initialCircleCount;
-      let boxCount = initialBoxCount;
-
-      for (let i = 0; i < count; i++) {
-        const body = bodies[i];
-        if (!body) {
-          continue;
-        }
-        const color = touching.has(i) ? hit : base;
-        if (body.circle) {
-          matrix.makeScale(body.a, 1, body.a).setPosition(body.x, 0.02, body.y);
-          circles.setMatrixAt(circleCount, matrix);
-          circles.setColorAt(circleCount++, color);
-        } else {
-          rotation.setFromAxisAngle(up, -body.angle);
-          matrix.compose(
-            new Vector3(body.x, 0.02, body.y),
-            rotation,
-            new Vector3(body.a, 1, body.b)
-          );
-          boxes.setMatrixAt(boxCount, matrix);
-          boxes.setColorAt(boxCount++, color);
-        }
-      }
-      return { circleCount, boxCount };
-    }
-
-    function advanceBodies(count: number, dt: number) {
-      for (let i = 0; i < count; i++) {
-        const body = bodies[i];
-        if (!body) {
-          continue;
-        }
-        body.x += body.vx * dt;
-        body.y += body.vy * dt;
-        body.angle += body.spin * dt;
-        if (Math.abs(body.x) > WIDTH / 2) {
-          body.vx *= -1;
-          body.x = Math.sign(body.x) * (WIDTH / 2);
-        }
-        if (Math.abs(body.y) > DEPTH / 2) {
-          body.vy *= -1;
-          body.y = Math.sign(body.y) * (DEPTH / 2);
-        }
-        if (body.circle) {
-          body.ex = body.a;
-          body.ey = body.a;
-        } else {
-          const c = Math.abs(Math.cos(body.angle));
-          const s = Math.abs(Math.sin(body.angle));
-          body.ex = body.a * c + body.b * s;
-          body.ey = body.a * s + body.b * c;
-        }
-      }
-    }
-
-    function collectSweepCandidates(
-      order: number[],
-      candidates: [number, number][]
-    ) {
-      for (let a = 0; a < order.length; a++) {
-        const p = bodies[order[a] ?? 0];
-        if (!p) {
-          continue;
-        }
-        for (let b = a + 1; b < order.length; b++) {
-          const q = bodies[order[b] ?? 0];
-          if (!q || q.x - q.ex > p.x + p.ex) {
-            break;
-          }
-          if (Math.abs(p.y - q.y) < p.ey + q.ey) {
-            candidates.push([order[a] ?? 0, order[b] ?? 0]);
-          }
-        }
-      }
-    }
-
-    function collectGridCandidates(
-      cells: Map<number, number[]>,
-      seen: Set<number>,
-      candidates: [number, number][]
-    ) {
-      for (const list of cells.values()) {
-        for (let a = 0; a < list.length; a++) {
-          for (let b = a + 1; b < list.length; b++) {
-            const i = Math.min(list[a] ?? 0, list[b] ?? 0);
-            const j = Math.max(list[a] ?? 0, list[b] ?? 0);
-            const key = i * MAX + j;
-            const p = bodies[i];
-            const q = bodies[j];
-            if (!seen.has(key) && p && q && overlapAabb(p, q)) {
-              seen.add(key);
-              candidates.push([i, j]);
-            }
-          }
-        }
-      }
-    }
-
-    function indexBodiesByCell(
-      count: number,
-      cell: number,
-      cells: Map<number, number[]>
-    ) {
-      for (let i = 0; i < count; i++) {
-        const body = bodies[i];
-        if (!body) {
-          continue;
-        }
-        // AABB がまたぐすべてのセルに登録する
-        for (
-          let gx = Math.floor((body.x - body.ex) / cell);
-          gx <= Math.floor((body.x + body.ex) / cell);
-          gx++
-        ) {
-          for (
-            let gy = Math.floor((body.y - body.ey) / cell);
-            gy <= Math.floor((body.y + body.ey) / cell);
-            gy++
-          ) {
-            const key = (gx + 1000) * 4096 + (gy + 1000);
-            const list = cells.get(key);
-            if (list) {
-              list.push(i);
-            } else {
-              cells.set(key, [i]);
-            }
-          }
-        }
-      }
-    }
   },
 };

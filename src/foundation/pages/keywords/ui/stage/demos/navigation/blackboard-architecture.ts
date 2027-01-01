@@ -1,32 +1,107 @@
-import { BoxGeometry, Mesh, Vector3 } from "three";
+import { Vector3 } from "three";
 import {
+  actor,
+  ARENA_CAMERA,
   arenaMap,
   at,
-  diagramPanel,
-  npc,
-  playerTarget,
-  svg,
+  patrolOf,
+  playerActor,
+  sightFan,
 } from "../../arena";
-import type { Npc } from "../../arena";
-import { TAU, palette, segments, standard } from "../../kit";
-import { gridView, walkable, cellAt } from "../../navgrid";
+import type { Actor } from "../../arena";
+import { tablePanel } from "../../diagram";
+import type { TableRow } from "../../diagram";
+import { clamp, palette, segments } from "../../kit";
+import { cellAt, floorRing, gridView, walkable } from "../../navgrid";
+import { stackTags } from "../../tags";
 import type { DemoModule } from "../../types";
+import { reserveRight } from "../../widgets";
 
-const FRESH = 8;
 const GUARDS = [
-  { name: "A", color: palette.coral },
-  { name: "B", color: palette.amber },
-  { name: "C", color: palette.pink },
-  { name: "D", color: palette.violet },
+  {
+    name: "A",
+    color: palette.coral,
+    route: [
+      [1, 1],
+      [6, 1],
+      [6, 6],
+      [1, 6],
+    ],
+  },
+  {
+    name: "B",
+    color: palette.amber,
+    route: [
+      [17, 5],
+      [10, 5],
+      [10, 1],
+      [17, 1],
+    ],
+  },
+  {
+    name: "C",
+    color: palette.pink,
+    route: [
+      [2, 13],
+      [2, 9],
+      [8, 9],
+      [8, 13],
+    ],
+  },
+  {
+    name: "D",
+    color: palette.violet,
+    route: [
+      [17, 9],
+      [17, 14],
+      [13, 13],
+      [12, 9],
+    ],
+  },
 ] as const;
+type GuardName = (typeof GUARDS)[number]["name"];
 
-type Mode = "private" | "shared";
+/** 敵を囲む方向と、その向き。奥を北とする。 */
+const SIDES = [
+  { name: "北", offset: new Vector3(0, 0, -1) },
+  { name: "東", offset: new Vector3(1, 0, 0) },
+  { name: "南", offset: new Vector3(0, 0, 1) },
+  { name: "西", offset: new Vector3(-1, 0, 0) },
+] as const;
+/** 敵の位置から、囲む地点までの距離（m）。 */
+const SURROUND = 1.2;
 
-type Entry = { value: string; writer: string; time: number };
+const SIGHT = { angle: (110 * Math.PI) / 180, range: 3.5 };
+/** この距離（m）に 2 人の見張りがそろうと、プレイヤーはつかまる。1 人では取り逃がす。 */
+const CATCH_RANGE = 1.3;
+const CATCH_COUNT = 2;
+/** 見えている相手に、これより近づかない（m）。 */
+const KEEP_AWAY = 0.55;
+const PATROL_SPEED = 1;
+const RUN_SPEED = 1.9;
+/** 追われている間の、プレイヤーの速さ（m/s）。 */
+const FLEE_SPEED = 1.9;
+/** つかまったプレイヤーが、遠くの地点から動き出すまでの時間（秒）。 */
+const RESPAWN_WAIT = 3;
+/** 黒板の書き込みが光っている時間（秒）。 */
+const GLOW = 0.8;
+/** 過去の位置を残しておく時間（秒）。遅れを途中で長くしても届くよう、遅れの最大（3 秒）より長くする。 */
+const HISTORY = 4;
+
+const POSITION = "敵の位置";
+const sideKey = (name: string) => `囲む方向 ${name}`;
+
+/** 黒板の 1 項目。だれが、いつ書いたかを一緒に残す。 */
+type Entry = { value: Vector3 | GuardName; writer: GuardName; time: number };
+
+const textOf = (value: Entry["value"]) =>
+  typeof value === "string"
+    ? `見張り ${value}`
+    : `(${value.x.toFixed(1)}, ${value.z.toFixed(1)})`;
 
 export const demo: DemoModule = {
-  alt: "複数の見張りが、共有の黒板（ブラックボード）に情報を書き込み、読み合って連携するデモ。誰かがプレイヤー（緑の球）を見つけると、敵の位置・時刻・見つけた見張りを黒板に書く。ほかの見張りは黒板を読んで駆けつけ、担当の方向（北・東・南・西）も黒板で取り合うので、同じ所に集まらずに取り囲む。個別の記憶にすると、見つけた見張りしか反応しない。右下の表が黒板の中身で、黄色の線が書き込み、青い線が読み取り。",
-  camera: { position: [0, 10.5, 7.5], target: [0, 0, 0.4], fov: 42 },
+  alt: "4 人の見張りが、共有の黒板（ブラックボード）を介して連携するデモ。だれかがプレイヤーを見つけると、位置と時刻を黒板に書く。ほかの見張りは黒板を読んで駆けつけ、囲む方向（北・東・南・西）のうち空いているものに自分の名前を書いて、別々の側へ回る。表に、黒板の項目、値、書いた見張り、経過時間が出る。見張りごとの記憶だけにすると、見つけた見張りしか動かない。",
+  camera: ARENA_CAMERA,
   controls: [
     {
       type: "select",
@@ -34,9 +109,29 @@ export const demo: DemoModule = {
       label: "情報の持ち方",
       value: "shared",
       options: [
+        { value: "shared", label: "黒板で共有する" },
         { value: "private", label: "見張りごとの記憶だけ" },
-        { value: "shared", label: "共有のブラックボード" },
       ],
+    },
+    {
+      type: "range",
+      key: "expiry",
+      label: "位置の情報を捨てるまで（秒）",
+      min: 1,
+      max: 15,
+      step: 1,
+      value: 6,
+    },
+    {
+      type: "range",
+      key: "delay",
+      label: "ほかの見張りに届くまでの遅れ（秒）",
+      min: 0,
+      max: 3,
+      step: 0.1,
+      value: 0.4,
+      hint: "遅れるのは敵の位置だけです。囲む方向は、取り合いにならないよう、すぐに伝わります。",
+      when: { key: "mode", is: ["shared"] },
     },
     {
       type: "toggle",
@@ -46,345 +141,326 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.lime, label: "プレイヤー（ドラッグで動かせる）" },
-    { color: palette.amber, label: "黒板への書き込み" },
-    { color: palette.sky, label: "黒板からの読み取り" },
+    { color: palette.lime, label: "プレイヤー" },
+    {
+      color: palette.ink,
+      label: "黒板に書かれた敵の位置",
+      when: [{ key: "mode", is: ["shared"] }],
+    },
+    ...GUARDS.map(({ name, color }) => ({ color, label: `見張り ${name}` })),
   ],
-  hint: "緑の球をドラッグしてプレイヤーを動かせます",
+  hint: "床をクリックすると、プレイヤーがそこへ歩きます。",
   setup(context) {
     const { scene, params } = context;
+    reserveRight(context, ARENA_CAMERA.fov, 370);
     const map = arenaMap();
-    const view = gridView(map, { wallHeight: 0.6 });
-    scene.add(view);
-    const board = new Mesh(
-      new BoxGeometry(1.4, 0.8, 0.06),
-      standard("#23402f", { roughness: 0.9 })
-    );
-    const boardPosition = new Vector3(0, 1.3, -4.4);
-    board.position.copy(boardPosition);
-    scene.add(board);
-    const boardLabel = context.label("ブラックボード", { tone: "strong" });
-    boardLabel.position.copy(boardPosition).setY(0.75);
-    scene.add(boardLabel);
-    const writeLines = segments([], palette.amber, {
-      width: 2.5,
-      dashed: true,
-      dashSize: 0.15,
-      gapSize: 0.1,
-    });
-    const readLines = segments([], palette.sky, {
-      width: 1.6,
-      dashed: true,
-      dashSize: 0.1,
-      gapSize: 0.12,
-    });
-    scene.add(writeLines, readLines);
-
-    const routes = [
-      [at(map, 2, 2), at(map, 9, 2), at(map, 9, 5), at(map, 2, 5)],
-      [at(map, 13, 2), at(map, 25, 2), at(map, 25, 5), at(map, 13, 5)],
-      [at(map, 2, 9), at(map, 14, 9), at(map, 14, 13), at(map, 2, 13)],
-      [at(map, 19, 9), at(map, 26, 9), at(map, 26, 13), at(map, 19, 13)],
-    ];
-    const guards = GUARDS.map((spec, i) => {
-      const agent: Npc = npc(context, map, { accent: spec.color, range: 4 });
-      const route = routes[i] ?? [];
-      agent.root.position.copy(route[0] ?? new Vector3());
-      const tag = context.label(spec.name, { color: spec.color });
-      scene.add(tag);
+    const view = gridView(map);
+    const player = playerActor(context, map, [
+      at(map, 17, 3),
+      at(map, 13, 6),
+      at(map, 13, 9),
+      at(map, 8, 9),
+      at(map, 4, 8),
+      at(map, 4, 6),
+      at(map, 10, 4),
+      at(map, 11, 1),
+    ]);
+    const guards = GUARDS.map(({ name, color, route }) => {
+      const points = route.map(([col, row]) => at(map, col, row));
+      const body: Actor = actor(context, map, {
+        accent: color,
+        start: points[0] ?? new Vector3(),
+      });
+      body.tag.setText(name);
+      const fan = sightFan(map, 0.26);
+      const spot = floorRing(color, 0.16);
+      const line = segments([], color, {
+        width: 2,
+        dashed: true,
+        dashSize: 0.14,
+        gapSize: 0.1,
+      });
+      scene.add(fan, spot, line);
       return {
-        ...spec,
-        agent,
-        route,
-        waypoint: 0,
-        tag,
-        memory: null as Vector3 | null,
-        memoryTime: -99,
-        wait: 0,
+        name,
+        color,
+        body,
+        fan,
+        spot,
+        line,
+        patrol: patrolOf(points, 1),
+        sees: false,
+        /** 自分で最後に見た位置と時刻。 */
+        memory: { value: new Vector3(), time: Number.NEGATIVE_INFINITY },
+        /** 向かっている地点。巡回中は null。 */
+        target: null as Vector3 | null,
       };
     });
-    const player = playerTarget(context, map, [
-      at(map, 20, 5),
-      at(map, 20, 12),
-      at(map, 4, 12),
-      at(map, 4, 9),
-      at(map, 15, 9),
-      at(map, 15, 5),
-    ]);
-
-    const blackboard = new Map<string, Entry>();
-    const { root } = diagramPanel(context, {
-      title: "ブラックボードの中身",
-      width: 330,
-      height: 150,
-      rem: 18,
-    });
-    const header = ["キー", "値", "書いた人", "経過"];
-    const columnX = [8, 98, 222, 290];
-    for (const [i, text] of header.entries()) {
-      root.append(
-        svg(
-          "text",
-          { x: columnX[i] ?? 0, y: 14, fill: "#a39e96", "font-size": 10 },
-          text
-        )
-      );
-    }
-    const cells = Array.from({ length: 6 }, (_, row) =>
-      columnX.map((x) => {
-        const text = svg("text", {
-          x,
-          y: 36 + row * 20,
-          fill: "#e9e5df",
-          "font-size": 10.5,
-        });
-        root.append(text);
-        return text;
-      })
+    type Guard = (typeof guards)[number];
+    const known = floorRing(palette.ink, 0.3);
+    const knownLabel = context.label("");
+    scene.add(view, known, knownLabel);
+    const settleTags = stackTags(
+      context,
+      [...guards.map(({ body }) => body.tag), player.tag],
+      [knownLabel]
     );
+    context.onPick(player.walkTo);
 
-    const slots = ["北", "東", "南", "西"];
-    const target = new Vector3();
-    const writes: Vector3[] = [];
-    const reads: Vector3[] = [];
+    const table = tablePanel(context, {
+      title: "",
+      width: 336,
+      rem: 21,
+      rows: 5,
+      columns: [
+        { title: "項目", x: 6 },
+        { title: "値", x: 104 },
+        { title: "書いた見張り", x: 204 },
+        { title: "経過", x: 330, anchor: "end" },
+      ],
+    });
 
-    const write = (
-      key: string,
-      value: string,
-      writer: string,
-      now: number,
-      from: Vector3
-    ) => {
-      blackboard.set(key, { value, writer, time: now });
-      writes.push(from.clone().setY(1), boardPosition.clone());
+    /** 黒板。書いた順に残し、同じ項目は新しいものを使う。 */
+    let board: (Entry & { key: string })[] = [];
+    let now = 0;
+    let caught = 0;
+    let caughtAt = Number.NEGATIVE_INFINITY;
+    let settings = "";
+
+    const write = (key: string, value: Entry["value"], writer: GuardName) => {
+      board.push({ key, value, writer, time: now });
+    };
+    /** 黒板を読む。ほかの見張りが書いた項目は、遅れて届く。 */
+    const read = (key: string, reader?: GuardName) =>
+      board.findLast(
+        (entry) =>
+          entry.key === key &&
+          (reader === undefined ||
+            entry.writer === reader ||
+            entry.time <= now - Number(params["delay"]))
+      );
+    /** 新しい位置が書かれなくなったら、担当も含めて黒板を空にする。それまでは、使う位置だけを残す。 */
+    const tidy = () => {
+      const latest = read(POSITION);
+      if (!latest || latest.time < now - Number(params["expiry"])) {
+        board = [];
+        return;
+      }
+      // しばらく見失った後では、もう届いている位置のほうが HISTORY より古いことがある
+      const arrived = board.findLast(
+        ({ key, time }) =>
+          key === POSITION && time <= now - Number(params["delay"])
+      );
+      const oldest = Math.min(now - HISTORY, arrived?.time ?? now);
+      board = board.filter(
+        ({ key, time }) => key !== POSITION || time >= oldest
+      );
+    };
+
+    /**
+     * 担当の方向。まだなければ、空いている中で近い側に、自分の名前を書く。
+     * 2 人が同じ側を選ばないよう、担当は遅れなしで読む。
+     */
+    const claimSide = (guard: Guard, enemy: Vector3) => {
+      const mine = SIDES.find(
+        ({ name }) => read(sideKey(name))?.value === guard.name
+      );
+      if (mine) {
+        return mine;
+      }
+      const distance = ({ offset }: (typeof SIDES)[number]) =>
+        guard.body.position.distanceTo(
+          enemy.clone().addScaledVector(offset, SURROUND)
+        );
+      const [free] = SIDES.filter(
+        ({ name }) => read(sideKey(name)) === undefined
+      ).toSorted((a, b) => distance(a) - distance(b));
+      if (free) {
+        write(sideKey(free.name), guard.name, guard.name);
+      }
+      return free;
+    };
+    /** 黒板だけを見て、行き先を決める。敵が今どこにいるかは使わない。 */
+    const targetFromBoard = (guard: Guard) => {
+      const entry = read(POSITION, guard.name);
+      if (!entry || typeof entry.value === "string") {
+        return null;
+      }
+      const side = claimSide(guard, entry.value);
+      const spot = entry.value
+        .clone()
+        .addScaledVector(side?.offset ?? new Vector3(), SURROUND);
+      return walkable(map, cellAt(map, spot.x, spot.z)) ? spot : entry.value;
+    };
+    const targetFromMemory = ({ memory }: Guard) =>
+      now - memory.time < Number(params["expiry"]) ? memory.value : null;
+
+    const look = (guard: Guard, shared: boolean) => {
+      guard.sees = guard.body.sees(player.position, SIGHT);
+      if (!guard.sees) {
+        return;
+      }
+      guard.memory = { value: player.position.clone(), time: now };
+      if (shared) {
+        write(POSITION, player.position.clone(), guard.name);
+      }
+    };
+    const decide = (guard: Guard, shared: boolean) => {
+      if (guard.sees) {
+        return player.position;
+      }
+      return shared ? targetFromBoard(guard) : targetFromMemory(guard);
+    };
+    const move = (guard: Guard, dt: number) => {
+      const { body, target } = guard;
+      if (!target) {
+        guard.patrol(body);
+      } else if (
+        body.position.distanceTo(target) > (guard.sees ? KEEP_AWAY : 0.2)
+      ) {
+        body.goTo(target);
+      } else {
+        body.stop();
+      }
+      body.update(dt, target ? RUN_SPEED : PATROL_SPEED);
+    };
+    const draw = ({ body, fan, spot, line, color, target, sees }: Guard) => {
+      fan.draw(body.position, { ...SIGHT, heading: body.heading, color });
+      const going = target !== null && !sees;
+      spot.visible = going;
+      line.visible = going;
+      if (target) {
+        spot.position.copy(target);
+        line.setPoints([
+          body.position.clone().setY(0.05),
+          target.clone().setY(0.05),
+        ]);
+      }
+    };
+
+    const boardRows = (): TableRow[] => {
+      const keys = [POSITION, ...SIDES.map(({ name }) => sideKey(name))];
+      return keys.map((key) => {
+        const entry = read(key);
+        if (!entry) {
+          return { cells: [key, "—", "", ""], color: "#6b6660" };
+        }
+        const age = now - entry.time;
+        const { color } =
+          GUARDS.find(({ name }) => name === entry.writer) ?? GUARDS[0];
+        return {
+          cells: [
+            key,
+            textOf(entry.value),
+            entry.writer,
+            `${age.toFixed(1)} 秒`,
+          ],
+          color,
+          glow: clamp(1 - age / GLOW, 0, 1),
+        };
+      });
+    };
+    const memoryRows = (): TableRow[] =>
+      guards.map((guard) => {
+        const target = targetFromMemory(guard);
+        const age = now - guard.memory.time;
+        return target
+          ? {
+              cells: [
+                `${guard.name} の記憶`,
+                textOf(target),
+                guard.name,
+                `${age.toFixed(1)} 秒`,
+              ],
+              color: guard.color,
+              glow: clamp(1 - age / GLOW, 0, 1),
+            }
+          : { cells: [`${guard.name} の記憶`, "—", "", ""], color: "#6b6660" };
+      });
+
+    const describe = (shared: boolean, finders: string, active: number) => {
+      if (now - caughtAt < RESPAWN_WAIT && active === 0) {
+        return "2 人の見張りに挟まれて、プレイヤーがつかまった。遠くの地点から、もう一度歩き始める。";
+      }
+      if (!shared) {
+        return active === 0
+          ? "見張りごとの記憶だけ。だれかが見つけても、ほかの見張りには伝わらない。"
+          : `見つけた見張りだけが追うので、挟み込めない。残りの ${GUARDS.length - active} 人は、知らないまま巡回を続ける。`;
+      }
+      if (active === 0) {
+        return "黒板は空。見張りは決めた道を回り、だれかがプレイヤーを見つけるのを待つ。";
+      }
+      if (finders !== "") {
+        return `${finders} が位置を黒板に書いた。ほかの見張りは、空いている方向に自分の名前を書き、その側へ回る。`;
+      }
+      return "だれからも見えていない。黒板に残った位置の周りへ集まり、古くなったら消して巡回へ戻る。";
     };
 
     return {
-      update({ dt, time }) {
-        player.update(dt, params["auto"] === true);
-        target.copy(player.position).setY(0);
-        const mode: Mode = params["mode"] === "private" ? "private" : "shared";
-        writes.length = 0;
-        reads.length = 0;
-        let anyone = 0;
-
-        anyone = updateGuardPerception(anyone, time, mode);
-        const alarm = blackboard.get("敵の位置");
-        const alarmAge = alarm ? time - alarm.time : 99;
-        const lastKnown = guards
-          .filter((g) => g.memory !== null)
-          .toSorted((a, b) => b.memoryTime - a.memoryTime)[0]?.memory;
-        updateSharedAlert(mode, anyone, alarmAge, time);
-
-        // 駆けつける見張りが、担当の方向を黒板で取り合う
-        const responders = guards.filter(
-          (g) => mode === "shared" && alarmAge < FRESH && !g.agent.sees(target)
-        );
-        // 担当の割り当てが変わった古い書き込みは消す
-        const assigned = new Map(
-          responders.map((guard, i) => [
-            `担当 ${slots[i % slots.length] ?? "北"}`,
-            guard.name,
-          ])
-        );
-        for (const [key, entry] of blackboard) {
-          if (key.startsWith("担当") && assigned.get(key) !== entry.writer) {
-            blackboard.delete(key);
-          }
+      update({ dt }) {
+        now += dt;
+        const shared = params["mode"] !== "private";
+        if (settings !== String(params["mode"])) {
+          settings = String(params["mode"]);
+          board = [];
+          caught = 0;
         }
+        // 見つかったプレイヤーは、4 人全員から見えない所へ逃げる
+        const spotted = guards.some(({ sees }) => sees);
+        player.update(
+          dt,
+          spotted ? FLEE_SPEED : 1.2,
+          spotted ? guards.map(({ body }) => body.position) : []
+        );
         for (const guard of guards) {
-          const { agent } = guard;
-          const sees = agent.sees(target);
-          const slot = responders.indexOf(guard);
-          if (sees) {
-            agent.goTo(target);
-            agent.update(dt, 1.9);
-            agent.setIcon("!");
-          } else {
-            assignResponseSlot(
-              slot,
-              lastKnown,
-              guard,
-              time,
-              agent,
-              responders,
-              dt,
-              mode
-            );
-          }
-          guard.tag.position.copy(agent.position).setY(1.6);
+          look(guard, shared);
         }
-        clearExpiredAssignments(mode, alarmAge);
-        if (mode === "private") {
-          blackboard.clear();
+        tidy();
+        for (const guard of guards) {
+          guard.target = decide(guard, shared);
+          move(guard, dt);
+          draw(guard);
         }
-
-        writeLines.setPoints(writes);
-        writeLines.visible = writes.length > 0;
-        readLines.setPoints(reads);
-        readLines.visible = reads.length > 0;
-        board.visible = mode === "shared";
-        boardLabel.visible = mode === "shared";
-
-        const entries = [...blackboard.entries()].slice(0, cells.length);
-        renderBlackboardEntries(entries, time);
-        const reacting = guards.filter(
-          (g) => g.agent.sees(target) || responders.includes(g)
+        const near = guards.filter(
+          ({ sees, body }) =>
+            sees && body.position.distanceTo(player.position) < CATCH_RANGE
         ).length;
-        context.readout("見つけている見張り", `${anyone}`);
-        context.readout(
-          "反応している見張り",
-          `${mode === "shared" ? reacting : anyone}`
-        );
-        context.caption(
-          mode === "shared"
-            ? "見つけた見張りが「敵の位置」を黒板に書くと（黄色の線）、ほかの見張りがそれを読んで（青い線）駆けつける。担当の方向も黒板で取り合うので、みんなが同じ所へ殺到せず、取り囲むように動く。見張りどうしは互いを直接知らなくてよい。"
-            : "見張りごとの記憶だけでは、自分で見たことしか知らないので、プレイヤーを見つけた見張りだけが追いかけ、ほかの見張りは巡回を続ける。"
-        );
+        if (near >= CATCH_COUNT) {
+          caught++;
+          caughtAt = now;
+          player.respawn(
+            guards.map(({ body }) => body.position),
+            RESPAWN_WAIT
+          );
+          board = [];
+          for (const guard of guards) {
+            guard.memory.time = Number.NEGATIVE_INFINITY;
+          }
+        }
+
+        const entry = shared ? read(POSITION) : undefined;
+        known.visible = entry !== undefined;
+        knownLabel.visible = known.visible && !guards.some(({ sees }) => sees);
+        if (entry && typeof entry.value !== "string") {
+          known.position.copy(entry.value);
+          knownLabel.position.copy(entry.value).setY(0.3);
+          knownLabel.setText(`${(now - entry.time).toFixed(0)} 秒前の位置`);
+        }
+        settleTags(dt);
+        table.setTitle(shared ? "黒板の中身" : "見張りごとの記憶");
+        table.paint(shared ? boardRows() : memoryRows());
+        const active = guards.filter(({ target }) => target !== null).length;
+        const finders = guards
+          .filter(({ sees }) => sees)
+          .map(({ name }) => name)
+          .join("・");
+        context.readout("動いている見張り", `${active} / ${GUARDS.length}`);
+        context.readout("つかまえた回数", `${caught}`);
+        context.caption(describe(shared, finders, active));
       },
       dispose() {
         view.dispose();
       },
     };
-
-    function renderBlackboardEntries(entries: [string, Entry][], time: number) {
-      for (const [row, line] of cells.entries()) {
-        const entry = entries[row];
-        const values = entry
-          ? [
-              entry[0],
-              entry[1].value,
-              entry[1].writer,
-              `${(time - entry[1].time).toFixed(1)} 秒`,
-            ]
-          : ["", "", "", ""];
-        for (const [col, text] of line.entries()) {
-          text.textContent = values[col] ?? "";
-        }
-      }
-    }
-
-    function updateGuardPerception(
-      initialAnyone: number,
-      time: number,
-      mode: Mode
-    ) {
-      let anyone = initialAnyone;
-
-      for (const guard of guards) {
-        const { agent } = guard;
-        const sees = agent.sees(target);
-        if (sees) {
-          anyone++;
-          guard.memory = target.clone();
-          guard.memoryTime = time;
-          if (mode === "shared") {
-            write(
-              "敵の位置",
-              `(${target.x.toFixed(1)}, ${target.z.toFixed(1)})`,
-              guard.name,
-              time,
-              agent.position
-            );
-            write(
-              "見つけた人",
-              `見張り ${guard.name}`,
-              guard.name,
-              time,
-              agent.position
-            );
-          }
-        }
-      }
-      return anyone;
-    }
-
-    function clearExpiredAssignments(mode: Mode, alarmAge: number) {
-      if (mode === "shared" && alarmAge >= FRESH) {
-        for (const key of blackboard.keys()) {
-          if (key.startsWith("担当")) {
-            blackboard.delete(key);
-          }
-        }
-      }
-    }
-
-    function updateSharedAlert(
-      mode: Mode,
-      anyone: number,
-      alarmAge: number,
-      time: number
-    ) {
-      if (mode === "shared") {
-        blackboard.set("警戒レベル", {
-          value: anyone > 0 ? "戦闘" : alarmAge < FRESH ? "警戒" : "平常",
-          writer: anyone > 0 ? "見張り" : "—",
-          time:
-            anyone > 0 ? time : (blackboard.get("警戒レベル")?.time ?? time),
-        });
-      }
-    }
-
-    function assignResponseSlot(
-      slot: number,
-      lastKnown: Vector3 | null | undefined,
-      guard: (typeof guards)[number],
-      time: number,
-      agent: (typeof guards)[number]["agent"],
-      responders: typeof guards,
-      dt: number,
-      mode: Mode
-    ) {
-      if (slot !== -1 && lastKnown) {
-        const name = slots[slot % slots.length] ?? "北";
-        if (
-          !blackboard.has(`担当 ${name}`) ||
-          blackboard.get(`担当 ${name}`)?.writer !== guard.name
-        ) {
-          write(
-            `担当 ${name}`,
-            `見張り ${guard.name}`,
-            guard.name,
-            time,
-            agent.position
-          );
-        }
-        reads.push(boardPosition.clone(), agent.position.clone().setY(1));
-        const angle =
-          (slot / Math.max(1, responders.length)) * TAU + Math.PI / 2;
-        const spot = lastKnown
-          .clone()
-          .add(
-            new Vector3(Math.cos(angle), 0, -Math.sin(angle)).multiplyScalar(
-              1.3
-            )
-          );
-        const goal = walkable(map, cellAt(map, spot.x, spot.z))
-          ? spot
-          : lastKnown;
-        agent.goTo(goal);
-        agent.update(dt, 1.7);
-        agent.setIcon("?");
-      } else if (
-        mode === "private" &&
-        guard.memory &&
-        time - guard.memoryTime < 4
-      ) {
-        agent.goTo(guard.memory);
-        agent.update(dt, 1.5);
-        agent.setIcon("?");
-      } else {
-        const current = guard.route[guard.waypoint];
-        if (current && agent.position.distanceTo(current) < 0.2) {
-          guard.waypoint = (guard.waypoint + 1) % guard.route.length;
-        }
-        const goal = guard.route[guard.waypoint];
-        if (goal) {
-          agent.goTo(goal);
-        }
-        agent.update(dt, 1);
-        agent.setIcon("");
-      }
-    }
   },
 };

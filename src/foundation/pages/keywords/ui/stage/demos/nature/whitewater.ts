@@ -1,45 +1,109 @@
-import { Color } from "three";
-import { palette, pointCloud, rng } from "../../kit";
-import type { DemoModule } from "../../types";
 import {
+  Color,
+  DataTexture,
+  IcosahedronGeometry,
+  InstancedMesh,
+  LinearFilter,
+  Matrix4,
+  RedFormat,
+} from "three";
+import { clamp, fixedStep, palette, rng, standard } from "../../kit";
+import type { DemoModule, DemoParams } from "../../types";
+import { waterBlock } from "../../water";
+import {
+  areaRatio,
   gerstnerPoint,
-  oceanSurface,
-  waterHeight,
+  gerstnerShape,
+  gerstnerVelocity,
+  surfaceAt,
+  totalSteepness,
   waveSet,
   waveUniforms,
 } from "../../waves";
 
-const CAPACITY = 7000;
-const AREA = 13;
+const CAPACITY = 14_000;
 const GRAVITY = 9.81;
-const SPRAY = 0;
-const FOAM = 1;
-const BUBBLE = 2;
+const STEP = 1 / 60;
+/** 開いたときに泡が広がった海から見せるため、先に進めておく回数と、その間の粗い刻み（秒）。 */
+const WARM_UP = { steps: 80, step: 1 / 20 };
+const WIDTH = 13;
+const LENGTH = 8;
+const DEPTH = 3;
+
+/** 1 秒に調べる水面の点の数と、いちばん縮んだ点から生む粒の数。 */
+const PROBES = 15_600;
+const BIRTHS = 14;
+/** 水面の泡の濃さを記録する画像の、1 マスの幅（m）。 */
+const FOAM_CELL = 0.1;
+const FOAM_COLUMNS = Math.round(WIDTH / FOAM_CELL);
+const FOAM_ROWS = Math.round(LENGTH / FOAM_CELL);
+/** 泡 1 粒が、マス 1 つの濃さに加える量。 */
+const FOAM_WEIGHT = 0.45;
+/** 飛沫が風の速さに近づく割合（1/秒）と、風の速さ（m/s）。 */
+const AIR_DRAG = 0.7;
+const WIND = 3.2;
+/** 気泡が浮かぶ速さ（m/s）。 */
+const RISE_SPEED = 0.45;
+
+const NONE = 0;
+const SPRAY = 1;
+const FOAM = 2;
+const BUBBLE = 3;
+
+/** 1 つの粒。飛沫は速度で飛び、泡と気泡は「もとの位置」の水の粒と一緒に動く。 */
+type Particle = {
+  kind: number;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  restX: number;
+  restZ: number;
+  depth: number;
+  life: number;
+  radius: number;
+};
+
+const describe = (params: DemoParams, alive: number) => {
+  if (alive < 60) {
+    return "水面の縮みが、境目にほとんど届いていない。白い水は、ほとんど生まれない。";
+  }
+  if (params["ocean"] !== true) {
+    return "水面を消した状態。気泡は水の中で波に揺られながら浮かび、水面に着くと泡になる。";
+  }
+  if (params["color"] === "white") {
+    return "粒をすべて白くした、ゲームの画面に近い見え方。飛沫と泡は明るく、気泡は水を通して青く見える。";
+  }
+  return "水面が強く縮んだ波頭から粒が生まれる。空中では飛沫、水面では泡、水中では気泡として動く。";
+};
 
 export const demo: DemoModule = {
-  alt: "荒れた海の波頭から生まれる白い水（ホワイトウォーター）を、粒子で表すデモ。波が尖って崩れかけた場所から粒子を生み、水面より上にあるものは飛沫として放物線を描いて落ち、水面にあるものは泡として波に乗って漂い、水中にあるものは気泡として浮かび上がる。同じ粒子が、水面との位置関係によって飛沫・泡・気泡と役割を変えていく。",
-  camera: { position: [15, 7, 17], target: [0, 0, 0] },
-  studio: { floor: false, background: "#0d1822" },
+  alt: "荒れた海を四角く切り取り、波頭から生まれる白い水を粒子で表すデモ。水面が強く縮んだ波頭から粒が生まれ、空中の粒は飛沫として風に流されながら落ち、水面の粒は泡として波に乗って漂い、水中の粒は気泡として浮かび上がる。飛沫は落ちると泡か気泡になり、気泡は水面に着くと泡になる。切り口からは、水中の気泡が見える。",
+  camera: { position: [4.2, 6.4, 15.2], target: [-0.1, 1.5, 0], fov: 35 },
   controls: [
     {
       type: "range",
-      key: "steepness",
-      label: "波の尖り（風の強さ）",
-      min: 0.3,
-      max: 1.4,
+      key: "roughness",
+      label: "波の荒さ",
+      min: 0.4,
+      max: 1,
       step: 0.01,
-      value: 1.15,
-      hint: "尖るほど波頭が崩れやすくなり、白い水が増えます。",
+      value: 0.95,
+      format: (value) => value.toFixed(2),
+      hint: "1 で、波頭が裏返る寸前まで尖ります。",
     },
     {
       type: "range",
       key: "threshold",
-      label: "崩れたと見なす尖り",
-      min: 0.05,
-      max: 0.6,
+      label: "崩れたと見なす縮み",
+      min: 0.2,
+      max: 0.8,
       step: 0.01,
-      value: 0.3,
-      hint: "水面の伸び縮み（ヤコビアン）がこの値より小さい所から粒子を生みます。",
+      value: 0.45,
+      format: (value) => `${Math.round(value * 100)}% 以下`,
+      hint: "水面の面積が、もとの何 % まで縮んだ所から粒を生むか。",
     },
     {
       type: "select",
@@ -48,221 +112,303 @@ export const demo: DemoModule = {
       value: "type",
       options: [
         { value: "type", label: "種類で色分け" },
-        { value: "white", label: "すべて白（見た目）" },
+        { value: "white", label: "すべて白" },
       ],
     },
-    { type: "toggle", key: "ocean", label: "水面を表示", value: true },
+    { type: "toggle", key: "ocean", label: "水を表示", value: true },
   ],
   legend: [
-    { color: palette.ink, label: "飛沫（空中）" },
-    { color: palette.sky, label: "泡（水面）" },
-    { color: palette.violet, label: "気泡（水中）" },
+    {
+      color: palette.amber,
+      label: "飛沫（空中）",
+      when: [{ key: "color", is: ["type"] }],
+    },
+    {
+      color: palette.ink,
+      label: "泡（水面）",
+      when: [{ key: "color", is: ["type"] }],
+    },
+    {
+      color: palette.pink,
+      label: "気泡（水中）",
+      when: [{ key: "color", is: ["type"] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
     const random = rng(21);
     const state = waveUniforms(
-      waveSet({ seed: 5, wavelength: 7, amplitude: 0.45, spread: 0.5 })
+      waveSet({ seed: 5, wavelength: 6.6, spread: 0.45 })
     );
     state.uWaveCount.value = 5;
-    const ocean = oceanSurface(state, { size: 80, segments: 360, foam: true });
-    scene.add(ocean);
-    const cloud = pointCloud(CAPACITY, { size: 16 });
+    const density = new Float32Array(FOAM_COLUMNS * FOAM_ROWS);
+    const pixels = new Uint8Array(FOAM_COLUMNS * FOAM_ROWS);
+    const foamMap = context.track(
+      new DataTexture(pixels, FOAM_COLUMNS, FOAM_ROWS, RedFormat)
+    );
+    foamMap.minFilter = LinearFilter;
+    foamMap.magFilter = LinearFilter;
+    foamMap.unpackAlignment = 1;
+    const sea = waterBlock(context, {
+      shape: gerstnerShape(state, {
+        declarations: "uniform sampler2D uFoamMap;",
+        uniforms: { uFoamMap: { value: foamMap } },
+        amount: `texture2D(uFoamMap, rest / vec2(${WIDTH.toFixed(1)}, ${LENGTH.toFixed(1)}) + 0.5).r`,
+      }),
+      width: WIDTH,
+      length: LENGTH,
+      depth: DEPTH,
+      level: DEPTH,
+      segments: 240,
+    });
+
+    const cloud = new InstancedMesh(
+      new IcosahedronGeometry(1, 1),
+      standard("#ffffff", { roughness: 0.9, emissive: 0.25 }),
+      CAPACITY
+    );
+    cloud.frustumCulled = false;
     scene.add(cloud);
-
-    const px = new Float32Array(CAPACITY);
-    const py = new Float32Array(CAPACITY);
-    const pz = new Float32Array(CAPACITY);
-    const vx = new Float32Array(CAPACITY);
-    const vy = new Float32Array(CAPACITY);
-    const vz = new Float32Array(CAPACITY);
-    const life = new Float32Array(CAPACITY);
-    const kind = new Uint8Array(CAPACITY);
-    let cursor = 0;
-    let time = 0;
-    const counts = [0, 0, 0];
-    const tint = new Color();
     const kindColors = [
+      new Color(),
+      new Color(palette.amber),
       new Color(palette.ink),
-      new Color(palette.sky),
-      new Color(palette.violet),
+      new Color(palette.pink),
     ];
-    const white = new Color("#f2f6f8");
+    const white = new Color("#f4f7f8");
 
-    const emit = (
-      x: number,
-      y: number,
-      z: number,
-      velocityX: number,
-      velocityY: number,
-      velocityZ: number,
-      type: number
-    ) => {
-      const index = cursor;
+    const particles = Array.from({ length: CAPACITY }, (): Particle => ({
+      kind: NONE,
+      x: 0,
+      y: 0,
+      z: 0,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      restX: 0,
+      restZ: 0,
+      depth: 0,
+      life: 0,
+      radius: 0,
+    }));
+    let cursor = 0;
+    /** いちばん古い粒から使い回す。 */
+    const take = () => {
+      const particle = particles[cursor];
       cursor = (cursor + 1) % CAPACITY;
-      px[index] = x;
-      py[index] = y;
-      pz[index] = z;
-      vx[index] = velocityX;
-      vy[index] = velocityY;
-      vz[index] = velocityZ;
-      life[index] = type === BUBBLE ? 2 + random() * 2 : 5 + random() * 5;
-      kind[index] = type;
+      return particle;
     };
 
-    /** 元の位置 (x, z) の水面の点について、尖り具合と速度を調べる。 */
-    const probe = (x: number, z: number) => {
-      const e = 0.08;
-      const center = gerstnerPoint(state, x, z);
-      const right = gerstnerPoint(state, x + e, z);
-      const forward = gerstnerPoint(state, x, z + e);
-      // 水平方向の伸び縮み：1 なら平ら、0 に近いほど波頭が折れ曲がりかけている
-      const jacobian =
-        ((right.x - center.x) * (forward.z - center.z) -
-          (right.z - center.z) * (forward.x - center.x)) /
-        (e * e);
-      const saved = state.uTime.value;
-      state.uTime.value = saved + 0.02;
-      const later = gerstnerPoint(state, x, z);
-      state.uTime.value = saved;
-      return {
-        point: center,
-        jacobian,
-        velocity: {
-          x: (later.x - center.x) / 0.02,
-          y: (later.y - center.y) / 0.02,
-          z: (later.z - center.z) / 0.02,
-        },
-      };
+    const float = (particle: Particle, restX: number, restZ: number) => {
+      particle.kind = FOAM;
+      particle.restX = restX;
+      particle.restZ = restZ;
+      particle.depth = -0.01;
+      particle.life = 2 + random() * 6;
     };
+    const sink = (
+      particle: Particle,
+      restX: number,
+      restZ: number,
+      depth: number
+    ) => {
+      particle.kind = BUBBLE;
+      particle.restX = restX;
+      particle.restZ = restZ;
+      particle.depth = depth;
+      particle.life = 1;
+    };
+    const launch = (particle: Particle, restX: number, restZ: number) => {
+      const point = gerstnerPoint(state, restX, restZ);
+      const flow = gerstnerVelocity(state, restX, restZ, 0);
+      particle.kind = SPRAY;
+      particle.x = point.x;
+      particle.y = point.y + 0.03;
+      particle.z = point.z;
+      // 崩れる波頭の水は、水面の動きより速く前へ飛び出す
+      particle.vx = flow.x * 1.6 + random() * 1.4;
+      particle.vy = Math.max(0, flow.y) + 0.5 + random() ** 2 * 2.6;
+      particle.vz = flow.z * 1.6 + (random() - 0.5) * 1.2;
+      particle.life = 1;
+    };
+
+    /** 縮んだ所ほど多く、飛沫・泡・気泡を生む。 */
+    const emit = (threshold: number, step: number) => {
+      for (let probe = 0; probe < PROBES * step; probe++) {
+        const x = (random() - 0.5) * WIDTH;
+        const z = (random() - 0.5) * LENGTH;
+        const ratio = areaRatio(state, x, z);
+        const births = ((threshold - ratio) / threshold) * BIRTHS;
+        for (let n = 0; n < births; n++) {
+          const particle = take();
+          if (!particle) {
+            continue;
+          }
+          const restX = x + (random() - 0.5) * 0.3;
+          const restZ = z + (random() - 0.5) * 0.3;
+          particle.radius = 0.016 + random() ** 2 * 0.026;
+          const roll = random();
+          if (roll < 0.5) {
+            launch(particle, restX, restZ);
+          } else if (roll < 0.75) {
+            float(particle, restX, restZ);
+          } else {
+            sink(particle, restX, restZ, 0.1 + random() ** 2 * 0.9);
+          }
+        }
+      }
+    };
+
+    /** 飛沫：重力で落ち、空気抵抗で風の速さに近づく。水面に落ちたら泡か気泡になる。 */
+    const fly = (particle: Particle, step: number) => {
+      particle.vy -= GRAVITY * step;
+      particle.vx += (WIND - particle.vx) * AIR_DRAG * step;
+      particle.vy -= particle.vy * AIR_DRAG * step;
+      particle.vz -= particle.vz * AIR_DRAG * step;
+      particle.x += particle.vx * step;
+      particle.y += particle.vy * step;
+      particle.z += particle.vz * step;
+      const surface = surfaceAt(state, particle.x, particle.z);
+      if (particle.y > surface.height) {
+        return;
+      }
+      if (random() < 0.7) {
+        float(particle, surface.restX, surface.restZ);
+      } else {
+        sink(particle, surface.restX, surface.restZ, 0.05 + random() * 0.3);
+      }
+    };
+    /** 泡と気泡：もとの位置が同じ水の粒と、一緒に動く。 */
+    const ride = (particle: Particle) => {
+      const point = gerstnerPoint(
+        state,
+        particle.restX,
+        particle.restZ,
+        particle.depth
+      );
+      particle.x = point.x;
+      particle.y = point.y;
+      particle.z = point.z;
+    };
+    const move = (particle: Particle, step: number) => {
+      if (particle.kind === SPRAY) {
+        fly(particle, step);
+        return;
+      }
+      if (particle.kind === BUBBLE) {
+        particle.depth -= RISE_SPEED * step;
+        if (particle.depth <= 0) {
+          float(particle, particle.restX, particle.restZ);
+        }
+      } else {
+        particle.life -= step;
+      }
+      ride(particle);
+    };
+    const isOutside = ({ x, z, life }: Particle) =>
+      life <= 0 || Math.abs(x) > WIDTH / 2 || Math.abs(z) > LENGTH / 2;
+
+    const applyParams = () => {
+      state.uAmplitudeScale.value = 1;
+      state.uAmplitudeScale.value =
+        Number(params["roughness"]) / totalSteepness(state);
+    };
+    const advance = (step: number) => {
+      state.uTime.value += step;
+      emit(Number(params["threshold"]), step);
+      for (const particle of particles) {
+        if (particle.kind === NONE) {
+          continue;
+        }
+        move(particle, step);
+        if (isOutside(particle)) {
+          particle.kind = NONE;
+        }
+      }
+    };
+
+    /** 泡の粒を、もとの位置のマスに足し込む。いちばん近い 4 マスに分ける。 */
+    const deposit = ({ restX, restZ, life }: Particle) => {
+      const x = (restX / WIDTH + 0.5) * FOAM_COLUMNS - 0.5;
+      const z = (restZ / LENGTH + 0.5) * FOAM_ROWS - 0.5;
+      const column = Math.floor(x);
+      const row = Math.floor(z);
+      const weight = FOAM_WEIGHT * Math.min(1, life / 2);
+      for (const [i, j] of [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+        [1, 1],
+      ] as const) {
+        const cx = clamp(column + i, 0, FOAM_COLUMNS - 1);
+        const cz = clamp(row + j, 0, FOAM_ROWS - 1);
+        const share =
+          Math.abs(1 - i - (x - column)) * Math.abs(1 - j - (z - row));
+        const cell = cz * FOAM_COLUMNS + cx;
+        density[cell] = (density[cell] ?? 0) + weight * share;
+      }
+    };
+    const updateFoamMap = () => {
+      density.fill(0);
+      for (const particle of particles) {
+        if (particle.kind === FOAM) {
+          deposit(particle);
+        }
+      }
+      for (const [cell, amount] of density.entries()) {
+        pixels[cell] = Math.min(255, amount * 255);
+      }
+      foamMap.needsUpdate = true;
+    };
+
+    const matrix = new Matrix4();
+    const counts = [0, 0, 0, 0];
+    /** 粒の位置と色を描画に反映し、種類ごとの数を数える。 */
+    const draw = () => {
+      counts.fill(0);
+      const byKind = params["color"] === "type";
+      let index = 0;
+      for (const particle of particles) {
+        const { kind, x, y, z, life, radius } = particle;
+        if (kind === NONE) {
+          continue;
+        }
+        counts[kind] = (counts[kind] ?? 0) + 1;
+        // 泡は、おもに水面の網目模様で見せる。粒は小さく平たくする
+        const size = radius * Math.min(1, life) * (kind === FOAM ? 0.6 : 1);
+        matrix.makeScale(size, kind === FOAM ? size * 0.4 : size, size);
+        matrix.setPosition(x, DEPTH + y, z);
+        cloud.setMatrixAt(index, matrix);
+        cloud.setColorAt(index, byKind ? (kindColors[kind] ?? white) : white);
+        index++;
+      }
+      cloud.count = index;
+      cloud.instanceMatrix.needsUpdate = true;
+      if (cloud.instanceColor) {
+        cloud.instanceColor.needsUpdate = true;
+      }
+      return index;
+    };
+
+    const run = fixedStep(STEP);
+    applyParams();
+    for (let index = 0; index < WARM_UP.steps; index++) {
+      advance(WARM_UP.step);
+    }
 
     return {
       update({ dt }) {
-        time += dt;
-        state.uTime.value = time;
-        state.uSteepness.value = Number(params["steepness"]);
-        ocean.visible = params["ocean"] === true;
-        const threshold = Number(params["threshold"]);
-
-        // 1. 波頭を探して粒子を生む
-        sampleWhitewaterSources(dt, threshold);
-
-        // 2. 水面との位置関係で、飛沫・泡・気泡の動きを切り替える
-        counts.fill(0);
-        for (let index = 0; index < CAPACITY; index++) {
-          if ((life[index] ?? 0) <= 0) {
-            cloud.sizes[index] = 0;
-            continue;
-          }
-          let x = px[index] ?? 0;
-          let y = py[index] ?? 0;
-          let z = pz[index] ?? 0;
-          const surface = waterHeight(state, x, z);
-          let type = SPRAY;
-          ({ y, type } = applyWaterPhaseForces(y, surface, index, dt, type));
-          x += (vx[index] ?? 0) * dt;
-          y += (vy[index] ?? 0) * dt;
-          z += (vz[index] ?? 0) * dt;
-          px[index] = x;
-          py[index] = y;
-          pz[index] = z;
-          kind[index] = type;
-          life[index] = (life[index] ?? 0) - dt * (type === FOAM ? 1 : 0.6);
-          counts[type] = (counts[type] ?? 0) + 1;
-
-          cloud.positions[index * 3] = x;
-          cloud.positions[index * 3 + 1] = y;
-          cloud.positions[index * 3 + 2] = z;
-          const fade = Math.min(1, (life[index] ?? 0) / 1.5);
-          cloud.sizes[index] =
-            (type === SPRAY ? 0.8 : type === FOAM ? 1.3 : 0.7) * fade;
-          tint.copy(
-            params["color"] === "type" ? (kindColors[type] ?? white) : white
-          );
-          cloud.colors[index * 3] = tint.r;
-          cloud.colors[index * 3 + 1] = tint.g;
-          cloud.colors[index * 3 + 2] = tint.b;
-        }
-        cloud.commit();
-
-        context.readout("飛沫", `${counts[SPRAY]}`);
-        context.readout("泡", `${counts[FOAM]}`);
-        context.readout("気泡", `${counts[BUBBLE]}`);
-        context.caption(
-          "波頭が尖って崩れかけた所（水面が強く縮んだ所）から粒子を生む。水面より上なら飛沫として放物線を描き、水面に落ちると泡になって漂い、水中の粒子は気泡として浮かび上がって泡になる。"
-        );
+        applyParams();
+        run(dt, () => advance(STEP));
+        sea.advance(dt);
+        sea.mesh.visible = params["ocean"] === true;
+        updateFoamMap();
+        const alive = draw();
+        context.readout("飛沫", `${counts[SPRAY]} 個`);
+        context.readout("泡", `${counts[FOAM]} 個`);
+        context.readout("気泡", `${counts[BUBBLE]} 個`);
+        context.caption(describe(params, alive));
       },
     };
-
-    function applyWaterPhaseForces(
-      initialY: number,
-      surface: number,
-      index: number,
-      dt: number,
-      initialType: number
-    ) {
-      let y = initialY;
-      let type = initialType;
-
-      if (y > surface + 0.06) {
-        // 飛沫：重力と空気抵抗だけで飛ぶ
-        vy[index] = (vy[index] ?? 0) - GRAVITY * dt;
-        const drag = 1 - 0.4 * dt;
-        vx[index] = (vx[index] ?? 0) * drag;
-        vz[index] = (vz[index] ?? 0) * drag;
-      } else if (y < surface - 0.12) {
-        // 気泡：浮力で浮かび、水の抵抗で横の動きは止まる
-        type = BUBBLE;
-        vy[index] = (vy[index] ?? 0) + (2.2 - (vy[index] ?? 0) * 3) * dt;
-        const drag = 1 - 3 * dt;
-        vx[index] = (vx[index] ?? 0) * drag;
-        vz[index] = (vz[index] ?? 0) * drag;
-      } else {
-        // 泡：水面に張り付き、少しずつ減速しながら波に運ばれる
-        type = FOAM;
-        y = surface + 0.02;
-        vy[index] = 0;
-        const drag = 1 - 0.8 * dt;
-        vx[index] = (vx[index] ?? 0) * drag;
-        vz[index] = (vz[index] ?? 0) * drag;
-      }
-      return { y, type };
-    }
-
-    function sampleWhitewaterSources(dt: number, threshold: number) {
-      if (dt > 0) {
-        for (let sample = 0; sample < 260; sample++) {
-          const x = (random() - 0.5) * 2 * AREA;
-          const z = (random() - 0.5) * 2 * AREA;
-          const { point, jacobian, velocity } = probe(x, z);
-          if (jacobian > threshold || velocity.y < -0.2) {
-            continue;
-          }
-          const amount = Math.ceil(((threshold - jacobian) / threshold) * 6);
-          emitWhitewaterParticles(amount, point, velocity);
-        }
-      }
-    }
-
-    function emitWhitewaterParticles(
-      amount: number,
-      point: { x: number; y: number; z: number },
-      velocity: { x: number; y: number; z: number }
-    ) {
-      for (let n = 0; n < amount; n++) {
-        const roll = random();
-        const type = roll < 0.55 ? SPRAY : roll < 0.8 ? FOAM : BUBBLE;
-        const spread = 0.8;
-        emit(
-          point.x + (random() - 0.5) * 0.4,
-          point.y + (type === BUBBLE ? -0.2 - random() * 0.4 : 0.05),
-          point.z + (random() - 0.5) * 0.4,
-          velocity.x * 1.1 + (random() - 0.5) * spread,
-          type === SPRAY ? Math.max(velocity.y, 0) + 1 + random() * 2.5 : 0,
-          velocity.z * 1.1 + (random() - 0.5) * spread,
-          type
-        );
-      }
-    }
   },
 };

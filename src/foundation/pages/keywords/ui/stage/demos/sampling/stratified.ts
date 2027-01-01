@@ -1,70 +1,165 @@
-import {
-  CanvasTexture,
-  Mesh,
-  MeshBasicMaterial,
-  PlaneGeometry,
-  SRGBColorSpace,
-} from "three";
-import { palette, rng } from "../../kit";
+import { Vector3 } from "three";
+import { convergenceChart } from "../../charts";
+import type { Curve } from "../../charts";
+import { canvasPicture, flatStage, pixelPicture } from "../../flat-stage";
+import { TAU, clamp, fixedStep, mix, palette, rng, segments } from "../../kit";
 import type { DemoModule } from "../../types";
-import { historyGraph } from "../../widgets";
 
-const COLS = 28;
-const ROWS = 18;
-const CELL = 24;
-const ZOOM = 300;
-
+type Point = readonly [x: number, y: number];
 type Method = "random" | "stratified" | "grid";
 
-/** 1 画素の中の標本点（0〜1 の座標）。 */
-function samplesFor(method: Method, count: number, random: () => number) {
-  const side = Math.round(Math.sqrt(count));
-  const points: [number, number][] = [];
-  for (let n = 0; n < side * side; n++) {
-    const i = n % side;
-    const j = Math.floor(n / side);
+/** 絵の画素数と、1 画素を描く大きさ。 */
+const COLUMNS = 24;
+const ROWS = 17;
+const CELL_WIDE = 26;
+const CELL_NARROW = 8;
+/** 1 画素を拡大した絵を描くキャンバスの大きさ。 */
+const ZOOM = 640;
+const TURN_SPEED = 0.09;
+/** 1 秒に標本点を選び直す回数。 */
+const REDRAWS = 10;
+const MOST_SIDE = 8;
+
+/** 1 画素の中の標本点。画素を side × side の区画に分ける。 */
+function samplesFor(method: Method, side: number, random: () => number) {
+  return Array.from({ length: side * side }, (_, index): Point => {
+    const column = index % side;
+    const row = Math.floor(index / side);
     if (method === "random") {
-      points.push([random(), random()]);
-    } else if (method === "stratified") {
-      // 画素を side × side の小区画に分け、各区画の中にランダムに 1 点
-      points.push([(i + random()) / side, (j + random()) / side]);
-    } else {
-      points.push([(i + 0.5) / side, (j + 0.5) / side]);
+      return [random(), random()];
     }
-  }
-  return points;
+    if (method === "stratified") {
+      return [(column + random()) / side, (row + random()) / side];
+    }
+    return [(column + 0.5) / side, (row + 0.5) / side];
+  });
 }
 
-/** 回転する三角形の内側か（画素座標）。 */
-function inside(x: number, y: number, angle: number) {
-  const cx = COLS / 2;
-  const cy = ROWS / 2;
-  const radius = ROWS * 0.46;
-  const corners = [0, 1, 2].map((k) => {
-    const a = angle + (k * Math.PI * 2) / 3;
+/** 絵の中心で回る星形の頂点。 */
+const starAt = (angle: number): Point[] =>
+  Array.from({ length: 10 }, (_, index) => {
+    const radius = index % 2 === 0 ? 8.1 : 3.7;
+    const turn = angle + (index / 10) * TAU;
     return [
-      cx + Math.cos(a) * radius * 1.3,
-      cy + Math.sin(a) * radius,
-    ] as const;
+      COLUMNS / 2 + Math.cos(turn) * radius,
+      ROWS / 2 + Math.sin(turn) * radius,
+    ];
   });
-  let sign = 0;
-  for (let k = 0; k < 3; k++) {
-    const [ax, ay] = corners[k] ?? [0, 0];
-    const [bx, by] = corners[(k + 1) % 3] ?? [0, 0];
-    const cross = (bx - ax) * (y - ay) - (by - ay) * (x - ax);
-    if (sign === 0) {
-      sign = Math.sign(cross);
-    } else if (Math.sign(cross) !== sign) {
-      return false;
+
+/** 点が多角形の内側にあるか。右へ伸ばした線が、辺を奇数回横切れば内側。 */
+function isInside(polygon: readonly Point[], x: number, y: number) {
+  let inside = false;
+  let [bx, by] = polygon.at(-1) ?? [0, 0];
+  for (const [ax, ay] of polygon) {
+    const crosses = ay > y !== by > y;
+    if (crosses && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) {
+      inside = !inside;
     }
+    bx = ax;
+    by = ay;
   }
-  return true;
+  return inside;
 }
+
+/** 多角形を、a·x + b·y ≤ c の側だけに切り取る。 */
+function cutBy(
+  polygon: readonly Point[],
+  [a, b, c]: readonly [number, number, number]
+) {
+  const result: Point[] = [];
+  let before = polygon.at(-1) ?? [0, 0];
+  let beforeSide = a * before[0] + b * before[1] - c;
+  for (const point of polygon) {
+    const side = a * point[0] + b * point[1] - c;
+    if (side <= 0 !== beforeSide <= 0) {
+      const t = beforeSide / (beforeSide - side);
+      result.push([mix(before[0], point[0], t), mix(before[1], point[1], t)]);
+    }
+    if (side <= 0) {
+      result.push(point);
+    }
+    before = point;
+    beforeSide = side;
+  }
+  return result;
+}
+
+const areaOf = (polygon: readonly Point[]) => {
+  let sum = 0;
+  let before = polygon.at(-1) ?? [0, 0];
+  for (const point of polygon) {
+    sum += before[0] * point[1] - point[0] * before[1];
+    before = point;
+  }
+  return Math.abs(sum) / 2;
+};
+
+/** 画素 (column, row) のうち、多角形が覆う割合。切り取った形の面積から正確に求める。 */
+function coverageOf(polygon: readonly Point[], column: number, row: number) {
+  const sides = [
+    [-1, 0, -column],
+    [1, 0, column + 1],
+    [0, -1, -row],
+    [0, 1, row + 1],
+  ] as const;
+  let rest = polygon;
+  for (const side of sides) {
+    rest = cutBy(rest, side);
+  }
+  return areaOf(rest);
+}
+
+/** 標本の数ごとの誤差。いろいろな向きの直線で切った 1 画素で、正しい面積と比べる。 */
+function measureErrors(method: Method): [number, number][] {
+  const random = rng(21);
+  const square: Point[] = [
+    [0, 0],
+    [1, 0],
+    [1, 1],
+    [0, 1],
+  ];
+  return Array.from({ length: MOST_SIDE }, (_, index) => {
+    const side = index + 1;
+    const trials = 1500;
+    let squares = 0;
+    let count = 0;
+    while (count < trials) {
+      const angle = random() * TAU;
+      const [a, b] = [Math.cos(angle), Math.sin(angle)];
+      const c = (random() - 0.5) * Math.SQRT2 + (a + b) / 2;
+      const correct = areaOf(cutBy(square, [a, b, c]));
+      if (correct > 0 && correct < 1) {
+        const hits = samplesFor(method, side, random).filter(
+          ([x, y]) => a * x + b * y <= c
+        ).length;
+        squares += (hits / side ** 2 - correct) ** 2;
+        count++;
+      }
+    }
+    return [side ** 2, Math.sqrt(squares / trials)];
+  });
+}
+
+const METHODS: readonly { method: Method; name: string; color: string }[] = [
+  { method: "random", name: "でたらめ", color: palette.coral },
+  { method: "stratified", name: "層化", color: palette.lime },
+  { method: "grid", name: "格子", color: palette.sky },
+];
+const isMethod = (value: unknown): value is Method =>
+  METHODS.some(({ method }) => method === value);
+
+const NOTES: Record<Method, string> = {
+  random:
+    "でたらめに置くと、点が片側に寄る画素がある。覆われた割合の見積もりが外れ、ふちがざらつく。",
+  stratified:
+    "画素を区画に分け、どの区画にも 1 点ずつ置く。点が画素の全体に広がり、見積もりの外れが小さい。",
+  grid: "どの画素も同じ位置を調べるので、ざらつかない。水平や垂直に近いふちには、段が見える。",
+};
 
 export const demo: DemoModule = {
-  alt: "画素の中に標本点を何個か置いて、図形がその画素をどれだけ覆っているか（被覆率）を見積もり、境目をなめらかにする（アンチエイリアス）デモで、標本点の置き方を比べる。でたらめに置くと、偶然片寄った画素ができて、境目がざらつく。層化サンプリングでは、画素を小さな区画に分け、各区画に 1 点ずつランダムに置くので、片寄りが減り、同じ点の数でも誤差が小さくなる。規則正しい格子に置くと、ざらつきはないが、境目が階段状の縞になる。右は 1 つの画素の拡大で、黄色の点が図形の内側の標本。",
-  camera: { position: [0, 0, 11], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1f1d1b" },
+  alt: "回る星形を粗い画素で描き、画素の中に置いた何個かの点から、星形が画素を覆う割合を見積もるデモ。点の置き方を、でたらめ、層化、規則正しい格子から選べる。でたらめに置くと、点が片側に寄る画素があり、星のふちがざらつく。画素を小さな区画に分けて 1 点ずつ置く層化では、同じ点の数でも見積もりの外れが小さい。格子では、ふちに段が見える。右は 1 画素の拡大で、図は点の数と誤差の関係。",
+  camera: { position: [0, 0, 10], target: [0, 0, 0], orbit: false, fov: 40 },
+  studio: { floor: false, fog: false, shadows: false },
   controls: [
     {
       type: "select",
@@ -79,287 +174,286 @@ export const demo: DemoModule = {
     },
     {
       type: "range",
-      key: "count",
+      key: "side",
       label: "1 画素の標本数",
       min: 1,
-      max: 8,
+      max: MOST_SIDE,
       step: 1,
       value: 4,
       format: (value) => `${value * value} 点`,
     },
-    { type: "toggle", key: "spin", label: "三角形を回す", value: true },
+    { type: "toggle", key: "spin", label: "星形を回す", value: true },
+    {
+      type: "toggle",
+      key: "redraw",
+      label: "標本点を選び直し続ける",
+      value: true,
+      when: { key: "method", is: ["random", "stratified"] },
+    },
     { type: "toggle", key: "error", label: "誤差を色で表示", value: false },
   ],
-  legend: [
-    { color: palette.coral, label: "でたらめの誤差" },
-    { color: palette.lime, label: "層化の誤差" },
-    { color: palette.sky, label: "格子の誤差" },
-  ],
+  legend: METHODS.map(({ name, color }) => ({ color, label: `${name}の誤差` })),
   setup(context) {
     const { scene, params } = context;
-    const canvas = document.createElement("canvas");
-    canvas.width = COLS * CELL + 24 + ZOOM;
-    canvas.height = ROWS * CELL;
-    const texture = new CanvasTexture(canvas);
-    texture.colorSpace = SRGBColorSpace;
-    const aspect = canvas.width / canvas.height;
-    const board = new Mesh(
-      new PlaneGeometry(5.1 * aspect, 5.1),
-      new MeshBasicMaterial({ map: texture })
-    );
-    board.position.set(-1.1, 0.55, 0);
-    scene.add(board);
-    const graph = historyGraph(context, {
-      title: "画素の平均誤差（被覆率）",
-      min: 0,
-      max: 0.2,
-      series: [
-        { color: palette.coral },
-        { color: palette.lime },
-        { color: palette.sky },
-      ],
+    const picture = pixelPicture(context, COLUMNS, ROWS);
+    const zoom = canvasPicture(context, ZOOM);
+    const frame = segments([], palette.ink, { width: 2.4 });
+    frame.position.z = 0.02;
+    picture.mesh.add(frame);
+    const pictureLabel = context.label(`${COLUMNS} × ${ROWS} 画素の絵`, {
+      tone: "muted",
+    });
+    const zoomLabel = context.label("");
+    scene.add(picture.mesh, zoom.mesh, pictureLabel, zoomLabel);
+    flatStage(context, ({ width, height, isWide, at, put }) => {
+      const gap = isWide ? 16 : 12;
+      const text = isWide ? 28 : 24;
+      const cell = isWide ? CELL_WIDE : CELL_NARROW;
+      const pictureWidth = COLUMNS * cell;
+      const pictureHeight = ROWS * cell;
+      const room = width - pictureWidth - gap * 3;
+      // 広い画面では、拡大した画素の下に図を置く場所を残す
+      const side = Math.min(room, isWide ? 330 : pictureHeight);
+      const top = isWide ? gap : (height - pictureHeight - text) / 2;
+      const left = (width - pictureWidth - gap - side) / 2;
+      const zoomLeft = isWide ? width - gap - side : left + pictureWidth + gap;
+      put(picture.mesh, {
+        left: isWide ? gap : left,
+        top,
+        width: pictureWidth,
+        height: pictureHeight,
+      });
+      put(zoom.mesh, { left: zoomLeft, top, width: side });
+      pictureLabel.position.copy(
+        at(
+          (isWide ? gap : left) + pictureWidth / 2,
+          top + pictureHeight + text * 0.6
+        )
+      );
+      zoomLabel.position.copy(at(zoomLeft + side / 2, top + side + text * 0.6));
     });
 
-    const random = rng(4);
-    let angle = 0.3;
-    // 正しい被覆率：画素ごとに 32 × 32 点で調べる
-    const truth = (x: number, y: number) => {
-      let hits = 0;
-      for (let j = 0; j < 32; j++) {
-        for (let i = 0; i < 32; i++) {
-          if (inside(x + (i + 0.5) / 32, y + (j + 0.5) / 32, angle)) {
-            hits++;
+    const curves = METHODS.map(({ method, color }): Curve => ({
+      color,
+      points: measureErrors(method),
+    }));
+    const chart = convergenceChart(context, {
+      title: "標本の数と、覆う割合の誤差",
+      xMax: MOST_SIDE ** 2,
+      yMin: 0.008,
+      yMax: 0.5,
+      height: 210,
+    });
+
+    let angle = 0.36;
+    let draws = 0;
+    const tick = fixedStep(1 / REDRAWS, 1);
+
+    /** 画素ごとに決まった乱数。標本点を選び直すたびに変わる。 */
+    const pointsOf = (
+      method: Method,
+      side: number,
+      column: number,
+      row: number
+    ) =>
+      samplesFor(
+        method,
+        side,
+        rng((draws * ROWS + row) * COLUMNS + column + 1)
+      );
+    const estimate = (
+      star: readonly Point[],
+      points: readonly Point[],
+      column: number,
+      row: number
+    ) =>
+      points.filter(([x, y]) => isInside(star, column + x, row + y)).length /
+      points.length;
+
+    /** 覆う割合を、地の色と星の色の混ぜ具合にする。 */
+    const paintShape = (column: number, row: number, share: number) => {
+      const tone = (from: number, to: number) =>
+        255 * mix(from, to, share) ** (1 / 2.2);
+      picture.setPixel(
+        column,
+        row,
+        tone(0.012, 0.82),
+        tone(0.018, 0.52),
+        tone(0.03, 0.12)
+      );
+    };
+    /** 覆う割合を多く見積もった画素を橙、少なく見積もった画素を青で塗る。 */
+    const paintError = (column: number, row: number, error: number) => {
+      const strength = clamp(Math.abs(error) * 3.2);
+      const [red, green, blue] = error > 0 ? [255, 150, 60] : [70, 150, 255];
+      picture.setPixel(
+        column,
+        row,
+        mix(30, red, strength),
+        mix(29, green, strength),
+        mix(28, blue, strength)
+      );
+    };
+
+    const paintPicture = (
+      star: readonly Point[],
+      method: Method,
+      side: number,
+      showsError: boolean
+    ) => {
+      for (let row = 0; row < ROWS; row++) {
+        for (let column = 0; column < COLUMNS; column++) {
+          const correct = coverageOf(star, column, row);
+          const isEdge = correct > 1e-6 && correct < 1 - 1e-6;
+          const share = isEdge
+            ? estimate(star, pointsOf(method, side, column, row), column, row)
+            : correct;
+          if (showsError) {
+            paintError(column, row, share - correct);
+          } else {
+            paintShape(column, row, share);
           }
         }
       }
-      return hits / 1024;
+      picture.commit();
     };
-    const estimate = (method: Method, x: number, y: number, count: number) => {
-      const points = samplesFor(method, count, random);
-      let hits = 0;
-      for (const [u, v] of points) {
-        if (inside(x + u, y + v, angle)) {
-          hits++;
+
+    const paintZoom = (
+      star: readonly Point[],
+      method: Method,
+      side: number,
+      [column, row]: Point
+    ) => {
+      const { paint } = zoom;
+      if (!paint) {
+        return;
+      }
+      paint.fillStyle = "#24211e";
+      paint.fillRect(0, 0, ZOOM, ZOOM);
+      paint.fillStyle = "#8a6a34";
+      paint.beginPath();
+      for (const [x, y] of star) {
+        paint.lineTo((x - column) * ZOOM, (y - row) * ZOOM);
+      }
+      paint.fill();
+      if (method !== "random") {
+        paint.strokeStyle = "rgba(233, 229, 223, 0.38)";
+        paint.lineWidth = 2;
+        paint.beginPath();
+        for (let line = 1; line < side; line++) {
+          const at = (line / side) * ZOOM;
+          paint.moveTo(at, 0);
+          paint.lineTo(at, ZOOM);
+          paint.moveTo(0, at);
+          paint.lineTo(ZOOM, at);
+        }
+        paint.stroke();
+      }
+      const radius = mix(17, 9, (side - 1) / (MOST_SIDE - 1));
+      const points = pointsOf(method, side, column, row);
+      for (const [x, y] of points) {
+        const isHit = isInside(star, column + x, row + y);
+        paint.beginPath();
+        paint.arc(x * ZOOM, y * ZOOM, radius, 0, TAU);
+        paint.fillStyle = isHit ? palette.amber : "#24211e";
+        paint.fill();
+        paint.lineWidth = 4;
+        paint.strokeStyle = isHit ? "#fff3d6" : "#a39e96";
+        paint.stroke();
+      }
+      paint.strokeStyle = palette.ink;
+      paint.lineWidth = 6;
+      paint.strokeRect(3, 3, ZOOM - 6, ZOOM - 6);
+      zoom.commit();
+
+      const guess = Math.round(estimate(star, points, column, row) * 100);
+      const correct = Math.round(coverageOf(star, column, row) * 100);
+      zoomLabel.setText(
+        `1 画素の拡大：見積もり ${guess}%、正解 ${correct}%`,
+        `${guess}%（正解 ${correct}%）`
+      );
+      const corners = [
+        [column, row],
+        [column + 1, row],
+        [column + 1, row + 1],
+        [column, row + 1],
+      ].map(([x = 0, y = 0]) => new Vector3(x / COLUMNS, 1 - y / ROWS, 0));
+      frame.setPoints(
+        corners.flatMap((corner, index) => [
+          corner,
+          corners[(index + 1) % 4] ?? corner,
+        ])
+      );
+    };
+
+    /** 拡大する画素。星の 1 辺に沿って、半分ほど覆われた画素を追いかける。 */
+    let watched: Point = [0, 0];
+    const watch = (star: readonly Point[]) => {
+      const shareOf = ([column, row]: Point) => coverageOf(star, column, row);
+      if (Math.abs(shareOf(watched) - 0.5) < 0.25) {
+        return watched;
+      }
+      const [ax, ay] = star[0] ?? [0, 0];
+      const [bx, by] = star[1] ?? [0, 0];
+      const [x, y] = watched;
+      let least = Number.POSITIVE_INFINITY;
+      for (let t = 0.2; t <= 0.8; t += 0.05) {
+        const next: Point = [
+          Math.floor(mix(ax, bx, t)),
+          Math.floor(mix(ay, by, t)),
+        ];
+        // 同じくらいなら、今の画素に近い方を選ぶ
+        const cost =
+          Math.abs(shareOf(next) - 0.5) +
+          0.02 * Math.min(8, Math.abs(next[0] - x) + Math.abs(next[1] - y));
+        if (cost < least) {
+          least = cost;
+          watched = next;
         }
       }
-      return { value: hits / points.length, points };
+      return watched;
+    };
+
+    const describe = (method: Method, side: number, showsError: boolean) => {
+      if (showsError) {
+        return "橙は、星が覆う割合を多く見積もった画素。青は、少なく見積もった画素。濃いほど外れが大きい。";
+      }
+      return side === 1 && method === "stratified"
+        ? "1 点だけなら、区画も 1 つ。層化しても、でたらめに 1 点を置くのと同じになる。"
+        : NOTES[method];
     };
 
     return {
       update({ dt }) {
-        if (params["spin"] === true) {
-          angle += dt * 0.15;
-        }
         const { method } = params;
-        if (
-          method !== "random" &&
-          method !== "stratified" &&
-          method !== "grid"
-        ) {
+        if (!isMethod(method)) {
           return;
         }
-        const count = Number(params["count"]) ** 2;
-        const context2d = canvas.getContext("2d");
-        if (!context2d) {
-          return;
+        const side = Number(params["side"]);
+        const showsError = params["error"] === true;
+        if (params["spin"] === true) {
+          angle += dt * TURN_SPEED;
         }
-        const errors: Record<Method, number> = {
-          random: 0,
-          stratified: 0,
-          grid: 0,
-        };
-        let edges = 0;
-        let zoomPixel: [number, number] | null = null;
-        let zoomScore = 0.3;
-        const showError = params["error"] === true;
-        ({ edges, zoomScore, zoomPixel } = measureSamplingError(
-          edges,
-          zoomScore,
-          zoomPixel,
-          count,
-          errors,
-          method,
-          showError,
-          context2d
-        ));
-        // 1 画素の拡大図：標本点と、内側に入った点
-        const ox = COLS * CELL + 24;
-        context2d.fillStyle = "#1f1d1b";
-        context2d.fillRect(COLS * CELL, 0, 24 + ZOOM, canvas.height);
-        renderPixelZoom(zoomPixel, context2d, ox, count, method);
-        texture.needsUpdate = true;
-        const divisor = Math.max(1, edges);
-        graph.push([
-          errors.random / divisor,
-          errors.stratified / divisor,
-          errors.grid / divisor,
-        ]);
+        tick(dt, () => {
+          if (params["redraw"] === true) {
+            draws++;
+          }
+        });
+        const star = starAt(angle);
+        paintPicture(star, method, side, showsError);
+        paintZoom(star, method, side, watch(star));
+        chart.draw(curves, side ** 2);
         context.readout(
-          "平均誤差（でたらめ / 層化 / 格子）",
-          `${(errors.random / divisor).toFixed(3)} / ${(errors.stratified / divisor).toFixed(3)} / ${(errors.grid / divisor).toFixed(3)}`
+          "ふちの画素の誤差（でたらめ / 層化 / 格子）",
+          curves
+            .map(
+              (curve) =>
+                `${(chart.valueAt(curve, side ** 2) * 100).toFixed(1)}%`
+            )
+            .join(" / ")
         );
-        context.caption(
-          method === "random"
-            ? "でたらめに置くと、偶然、点が片側に寄る画素があり、そこでは被覆率の見積もりが大きく外れる。回転させると、境目がちらちらざらつく。"
-            : method === "stratified"
-              ? "画素を小区画に分けて、各区画に 1 点ずつ置く（ジッター）。点が画素全体にまんべんなく広がるので、でたらめより誤差が小さい。区画の中ではランダムなので、格子のような縞も出ない。"
-              : "格子の中心に規則正しく置くと、どの画素も同じ位置を調べるので、ざらつきはなく、平均の誤差も小さく見える。しかし、誤差が隣の画素とそろって同じ向きに出るので、境目の角度によっては階段状の縞（エイリアシング）として目につく。回転させると縞が動くのがわかる。"
-        );
-      },
-      dispose() {
-        texture.dispose();
+        context.caption(describe(method, side, showsError));
       },
     };
-
-    function renderPixelZoom(
-      zoomPixel: [number, number] | null,
-      context2d: CanvasRenderingContext2D,
-      ox: number,
-      count: number,
-      method: "grid" | "random" | "stratified"
-    ) {
-      if (zoomPixel) {
-        const [px, py] = zoomPixel;
-        const top = (canvas.height - ZOOM) / 2;
-        const image = context2d.createImageData(ZOOM, ZOOM);
-        paintZoomedPixel(px, py, image);
-        context2d.putImageData(image, ox, top);
-        const side = Math.round(Math.sqrt(count));
-        if (method === "stratified") {
-          context2d.strokeStyle = "rgba(232,238,246,0.35)";
-          context2d.lineWidth = 1;
-          for (let k = 1; k < side; k++) {
-            context2d.beginPath();
-            context2d.moveTo(ox + (k / side) * ZOOM, top);
-            context2d.lineTo(ox + (k / side) * ZOOM, top + ZOOM);
-            context2d.moveTo(ox, top + (k / side) * ZOOM);
-            context2d.lineTo(ox + ZOOM, top + (k / side) * ZOOM);
-            context2d.stroke();
-          }
-        }
-        const result = estimate(method, px, py, count);
-        for (const [u, v] of result.points) {
-          const on = inside(px + u, py + v, angle);
-          context2d.fillStyle = on ? palette.amber : "#9a948b";
-          context2d.beginPath();
-          context2d.arc(ox + u * ZOOM, top + v * ZOOM, 6, 0, Math.PI * 2);
-          context2d.fill();
-        }
-        context2d.strokeStyle = palette.coral;
-        context2d.lineWidth = 3;
-        context2d.strokeRect(px * CELL, py * CELL, CELL, CELL);
-        context2d.strokeRect(ox, top, ZOOM, ZOOM);
-        context2d.fillStyle = "#e9e5df";
-        context2d.font = "18px sans-serif";
-        context2d.fillText(
-          `見積もり ${(result.value * 100).toFixed(0)}% ／ 正解 ${(truth(px, py) * 100).toFixed(0)}%`,
-          ox,
-          top - 12
-        );
-      }
-    }
-
-    function paintZoomedPixel(px: number, py: number, image: ImageData) {
-      for (let j = 0; j < ZOOM; j++) {
-        for (let i = 0; i < ZOOM; i++) {
-          const on = inside(px + i / ZOOM, py + j / ZOOM, angle);
-          const o = (j * ZOOM + i) * 4;
-          image.data[o] = on ? 120 : 40;
-          image.data[o + 1] = on ? 132 : 50;
-          image.data[o + 2] = on ? 150 : 68;
-          image.data[o + 3] = 255;
-        }
-      }
-    }
-
-    function measureSamplingError(
-      initialEdges: number,
-      initialZoomScore: number,
-      initialZoomPixel: [number, number] | null,
-      count: number,
-      errors: Record<Method, number>,
-      method: "grid" | "random" | "stratified",
-      showError: boolean,
-      context2d: CanvasRenderingContext2D
-    ) {
-      let edges = initialEdges;
-      let zoomScore = initialZoomScore;
-      let zoomPixel = initialZoomPixel;
-
-      for (let y = 0; y < ROWS; y++) {
-        for (let x = 0; x < COLS; x++) {
-          // 境目にかかる画素だけ、正しい値との差を調べる
-          const corners = [
-            inside(x, y, angle),
-            inside(x + 1, y, angle),
-            inside(x, y + 1, angle),
-            inside(x + 1, y + 1, angle),
-          ];
-          const edge = corners.some(Boolean) && corners.some((value) => !value);
-          let shown = corners[0] === true ? 1 : 0;
-          ({ edges, shown, zoomScore, zoomPixel } = accumulateEdgeError(
-            edge,
-            edges,
-            x,
-            y,
-            count,
-            errors,
-            method,
-            shown,
-            showError,
-            zoomScore,
-            zoomPixel
-          ));
-          const v = Math.round(shown * 255);
-          context2d.fillStyle =
-            showError && edge
-              ? `rgb(${v}, ${Math.round(v * 0.35)}, ${Math.round(v * 0.3)})`
-              : showError
-                ? "#0f1520"
-                : `rgb(${Math.round(30 + v * 0.8)}, ${Math.round(40 + v * 0.75)}, ${Math.round(60 + v * 0.55)})`;
-          context2d.fillRect(x * CELL, y * CELL, CELL, CELL);
-        }
-      }
-      return { edges, zoomScore, zoomPixel };
-    }
-
-    function accumulateEdgeError(
-      edge: boolean,
-      initialEdges: number,
-      x: number,
-      y: number,
-      count: number,
-      errors: Record<Method, number>,
-      method: string,
-      initialShown: number,
-      showError: boolean,
-      initialZoomScore: number,
-      initialZoomPixel: [number, number] | null
-    ) {
-      let edges = initialEdges;
-      let shown = initialShown;
-      let zoomScore = initialZoomScore;
-      let zoomPixel = initialZoomPixel;
-
-      if (edge) {
-        edges++;
-        const correct = truth(x, y);
-        for (const m of ["random", "stratified", "grid"] as const) {
-          const result = estimate(m, x, y, count);
-          errors[m] += Math.abs(result.value - correct);
-          if (m === method) {
-            shown = showError
-              ? Math.min(1, Math.abs(result.value - correct) * 4)
-              : result.value;
-          }
-        }
-        // 拡大して見せる画素：半分くらい覆われた画素のうち、いちばん半分に近いもの
-        if (Math.abs(correct - 0.5) < zoomScore) {
-          zoomScore = Math.abs(correct - 0.5);
-          zoomPixel = [x, y];
-        }
-      }
-      return { edges, shown, zoomScore, zoomPixel };
-    }
   },
 };

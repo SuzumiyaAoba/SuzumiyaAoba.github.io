@@ -1,29 +1,54 @@
 import { BoxGeometry, Mesh, Vector3 } from "three";
-import type { MeshStandardMaterial } from "three";
-import { marker, palette, rng, segments, standard } from "../../kit";
+import { barChart } from "../../charts";
+import {
+  clamp,
+  marker,
+  mix,
+  palette,
+  rng,
+  segments,
+  smoothstep,
+  standard,
+} from "../../kit";
 import type { DemoModule } from "../../types";
-import { hudGraph } from "../../widgets";
+import { reserveRight } from "../../widgets";
 
-const UNIT = 1.6;
-const GAP = 1.35;
-const WIDTH = 1.05;
-const STEP_SECONDS = 1.3;
+/** 柱を並べる幅と、いちばん高い柱の高さの上限。 */
+const SPAN = 8;
+const TALLEST = 3.7;
+const DEPTH = 0.7;
+const FLASH_SECONDS = 0.7;
 
-const ITEMS = [
-  { name: "コモン", color: "#9aa7b8" },
-  { name: "アンコモン", color: palette.lime },
-  { name: "レア", color: palette.sky },
-  { name: "エピック", color: palette.violet },
-  { name: "レジェンド", color: palette.amber },
-] as const;
-const N = ITEMS.length;
+type Item = { name: string; color: string; weight: number };
+type Preset = "five" | "skewed" | "ten";
 
-const PRESETS: Record<string, readonly number[]> = {
-  loot: [40, 25, 18, 12, 5],
-  skewed: [55, 20, 12, 8, 5],
-  even: [20, 20, 20, 20, 20],
+const five = (weights: readonly [number, number, number, number, number]) => [
+  { name: "薬草", color: "#9aa7b8", weight: weights[0] },
+  { name: "弓矢", color: palette.lime, weight: weights[1] },
+  { name: "鉄剣", color: palette.sky, weight: weights[2] },
+  { name: "銀盾", color: palette.violet, weight: weights[3] },
+  { name: "竜鱗", color: palette.amber, weight: weights[4] },
+];
+const PRESETS: Record<Preset, readonly Item[]> = {
+  five: five([40, 25, 18, 12, 5]),
+  skewed: five([70, 12, 9, 6, 3]),
+  ten: [
+    { name: "薬草", color: "#9aa7b8", weight: 26 },
+    { name: "弓矢", color: palette.lime, weight: 18 },
+    { name: "短剣", color: "#5fb39a", weight: 14 },
+    { name: "革靴", color: "#c08457", weight: 11 },
+    { name: "鉄剣", color: palette.sky, weight: 9 },
+    { name: "銀盾", color: palette.violet, weight: 7 },
+    { name: "指輪", color: palette.pink, weight: 6 },
+    { name: "宝玉", color: palette.coral, weight: 4 },
+    { name: "王冠", color: "#e8dc7a", weight: 3 },
+    { name: "竜鱗", color: palette.amber, weight: 2 },
+  ],
 };
+const isPreset = (value: unknown): value is Preset =>
+  typeof value === "string" && value in PRESETS;
 
+/** 柱を作る 1 切れ。column の列の、高さ bottom から height だけを占める。 */
 type Piece = {
   id: number;
   item: number;
@@ -31,91 +56,99 @@ type Piece = {
   bottom: number;
   height: number;
 };
-type Step = { pieces: Piece[]; note: string; from?: Map<number, Piece> };
+type ColumnState = "小" | "大" | "確定";
+type Step = {
+  pieces: Piece[];
+  states: ColumnState[];
+  note: string;
+  /** この手順で動く 1 切れの、動く前の場所。 */
+  moved?: Piece;
+};
 
-/** ボーズの方法で表を作り、途中の状態を順に記録する。 */
-function build(weights: readonly number[]) {
-  const total = weights.reduce((sum, w) => sum + w, 0);
-  const scaled = weights.map((w) => (w / total) * N);
-  const prob = new Float64Array(N).fill(1);
-  const alias = Int32Array.from({ length: N }, (_, i) => i);
-  let nextId = N;
-  const pieces: Piece[] = scaled.map((height, i) => ({
-    id: i,
-    item: i,
-    column: i,
+/** ボーズの方法で表を作り、途中の様子を 1 手順ずつ記録する。 */
+function build(items: readonly Item[]) {
+  const total = items.reduce((sum, { weight }) => sum + weight, 0);
+  const heights = items.map(({ weight }) => (weight / total) * items.length);
+  const probability = items.map(({ weight }) => weight / total);
+  const cut = items.map(() => 1);
+  const alias = items.map((_, index) => index);
+  const states = heights.map((height): ColumnState =>
+    height < 1 ? "小" : "大"
+  );
+  const pieces: Piece[] = heights.map((height, index) => ({
+    id: index,
+    item: index,
+    column: index,
     bottom: 0,
     height,
   }));
-  const steps: Step[] = [
-    {
+  const steps: Step[] = [];
+  const record = (note: string, moved?: Piece) => {
+    steps.push({
       pieces: pieces.map((piece) => ({ ...piece })),
-      note: "重みを「平均が 1」になるように N 倍した棒。1 より低い列（小）と高い列（大）に分ける。",
-    },
-  ];
-  const small: number[] = [];
-  const large: number[] = [];
-  for (const [i, value] of scaled.entries()) {
-    (value < 1 ? small : large).push(i);
-  }
+      states: [...states],
+      note,
+      ...(moved ? { moved } : {}),
+    });
+  };
+  record(
+    "重みを、平均が 1 になるように伸ばす。1 より低い列を「小」、1 以上の列を「大」に分ける。"
+  );
+  const small = states.flatMap((state, index) =>
+    state === "小" ? [index] : []
+  );
+  const large = states.flatMap((state, index) =>
+    state === "大" ? [index] : []
+  );
   while (small.length > 0 && large.length > 0) {
     const s = small.pop() ?? 0;
     const l = large.pop() ?? 0;
-    const hs = scaled[s] ?? 0;
-    const hl = scaled[l] ?? 0;
-    const moved = 1 - hs;
-    prob[s] = hs;
+    const own = heights[s] ?? 0;
+    const gap = 1 - own;
+    const rest = (heights[l] ?? 0) - gap;
+    cut[s] = own;
     alias[s] = l;
-    scaled[l] = hl - moved;
-    const own = pieces.find((piece) => piece.column === l && piece.item === l);
-    if (own) {
-      own.height -= moved;
+    heights[l] = rest;
+    const source = pieces[l];
+    if (source) {
+      source.height = rest;
     }
-    const piece: Piece = {
-      id: nextId++,
+    const piece = {
+      id: pieces.length,
       item: l,
       column: s,
-      bottom: hs,
-      height: moved,
+      bottom: own,
+      height: gap,
     };
     pieces.push(piece);
-    // 動く前の位置：大きい列のてっぺん
-    const from = new Map([
-      [piece.id, { ...piece, column: l, bottom: hl - moved }],
-    ]);
-    steps.push({
-      pieces: pieces.map((p) => ({ ...p })),
-      from,
-      note: `小さい「${ITEMS[s]?.name}」の列の空き（${moved.toFixed(2)}）を、大きい「${ITEMS[l]?.name}」の列から切り取って埋める。これで「${ITEMS[s]?.name}」の列は高さ 1 ちょうどで確定。`,
-    });
-    ((scaled[l] ?? 0) < 1 ? small : large).push(l);
+    states[s] = "確定";
+    states[l] = rest < 1 ? "小" : "大";
+    (rest < 1 ? small : large).push(l);
+    record(
+      `「大」の${items[l]?.name ?? ""}から ${gap.toFixed(2)} を切り取り、「小」の${items[s]?.name ?? ""}の空きに載せる。${items[s]?.name ?? ""}の列は、これで決まり。`,
+      { ...piece, column: l, bottom: rest }
+    );
   }
-  steps.push({
-    pieces: pieces.map((p) => ({ ...p })),
-    note: "どの列も高さ 1 で、色は多くても 2 つ。これで表の完成。",
-  });
-  const probability = scaled.map((_, i) => (weights[i] ?? 0) / total);
-  return { steps, prob, alias, probability };
+  states.fill("確定");
+  record(
+    "どの列も高さが 1 になり、入っている品物は多くても 2 つ。これで表が完成した。"
+  );
+  return { steps, cut, alias, probability };
 }
 
 export const demo: DemoModule = {
-  alt: "ガチャやドロップ品の重み付き抽選を、エイリアス法で高速に行うデモ。重みの棒を、平均が 1 になるように伸ばし、1 より高い列から切り取った部分を、1 より低い列の上に継ぎ足して、すべての列を高さ 1 にそろえる。どの列も多くて 2 色になる。抽選では、列をサイコロで 1 つ選び、0〜1 の乱数で下の色か上の色かを決めるだけなので、品物の数によらず 1 回の抽選が一定の時間で終わる。出た回数の割合が、元の重みに近づいていくことをグラフで確かめられる。",
-  camera: {
-    position: [0, 2.2, 10.5],
-    target: [0, 1.6, 0],
-    fov: 42,
-    orbit: true,
-  },
+  alt: "重みの違う品物の抽選を、エイリアス法で行うデモ。重みを平均が 1 になるように伸ばした柱から始め、1 より高い列を切り取って、1 より低い列の上に載せ、どの列も高さ 1 にそろえる。1 つの列に入る品物は、多くても 2 つになる。抽選では、列を 1 つ選び、0 から 1 の乱数の高さにある色の品物を出す。図には、出た割合と、もとの重みを並べる。",
+  camera: { position: [0, 2.75, 10.6], target: [0, 1.22, 0], fov: 30 },
   controls: [
     {
       type: "select",
       key: "preset",
-      label: "ドロップの重み",
-      value: "loot",
+      label: "品物と重み（%）",
+      value: "five",
       options: [
-        { value: "loot", label: "40・25・18・12・5" },
-        { value: "skewed", label: "55・20・12・8・5" },
-        { value: "even", label: "すべて同じ" },
+        { value: "five", label: "5 品：40・25・18・12・5" },
+        { value: "skewed", label: "5 品：70・12・9・6・3" },
+        { value: "ten", label: "10 品：26 から 2 まで" },
       ],
     },
     {
@@ -123,216 +156,246 @@ export const demo: DemoModule = {
       key: "rate",
       label: "1 秒の抽選回数",
       min: 1,
-      max: 60,
+      max: 200,
       step: 1,
       value: 4,
     },
-    { type: "button", key: "rebuild", label: "表を作り直す（手順を見る）" },
   ],
-  legend: ITEMS.map(({ color, name }) => ({ color, label: name })),
+  legend: [
+    { color: palette.ink, label: "選んだ列（枠）と、乱数の高さ（点）" },
+    { color: palette.muted, label: "高さ 1 の線" },
+  ],
   setup(context) {
     const { scene, params } = context;
-    const columnX = (column: number) => (column - (N - 1) / 2) * GAP;
-    const geometry = context.track(new BoxGeometry(1, 1, 1));
-    const materials: MeshStandardMaterial[] = ITEMS.map(({ color }) =>
-      context.track(standard(color, { roughness: 0.5, emissive: 0.08 }))
-    );
-    const meshes = new Map<number, Mesh>();
-    const meshFor = (piece: Piece) => {
-      let mesh = meshes.get(piece.id);
-      if (!mesh) {
-        mesh = new Mesh(geometry, materials[piece.item]);
-        mesh.castShadow = true;
-        scene.add(mesh);
-        meshes.set(piece.id, mesh);
-      }
-      return mesh;
-    };
-    const average = segments(
-      [
-        new Vector3(columnX(0) - 0.8, UNIT, 0.4),
-        new Vector3(columnX(N - 1) + 0.8, UNIT, 0.4),
-      ],
-      palette.ink,
-      { width: 1.5, dashed: true, opacity: 0.7 }
-    );
-    scene.add(average);
-    const averageLabel = context.label("高さ 1（平均）", { tone: "muted" });
-    averageLabel.position.set(columnX(N - 1) + 1.5, UNIT, 0.4);
-    scene.add(averageLabel);
-    for (const [i, item] of ITEMS.entries()) {
-      const label = context.label(item.name, { color: item.color });
-      label.position.set(columnX(i), -0.35, 0.4);
-      scene.add(label);
-    }
-    const pick = marker(palette.ink, 0.1);
-    const frame = segments([], palette.ink, { width: 2 });
-    scene.add(pick, frame);
+    reserveRight(context, 30, 262);
+    const box = context.track(new BoxGeometry(1, 1, 1));
+    const line = segments([], palette.ink, {
+      width: 1.5,
+      dashed: true,
+      opacity: 0.65,
+    });
+    const frame = segments([], palette.ink, { width: 2.6 });
+    const dot = marker(palette.ink, 0.1);
     const result = context.label("", { tone: "strong", size: "md" });
-    scene.add(result);
-    const graph = hudGraph(context, {
-      title: "出た割合（点線が元の重み）",
-      min: 0,
-      max: 0.6,
-      xLabel: "コモン → レジェンド",
-      samples: N * 20,
+    scene.add(line, frame, dot, result);
+    const chart = barChart(context, {
+      title: "出た割合（横線がもとの重み）",
+      max: 0.5,
     });
 
     const random = rng(12);
-    let table = build(PRESETS["loot"] ?? []);
-    let preset = "loot";
+    let items: readonly Item[] = [];
+    let table = build(PRESETS.five);
+    let preset: Preset | null = null;
+    let blocks: Mesh[] = [];
+    let tags: { state: ReturnType<typeof context.label> }[] = [];
+    let labels: ReturnType<typeof context.label>[] = [];
+    let unit = 1;
+    let pitch = 1;
     let stepIndex = 0;
     let stepTime = 0;
-    let drawBudget = 0;
+    let budget = 0;
     let flash = 0;
-    const tally = new Float64Array(N);
     let draws = 0;
+    let tally: number[] = [];
 
-    const restart = () => {
-      table = build(PRESETS[preset] ?? []);
+    const columnX = (column: number) =>
+      (column - (items.length - 1) / 2) * pitch;
+    /** 品物の名前の下に「大」「小」「確定」を書く高さ。狭い画面では、行の間を広げる。 */
+    let stateY = -0.68;
+    context.onResize((width) => {
+      stateY = width < 520 ? -0.98 : -0.68;
+      for (const { state } of tags) {
+        state.position.y = stateY;
+      }
+    });
+
+    const clearBlocks = () => {
+      scene.remove(...blocks, ...labels);
+      for (const { material } of blocks) {
+        if (!Array.isArray(material)) {
+          material.dispose();
+        }
+      }
+    };
+    const begin = (next: Preset) => {
+      clearBlocks();
+      preset = next;
+      items = PRESETS[next];
+      table = build(items);
+      pitch = Math.min(1.55, SPAN / items.length);
+      const highest = Math.max(...table.probability) * items.length;
+      unit = Math.min(1.7, TALLEST / highest);
+      blocks = (table.steps.at(-1)?.pieces ?? []).map(({ item }) => {
+        const block = new Mesh(
+          box,
+          standard(items[item]?.color ?? palette.ink, {
+            roughness: 0.55,
+            emissive: 0.12,
+          })
+        );
+        block.castShadow = true;
+        block.receiveShadow = true;
+        return block;
+      });
+      tags = items.map((_, column) => {
+        const state = context.label("", { tone: "muted" });
+        state.position.set(columnX(column), stateY, DEPTH / 2);
+        return { state };
+      });
+      labels = [
+        ...items.map(({ name, color }, column) => {
+          const label = context.label(name, {
+            color,
+            short: items.length > 5 ? name.slice(0, 1) : name,
+          });
+          label.position.set(columnX(column), -0.3, DEPTH / 2);
+          return label;
+        }),
+        ...tags.map(({ state }) => state),
+      ];
+      scene.add(...blocks, ...labels);
+      const end = columnX(items.length - 1) + pitch * 0.62;
+      line.setPoints([
+        new Vector3(-end, unit, DEPTH / 2),
+        new Vector3(end, unit, DEPTH / 2),
+      ]);
       stepIndex = 0;
       stepTime = 0;
-      tally.fill(0);
+      budget = 0;
+      flash = 0;
       draws = 0;
-      for (const mesh of meshes.values()) {
-        scene.remove(mesh);
+      tally = items.map(() => 0);
+    };
+
+    /** 手順の途中の柱を描く。progress は、この手順の進み具合。 */
+    const drawBlocks = (step: Step, before: Step, progress: number) => {
+      for (const [index, block] of blocks.entries()) {
+        const piece = step.pieces[index];
+        block.visible = piece !== undefined;
+        if (!piece) {
+          continue;
+        }
+        const from =
+          before.pieces[index] ??
+          (step.moved?.id === piece.id ? step.moved : piece);
+        const height = Math.max(
+          1e-3,
+          mix(from.height, piece.height, progress) * unit
+        );
+        const lift =
+          from.column === piece.column
+            ? 0
+            : Math.sin(Math.PI * progress) * 0.55;
+        block.scale.set(pitch * 0.8, height, DEPTH);
+        block.position.set(
+          mix(columnX(from.column), columnX(piece.column), progress),
+          mix(from.bottom, piece.bottom, progress) * unit + height / 2 + lift,
+          0
+        );
       }
-      meshes.clear();
+      for (const [column, { state }] of tags.entries()) {
+        state.setText(step.states[column] ?? "");
+      }
     };
-    const place = (mesh: Mesh, piece: Piece, lift = 0) => {
-      const height = Math.max(1e-3, piece.height * UNIT);
-      mesh.scale.set(WIDTH, height, 0.7);
-      mesh.position.set(
-        columnX(piece.column),
-        piece.bottom * UNIT + height / 2 + lift,
-        0
+
+    /** 列を 1 つ選び、0〜1 の乱数で、下の品物か上の品物かを決める。 */
+    const draw = () => {
+      const column = Math.floor(random() * items.length);
+      const height = random();
+      const item =
+        height < (table.cut[column] ?? 1)
+          ? column
+          : (table.alias[column] ?? column);
+      tally[item] = (tally[item] ?? 0) + 1;
+      draws++;
+      flash = FLASH_SECONDS;
+      const x = columnX(column);
+      const half = pitch * 0.44;
+      const z = DEPTH / 2 + 0.03;
+      const corners = [
+        new Vector3(x - half, -0.04, z),
+        new Vector3(x + half, -0.04, z),
+        new Vector3(x + half, unit + 0.04, z),
+        new Vector3(x - half, unit + 0.04, z),
+      ];
+      frame.setPoints(
+        corners.flatMap((corner, index) => [
+          corner,
+          corners[(index + 1) % 4] ?? corner,
+        ])
       );
+      dot.position.set(x, height * unit, z + 0.08);
+      result.setText(items[item]?.name ?? "");
+      result.setColor(items[item]?.color ?? palette.ink);
+      result.position.set(x, unit + 0.42, z);
     };
-    const drawGraph = () => {
-      const index = (t: number) => Math.min(N - 1, Math.floor(t * N));
-      graph.setSeries([
-        {
-          color: palette.ink,
-          dashed: true,
-          fn: (t) => table.probability[index(t)] ?? 0,
-        },
-        {
-          color: palette.coral,
-          fn: (t) => (draws > 0 ? (tally[index(t)] ?? 0) / draws : 0),
-        },
-      ]);
-      graph.setMarker(1);
+
+    const showChart = () => {
+      chart.draw(
+        items.map(({ name, color }, index) => ({
+          value: draws > 0 ? (tally[index] ?? 0) / draws : 0,
+          color,
+          mark: table.probability[index] ?? 0,
+          label: name,
+        })),
+        Math.max(...table.probability) * 1.3
+      );
     };
 
     return {
       update({ dt }) {
-        const nextPreset = String(params["preset"]);
-        if (nextPreset !== preset) {
-          preset = nextPreset;
-          restart();
+        const next = params["preset"];
+        if (isPreset(next) && next !== preset) {
+          begin(next);
         }
         const last = table.steps.length - 1;
-        const building = stepIndex < last;
-        if (building) {
-          stepTime += dt;
-          if (stepTime > STEP_SECONDS) {
-            stepTime = 0;
-            stepIndex++;
-          }
+        const seconds = items.length > 5 ? 1.2 : 1.8;
+        const isBuilding = stepIndex < last;
+        stepTime += dt;
+        if (isBuilding && stepTime > seconds) {
+          stepTime = 0;
+          stepIndex++;
         }
         const step = table.steps[stepIndex];
-        const previous = table.steps[Math.max(0, stepIndex - 1)];
-        if (!step || !previous) {
+        const before = table.steps[Math.max(0, stepIndex - 1)];
+        if (!(step && before)) {
           return;
         }
-        const t = Math.min(1, stepTime / (STEP_SECONDS * 0.7));
-        const eased = t * t * (3 - 2 * t);
-        for (const piece of step.pieces) {
-          const mesh = meshFor(piece);
-          const before =
-            step.from?.get(piece.id) ??
-            previous.pieces.find((p) => p.id === piece.id) ??
-            piece;
-          const moving = building && stepIndex > 0 && step.from?.has(piece.id);
-          place(
-            mesh,
-            {
-              ...piece,
-              column: before.column + (piece.column - before.column) * eased,
-              bottom: before.bottom + (piece.bottom - before.bottom) * eased,
-              height: before.height + (piece.height - before.height) * eased,
-            },
-            moving === true ? Math.sin(Math.PI * eased) * 0.9 : 0
-          );
-        }
+        const progress = smoothstep(0, 1, clamp(stepTime / (seconds * 0.6)));
+        drawBlocks(step, before, progress);
 
-        pick.visible = false;
-        frame.visible = false;
+        const isDrawing = stepIndex === last && stepTime > seconds;
+        if (isDrawing) {
+          budget += dt * Number(params["rate"]);
+          while (budget >= 1) {
+            budget -= 1;
+            draw();
+          }
+        }
         flash = Math.max(0, flash - dt);
-        drawAliasSamples(building, dt);
-        result.visible = !building && flash > 0;
-        drawGraph();
-        context.readout(
-          "手順",
-          building ? `表を作成中 ${stepIndex} / ${last}` : "完成（抽選中）"
-        );
-        context.readout("抽選回数", `${draws}`);
-        const linearCost = table.probability.reduce(
-          (sum, p, i) => sum + p * (i + 1),
+        const isShown = flash > 0;
+        frame.visible = isShown;
+        dot.visible = isShown;
+        result.visible = isShown;
+        showChart();
+        context.readout("抽選の回数", String(draws));
+        context.readout("1 回の比較（エイリアス法）", "1 回");
+        const linear = table.probability.reduce(
+          (sum, p, index) => sum + p * (index + 1),
           0
         );
         context.readout(
-          "1 回の抽選の比較回数",
-          `1 回（先頭から足す方法は平均 ${linearCost.toFixed(2)} 回）`
+          "1 回の比較（先頭から順に足す）",
+          `平均 ${linear.toFixed(1)} 回`
         );
         context.caption(
-          building
-            ? step.note
-            : "抽選は、列をサイコロで選び（白い枠）、0〜1 の乱数で高さを決める（白い点）。点が下の色なら列自身、上の色なら相手の品物（エイリアス）。品物がいくつあっても、手間は乱数 2 個と比較 1 回だけ。"
+          isDrawing
+            ? "列を 1 つ選び（白い枠）、0〜1 の乱数の高さ（白い点）にある色の品物を出す。"
+            : step.note
         );
       },
-      action(key) {
-        if (key === "rebuild") {
-          restart();
-        }
-      },
+      dispose: clearBlocks,
     };
-
-    function drawAliasSamples(building: boolean, dt: number) {
-      if (!building) {
-        drawBudget += dt * Number(params["rate"]);
-        while (drawBudget >= 1) {
-          drawBudget -= 1;
-          // 列を 1 つ一様に選び、0〜1 の乱数で下（自分）か上（エイリアス）かを決める
-          const column = Math.floor(random() * N);
-          const height = random();
-          const item =
-            height < (table.prob[column] ?? 1)
-              ? column
-              : (table.alias[column] ?? column);
-          tally[item] = (tally[item] ?? 0) + 1;
-          draws++;
-          pick.position.set(columnX(column), height * UNIT, 0.45);
-          const x0 = columnX(column) - WIDTH / 2 - 0.06;
-          const x1 = columnX(column) + WIDTH / 2 + 0.06;
-          const top = UNIT + 0.06;
-          frame.setPoints([
-            new Vector3(x0, -0.06, 0.4),
-            new Vector3(x1, -0.06, 0.4),
-            new Vector3(x1, -0.06, 0.4),
-            new Vector3(x1, top, 0.4),
-            new Vector3(x1, top, 0.4),
-            new Vector3(x0, top, 0.4),
-            new Vector3(x0, top, 0.4),
-            new Vector3(x0, -0.06, 0.4),
-          ]);
-          result.setText(`${ITEMS[item]?.name ?? ""}！`);
-          result.position.set(columnX(column), UNIT + 0.55, 0.4);
-          flash = 0.6;
-        }
-        pick.visible = flash > 0;
-        frame.visible = flash > 0;
-      }
-    }
   },
 };

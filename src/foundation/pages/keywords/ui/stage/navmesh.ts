@@ -7,180 +7,396 @@ import {
   Group,
   Mesh,
   MeshStandardMaterial,
+  ShapeUtils,
+  Vector2,
   Vector3,
 } from "three";
 import type { ColorRepresentation } from "three";
-import { delaunaySteps } from "./delaunay";
+import { flipWorstEdge } from "./delaunay";
 import type { Point2, Triangle } from "./delaunay";
-import { segments, standard } from "./kit";
+import { palette, segments, standard } from "./kit";
 import { MinHeap } from "./navgrid";
+import { length2 } from "./numeric";
 
 /** 軸に平行な長方形（x, y は xz 平面の x, z）。 */
 export type Rect = { x0: number; y0: number; x1: number; y1: number };
 
+/** 隣の面と、境目の辺（ポータル）の両端。 */
+export type NavLink = { to: number; a: Point2; b: Point2 };
+
 export type NavMesh = {
   vertices: Point2[];
-  triangles: Triangle[];
-  /** 三角形ごとの隣：[隣の三角形, 共有する辺の頂点 a, b]。 */
-  links: [number, number, number][][];
+  /** 面ごとの、頂点の番号。どれも凸で、同じ向きに並ぶ。 */
+  polygons: number[][];
+  links: NavLink[][];
   centroids: Point2[];
   bounds: Rect;
   obstacles: Rect[];
 };
 
+const NONE: Point2 = { x: 0, y: 0 };
+const at = (points: readonly Point2[], index: number | undefined) =>
+  points[index ?? -1] ?? NONE;
+
 const inside = (rect: Rect, x: number, y: number) =>
   x > rect.x0 && x < rect.x1 && y > rect.y0 && y < rect.y1;
 
+/** o から見て、a から b へ反時計回り（x が右、y が上のとき）なら正。 */
+const cross = (o: Point2, a: Point2, b: Point2) =>
+  (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
+
+const distanceOf = (a: Point2, b: Point2) => {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return length2(dx, dy);
+};
+
+const signedArea = (loop: readonly Point2[]) => {
+  let area = 0;
+  for (const [index, point] of loop.entries()) {
+    const next = at(loop, (index + 1) % loop.length);
+    area += point.x * next.y - next.x * point.y;
+  }
+  return area / 2;
+};
+
+const contains = (loop: readonly Point2[], { x, y }: Point2) => {
+  let odd = false;
+  for (const [index, a] of loop.entries()) {
+    const b = at(loop, (index + 1) % loop.length);
+    if (
+      a.y > y !== b.y > y &&
+      x < a.x + ((y - a.y) / (b.y - a.y)) * (b.x - a.x)
+    ) {
+      odd = !odd;
+    }
+  }
+  return odd;
+};
+
+const sortedUnique = (values: number[]) =>
+  [...new Set(values.map((value) => Number(value.toFixed(6))))].toSorted(
+    (a, b) => a - b
+  );
+
+type Border = { from: string; to: string; start: Point2; end: Point2 };
+
+/** マスの 4 辺の両端（左手側がマスの中になる向き）と、辺の向こうのマス。 */
+const CELL_SIDES = [
+  { from: [0, 0], to: [1, 0], beyond: [0, -1] },
+  { from: [1, 0], to: [1, 1], beyond: [1, 0] },
+  { from: [1, 1], to: [0, 1], beyond: [0, 1] },
+  { from: [0, 1], to: [0, 0], beyond: [-1, 0] },
+] as const;
+
+/** 歩ける所のふちを、左手側が歩ける所になる向きの線分に分けて集める。 */
+function collectBorders(area: Rect, obstacles: readonly Rect[]) {
+  const xs = sortedUnique([
+    area.x0,
+    area.x1,
+    ...obstacles.flatMap(({ x0, x1 }) => [x0, x1]),
+  ]);
+  const ys = sortedUnique([
+    area.y0,
+    area.y1,
+    ...obstacles.flatMap(({ y0, y1 }) => [y0, y1]),
+  ]);
+  const isFree = (i: number, j: number) => {
+    if (i < 0 || j < 0 || i >= xs.length - 1 || j >= ys.length - 1) {
+      return false;
+    }
+    const x = ((xs[i] ?? 0) + (xs[i + 1] ?? 0)) / 2;
+    const y = ((ys[j] ?? 0) + (ys[j + 1] ?? 0)) / 2;
+    return !obstacles.some((rect) => inside(rect, x, y));
+  };
+  const borders: Border[] = [];
+  const add = (i0: number, j0: number, i1: number, j1: number) =>
+    borders.push({
+      from: `${i0},${j0}`,
+      to: `${i1},${j1}`,
+      start: { x: xs[i0] ?? 0, y: ys[j0] ?? 0 },
+      end: { x: xs[i1] ?? 0, y: ys[j1] ?? 0 },
+    });
+  for (let i = 0; i < xs.length - 1; i++) {
+    for (let j = 0; j < ys.length - 1; j++) {
+      if (!isFree(i, j)) {
+        continue;
+      }
+      for (const { from, to, beyond } of CELL_SIDES) {
+        if (!isFree(i + beyond[0], j + beyond[1])) {
+          add(i + from[0], j + from[1], i + to[0], j + to[1]);
+        }
+      }
+    }
+  }
+  return borders;
+}
+
+/** ふちの線分をつないで、閉じた折れ線にする。まっすぐ続く所の頂点は省く。 */
+function traceLoops(area: Rect, obstacles: readonly Rect[]): Point2[][] {
+  const rest = new Set(collectBorders(area, obstacles));
+  const loops: Point2[][] = [];
+  for (const first of rest) {
+    const loop: Point2[] = [];
+    let current: Border | undefined = first;
+    while (current) {
+      const here: Border = current;
+      rest.delete(here);
+      loop.push(here.start);
+      // 角どうしで接する所では、いちばん左へ曲がる線分を選び、別の面とつなげない
+      const options = [...rest].filter(({ from }) => from === here.to);
+      [current] = options.toSorted(
+        (a, b) =>
+          cross(here.start, here.end, b.end) -
+          cross(here.start, here.end, a.end)
+      );
+    }
+    loops.push(
+      loop.filter((point, index) => {
+        const before = at(loop, (index + loop.length - 1) % loop.length);
+        const after = at(loop, (index + 1) % loop.length);
+        return Math.abs(cross(before, point, after)) > 1e-9;
+      })
+    );
+  }
+  return loops;
+}
+
+const toVectors = (loop: readonly Point2[]) =>
+  loop.map(({ x, y }) => new Vector2(x, y));
+
+/** 穴のある面を三角形に分け、細長い三角形が減るように辺をつなぎ替える（制約つきドロネー分割）。 */
+function triangulate(loops: readonly Point2[][]) {
+  const vertices: Point2[] = [];
+  let triangles: Triangle[] = [];
+  for (const outer of loops.filter((loop) => signedArea(loop) > 0)) {
+    const holes = loops.filter(
+      (loop) => signedArea(loop) < 0 && contains(outer, at(loop, 0))
+    );
+    const offset = vertices.length;
+    vertices.push(...outer, ...holes.flat());
+    const faces = ShapeUtils.triangulateShape(
+      toVectors(outer),
+      holes.map(toVectors)
+    );
+    for (const [a = 0, b = 0, c = 0] of faces) {
+      const face: Triangle = [a + offset, b + offset, c + offset];
+      const turned =
+        cross(
+          at(vertices, face[0]),
+          at(vertices, face[1]),
+          at(vertices, face[2])
+        ) < 0;
+      triangles.push(turned ? [face[0], face[2], face[1]] : face);
+    }
+  }
+  for (;;) {
+    const flipped = flipWorstEdge(vertices, triangles);
+    if (!flipped) {
+      return { vertices, triangles };
+    }
+    ({ triangles } = flipped);
+  }
+}
+
+/** 向きつきの辺から、その辺を持つ面の番号と、面の中での位置を引く表。 */
+function edgeTable(polygons: readonly (readonly number[])[]) {
+  const owners = new Map<string, { polygon: number; edge: number }>();
+  for (const [polygon, ring] of polygons.entries()) {
+    for (const [edge, a] of ring.entries()) {
+      owners.set(`${a},${ring[(edge + 1) % ring.length]}`, { polygon, edge });
+    }
+  }
+  return owners;
+}
+
+const isConvex = (vertices: readonly Point2[], ring: readonly number[]) =>
+  ring.every((index, k) => {
+    const before = at(vertices, ring[(k + ring.length - 1) % ring.length]);
+    const after = at(vertices, ring[(k + 1) % ring.length]);
+    return cross(before, at(vertices, index), after) > -1e-9;
+  });
+
+/** 2 つの面を、共有する辺（それぞれ i 番目と j 番目の辺）でつなぐ。 */
+const joinRings = (
+  p: readonly number[],
+  i: number,
+  q: readonly number[],
+  j: number
+) => [
+  ...p.map((_, k) => p[(i + 1 + k) % p.length] ?? 0),
+  ...q.slice(2).map((_, k) => q[(j + 2 + k) % q.length] ?? 0),
+];
+
+/** 頂点の数が limit を超えず、つないでも凸のままの組を、共有する辺の長い順にまとめる。 */
+function mergeConvex(
+  vertices: readonly Point2[],
+  triangles: readonly Triangle[],
+  limit: number
+) {
+  let polygons: number[][] = triangles.map((triangle) => [...triangle]);
+  for (;;) {
+    const owners = edgeTable(polygons);
+    let longest = 0;
+    let merged: { ring: number[]; pair: [number, number] } | null = null;
+    for (const [key, { polygon, edge }] of owners) {
+      const [a = "", b = ""] = key.split(",");
+      const other = owners.get(`${b},${a}`);
+      const length = distanceOf(
+        at(vertices, Number(a)),
+        at(vertices, Number(b))
+      );
+      const p = polygons[polygon];
+      const q = other ? polygons[other.polygon] : undefined;
+      if (!other || !p || !q || length <= longest) {
+        continue;
+      }
+      const ring = joinRings(p, edge, q, other.edge);
+      if (ring.length <= limit && isConvex(vertices, ring)) {
+        longest = length;
+        merged = { ring, pair: [polygon, other.polygon] };
+      }
+    }
+    if (!merged) {
+      return polygons;
+    }
+    const { ring, pair } = merged;
+    polygons = polygons.filter((_, index) => !pair.includes(index));
+    polygons.push(ring);
+  }
+}
+
+/** 隣り合う面どうしの、境目の辺。同じ相手との辺が続くときは、1 本につなぐ。 */
+function linkPolygons(vertices: readonly Point2[], polygons: number[][]) {
+  const owners = edgeTable(polygons);
+  return polygons.map((ring) => {
+    const shared = new Map<number, Point2[]>();
+    for (const [edge, a] of ring.entries()) {
+      const b = ring[(edge + 1) % ring.length] ?? 0;
+      const other = owners.get(`${b},${a}`)?.polygon;
+      if (other !== undefined) {
+        shared.set(other, [
+          ...(shared.get(other) ?? []),
+          at(vertices, a),
+          at(vertices, b),
+        ]);
+      }
+    }
+    return [...shared].map(([to, ends]): NavLink => {
+      let link: NavLink = { to, a: at(ends, 0), b: at(ends, 1) };
+      for (const a of ends) {
+        for (const b of ends) {
+          if (distanceOf(a, b) > distanceOf(link.a, link.b)) {
+            link = { to, a, b };
+          }
+        }
+      }
+      return link;
+    });
+  });
+}
+
+/** 凸多角形 1 つの頂点の数の上限（Recast の既定と同じ）。 */
+const MAX_CORNERS = 6;
+
 /**
- * 歩ける領域（bounds から obstacles を除いた所）を三角形に分ける。
- * 障害物は radius だけ広げる（キャラクターの太さの分だけ歩ける面を縮める）。
- * 辺に沿って点を足してからドロネー分割し、障害物の中の三角形を捨てる。
+ * 歩ける領域（bounds から obstacles を除いた所）を、凸多角形に分ける。
+ * 障害物は radius だけ広げる（キャラクターの太さの分だけ、歩ける面を縮める）。
+ * merge が false なら、三角形のまま返す。
  */
 export function buildNavMesh(
   bounds: Rect,
   obstacles: readonly Rect[],
   radius: number,
-  spacing = 0.8
+  merge = true
 ): NavMesh {
-  const inner: Rect = {
+  const area: Rect = {
     x0: bounds.x0 + radius,
     y0: bounds.y0 + radius,
     x1: bounds.x1 - radius,
     y1: bounds.y1 - radius,
   };
   const grown = obstacles.map((rect) => ({
-    x0: Math.max(inner.x0, rect.x0 - radius),
-    y0: Math.max(inner.y0, rect.y0 - radius),
-    x1: Math.min(inner.x1, rect.x1 + radius),
-    y1: Math.min(inner.y1, rect.y1 + radius),
+    x0: Math.max(area.x0, rect.x0 - radius),
+    y0: Math.max(area.y0, rect.y0 - radius),
+    x1: Math.min(area.x1, rect.x1 + radius),
+    y1: Math.min(area.y1, rect.y1 + radius),
   }));
-  const points: Point2[] = [];
-  const seen = new Set<string>();
-  const add = (x: number, y: number) => {
-    const key = `${x.toFixed(3)},${y.toFixed(3)}`;
-    if (seen.has(key)) {
-      return;
-    }
-    // 障害物の内側の点は使わない（重なった障害物の角など）
-    if (grown.some((rect) => inside(rect, x, y))) {
-      return;
-    }
-    seen.add(key);
-    points.push({ x, y });
-  };
-  const outline = (rect: Rect) => {
-    const edges: [number, number, number, number][] = [
-      [rect.x0, rect.y0, rect.x1, rect.y0],
-      [rect.x1, rect.y0, rect.x1, rect.y1],
-      [rect.x1, rect.y1, rect.x0, rect.y1],
-      [rect.x0, rect.y1, rect.x0, rect.y0],
-    ];
-    for (const [ax, ay, bx, by] of edges) {
-      const count = Math.max(
-        1,
-        Math.round(Math.hypot(bx - ax, by - ay) / spacing)
-      );
-      for (let k = 0; k < count; k++) {
-        const t = k / count;
-        add(ax + (bx - ax) * t, ay + (by - ay) * t);
-      }
-    }
-  };
-  outline(inner);
-  for (const rect of grown) {
-    outline(rect);
-  }
-  // 点がきれいな格子に並ぶと外接円の判定が不安定になるので、ほんの少しずらす
-  let seed = 7;
-  const jitter = () => {
-    seed = (seed * 16_807) % 2_147_483_647;
-    return (seed / 2_147_483_647 - 0.5) * 1e-4;
-  };
-  const vertices = points.map((p) => ({
-    x: p.x + jitter(),
-    y: p.y + jitter(),
-  }));
-  const { triangles: all } = delaunaySteps(vertices);
-  const at = (i: number) => vertices[i] ?? { x: 0, y: 0 };
-  const triangles = all.filter(([a, b, c]) => {
-    const pa = at(a);
-    const pb = at(b);
-    const pc = at(c);
-    const cx = (pa.x + pb.x + pc.x) / 3;
-    const cy = (pa.y + pb.y + pc.y) / 3;
-    const area = Math.abs(
-      (pb.x - pa.x) * (pc.y - pa.y) - (pb.y - pa.y) * (pc.x - pa.x)
-    );
-    return area > 1e-6 && !grown.some((rect) => inside(rect, cx, cy));
-  });
-  const edgeOwner = new Map<string, number>();
-  const links: [number, number, number][][] = triangles.map(() => []);
-  for (const [index, triangle] of triangles.entries()) {
-    for (let k = 0; k < 3; k++) {
-      const a = triangle[k] ?? 0;
-      const b = triangle[(k + 1) % 3] ?? 0;
-      const key = a < b ? `${a},${b}` : `${b},${a}`;
-      const other = edgeOwner.get(key);
-      if (other === undefined) {
-        edgeOwner.set(key, index);
-      } else {
-        links[index]?.push([other, a, b]);
-        links[other]?.push([index, a, b]);
-      }
-    }
-  }
-  const centroids = triangles.map(([a, b, c]) => ({
-    x: (at(a).x + at(b).x + at(c).x) / 3,
-    y: (at(a).y + at(b).y + at(c).y) / 3,
-  }));
+  const { vertices, triangles } = triangulate(traceLoops(area, grown));
+  const polygons = mergeConvex(vertices, triangles, merge ? MAX_CORNERS : 3);
   return {
     vertices,
-    triangles,
-    links,
-    centroids,
-    bounds: inner,
+    polygons,
+    links: linkPolygons(vertices, polygons),
+    centroids: polygons.map((ring) => ({
+      x: ring.reduce((sum, i) => sum + at(vertices, i).x, 0) / ring.length,
+      y: ring.reduce((sum, i) => sum + at(vertices, i).y, 0) / ring.length,
+    })),
+    bounds: area,
     obstacles: grown,
   };
 }
 
-const cross = (o: Point2, a: Point2, b: Point2) =>
-  (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-
-/** 点を含む三角形（なければ -1）。 */
-export function locate(mesh: NavMesh, p: Point2) {
-  for (const [index, [a, b, c]] of mesh.triangles.entries()) {
-    const pa = mesh.vertices[a];
-    const pb = mesh.vertices[b];
-    const pc = mesh.vertices[c];
-    if (!pa || !pb || !pc) {
-      continue;
-    }
-    const d1 = cross(pa, pb, p);
-    const d2 = cross(pb, pc, p);
-    const d3 = cross(pc, pa, p);
-    const negative = d1 < -1e-9 || d2 < -1e-9 || d3 < -1e-9;
-    const positive = d1 > 1e-9 || d2 > 1e-9 || d3 > 1e-9;
-    if (!(negative && positive)) {
-      return index;
-    }
-  }
-  return -1;
+/** 点を含む面（なければ -1）。 */
+export function locate({ vertices, polygons }: NavMesh, p: Point2) {
+  return polygons.findIndex((ring) =>
+    ring.every((index, k) => {
+      const next = at(vertices, ring[(k + 1) % ring.length]);
+      return cross(at(vertices, index), next, p) >= -1e-7;
+    })
+  );
 }
 
-/** 三角形をノードとする A*（重心どうしの距離をコストにする）。通る三角形の列を返す。 */
-export function findCorridor(mesh: NavMesh, from: number, to: number) {
-  const n = mesh.triangles.length;
+/** 点にいちばん近い、歩ける面の上の点。 */
+export function nearestPoint(mesh: NavMesh, p: Point2): Point2 {
+  if (locate(mesh, p) >= 0) {
+    return p;
+  }
+  let best = p;
+  let bestDistance = Number.POSITIVE_INFINITY;
+  for (const [polygon, ring] of mesh.polygons.entries()) {
+    const center = mesh.centroids[polygon] ?? p;
+    for (const [k, index] of ring.entries()) {
+      const a = at(mesh.vertices, index);
+      const b = at(mesh.vertices, ring[(k + 1) % ring.length]);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const t = ((p.x - a.x) * dx + (p.y - a.y) * dy) / (dx * dx + dy * dy);
+      const along = Math.min(1, Math.max(0, t));
+      const point = { x: a.x + dx * along, y: a.y + dy * along };
+      const distance = distanceOf(point, p);
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        // ふちの真上だと誤差で外れることがあるので、わずかに面の内側へ寄せる
+        best = {
+          x: point.x + (center.x - point.x) * 1e-4,
+          y: point.y + (center.y - point.y) * 1e-4,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+/**
+ * 面をノードとする A*。境目の辺の中点を通るとみなして、コストを求める（Detour と同じ近似）。
+ * 通る面の列と、調べ終えた面の数を返す。届かなければ列は空。
+ */
+export function findCorridor(mesh: NavMesh, start: Point2, goal: Point2) {
+  const from = locate(mesh, start);
+  const to = locate(mesh, goal);
+  if (from < 0 || to < 0) {
+    return { corridor: [], expanded: 0 };
+  }
+  const n = mesh.polygons.length;
   const g = new Float64Array(n).fill(Number.POSITIVE_INFINITY);
   const parent = new Int32Array(n).fill(-1);
   const closed = new Uint8Array(n);
+  /** 面ごとの、そこへ入った点。 */
+  const entry: Point2[] = mesh.polygons.map(() => start);
   const heap = new MinHeap();
-  const distance = (a: number, b: number) => {
-    const pa = mesh.centroids[a] ?? { x: 0, y: 0 };
-    const pb = mesh.centroids[b] ?? { x: 0, y: 0 };
-    return Math.hypot(pa.x - pb.x, pa.y - pb.y);
-  };
   g[from] = 0;
-  heap.push(from, distance(from, to));
+  heap.push(from, distanceOf(start, goal));
   let expanded = 0;
   while (heap.size > 0) {
     const current = heap.pop();
@@ -192,28 +408,38 @@ export function findCorridor(mesh: NavMesh, from: number, to: number) {
     if (current === to) {
       break;
     }
-    for (const [next] of mesh.links[current] ?? []) {
-      const candidate = (g[current] ?? 0) + distance(current, next);
+    for (const { to: next, a, b } of mesh.links[current] ?? []) {
+      const middle = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const candidate =
+        (g[current] ?? 0) + distanceOf(entry[current] ?? start, middle);
       if (candidate < (g[next] ?? 0)) {
         g[next] = candidate;
         parent[next] = current;
-        heap.push(next, candidate + distance(next, to));
+        entry[next] = middle;
+        heap.push(next, candidate + distanceOf(middle, goal));
       }
     }
   }
   const corridor: number[] = [];
   if (closed[to] === 1) {
-    for (let at = to; at >= 0; at = parent[at] ?? -1) {
-      corridor.push(at);
+    for (let index = to; index >= 0; index = parent[index] ?? -1) {
+      corridor.push(index);
     }
     corridor.reverse();
   }
   return { corridor, expanded };
 }
 
+/** 境目の辺。左右は、進む向きに歩く人から見た左手と右手の端。 */
 export type Portal = { left: Point2; right: Point2 };
 
-/** 通る三角形の列から、境目の辺（ポータル）を進行方向に対して左右をそろえて並べる。 */
+/**
+ * o から a へ向かって立ったとき、b が左手側にあれば正、右手側にあれば負。
+ * 点の y は z 座標で、上から見ると下向きなので、ふつうの外積とは符号が逆になる。
+ */
+const leftness = (o: Point2, a: Point2, b: Point2) => -cross(o, a, b);
+
+/** 通る面の列から、境目の辺（ポータル）を、進む向きに対して左右をそろえて並べる。 */
 export function portalsOf(
   mesh: NavMesh,
   corridor: readonly number[],
@@ -221,29 +447,31 @@ export function portalsOf(
   goal: Point2
 ) {
   const portals: Portal[] = [{ left: start, right: start }];
-  for (let k = 0; k < corridor.length - 1; k++) {
-    const here = corridor[k] ?? 0;
-    const next = corridor[k + 1] ?? 0;
-    const link = mesh.links[here]?.find(([other]) => other === next);
-    if (!link) {
-      continue;
+  for (const [k, here] of corridor.entries()) {
+    const next = corridor[k + 1];
+    const link = mesh.links[here]?.find(({ to }) => to === next);
+    if (link) {
+      const { a, b } = link;
+      // 面の中から辺を見て、左手側にある端を left にする
+      const isLeft = leftness(mesh.centroids[here] ?? NONE, b, a) > 0;
+      portals.push(isLeft ? { left: a, right: b } : { left: b, right: a });
     }
-    const a = mesh.vertices[link[1]] ?? { x: 0, y: 0 };
-    const b = mesh.vertices[link[2]] ?? { x: 0, y: 0 };
-    const c = mesh.centroids[here] ?? { x: 0, y: 0 };
-    // 三角形の中から辺を見て、左手側にある端点を left にする
-    const leftIsA = cross(c, b, a) > 0;
-    portals.push(leftIsA ? { left: a, right: b } : { left: b, right: a });
   }
   portals.push({ left: goal, right: goal });
   return portals;
 }
 
 export type FunnelStep = {
+  /** 調べているポータルの番号（0 は始点、最後はゴール）。 */
+  portal: number;
   apex: Point2;
   left: Point2;
   right: Point2;
-  portal: number;
+  /** 左右の線を、このポータルの端まで狭めたか。 */
+  moved: { left: boolean; right: boolean };
+  /** 反対側の線に越えられて、曲がり角になった側。 */
+  corner: "left" | "right" | null;
+  /** ここまでに決まった経路。 */
   path: Point2[];
 };
 
@@ -252,155 +480,167 @@ const same = (a: Point2, b: Point2) =>
 
 /**
  * ファネル法（Simple Stupid Funnel Algorithm, Mononen）。
- * 頂点（apex）から左右の境界を張り、ポータルを 1 つずつ見て漏斗を狭めていく。
- * 片側が反対側を越えたら、越えられた側の点を曲がり角として経路に加え、そこから探し直す。
+ * 頂点（apex）から左右の線を張り、ポータルを 1 つずつ見て漏斗を狭めていく。
+ * 片側の線が反対側の線を越えたら、越えられた側の端を曲がり角として経路に加え、そこから探し直す。
  */
-export function funnel(portals: readonly Portal[]) {
+export function funnel(portals: readonly Portal[]): {
+  path: Point2[];
+  steps: FunnelStep[];
+} {
   const [first] = portals;
-  if (!first) {
-    return { path: [] as Point2[], steps: [] as FunnelStep[] };
-  }
+  const last = portals.at(-1);
+  return first && last
+    ? pullString(portals, first, last)
+    : { path: [], steps: [] };
+}
+
+/** ファネル法の本体。first と last は、出発点とゴール（左右の端が同じ点のポータル）。 */
+function pullString(portals: readonly Portal[], first: Portal, last: Portal) {
   const path: Point2[] = [first.left];
   const steps: FunnelStep[] = [];
-  const { apex, left, right } = tightenFunnel(portals, first, path, steps);
-  const last = portals.at(-1);
-  if (last && !same(path.at(-1) ?? last.left, last.left)) {
+  let apex = first.left;
+  let { left, right } = first;
+  let leftIndex = 0;
+  let rightIndex = 0;
+  const record = (
+    portal: number,
+    moved: FunnelStep["moved"],
+    corner: FunnelStep["corner"]
+  ) =>
+    steps.push({ portal, apex, left, right, moved, corner, path: [...path] });
+  /** 角を新しい頂点にする。返すのは、調べ直しを始めるポータルの番号。 */
+  const turnAt = (side: "left" | "right", portal: number) => {
+    const corner = side === "left" ? left : right;
+    const index = side === "left" ? leftIndex : rightIndex;
+    const isNew = !same(corner, apex);
+    apex = corner;
+    left = corner;
+    right = corner;
+    leftIndex = index;
+    rightIndex = index;
+    if (isNew) {
+      path.push(corner);
+      record(portal, { left: false, right: false }, side);
+    }
+    return index;
+  };
+
+  for (let i = 1; i < portals.length; i++) {
+    const portal: Portal = portals[i] ?? last;
+    const rightNarrows = leftness(apex, right, portal.right) >= 0;
+    const leftNarrows = leftness(apex, left, portal.left) <= 0;
+    if (portal === last && rightNarrows && leftNarrows) {
+      // ゴールが漏斗の中にあるので、頂点からまっすぐ行ける
+      break;
+    }
+    if (
+      rightNarrows &&
+      !same(apex, right) &&
+      leftness(apex, left, portal.right) >= 0
+    ) {
+      i = turnAt("left", i);
+      continue;
+    }
+    if (rightNarrows) {
+      ({ right } = portal);
+      rightIndex = i;
+    }
+    if (
+      leftNarrows &&
+      !same(apex, left) &&
+      leftness(apex, right, portal.left) <= 0
+    ) {
+      i = turnAt("right", i);
+      continue;
+    }
+    if (leftNarrows) {
+      ({ left } = portal);
+      leftIndex = i;
+    }
+    record(i, { left: leftNarrows, right: rightNarrows }, null);
+  }
+  if (!same(path.at(-1) ?? apex, last.left)) {
     path.push(last.left);
   }
-  steps.push({
-    apex,
-    left,
-    right,
-    portal: portals.length - 1,
-    path: [...path],
-  });
+  record(portals.length - 1, { left: false, right: false }, null);
   return { path, steps };
 }
 
 export const toVector = (p: Point2, y = 0) => new Vector3(p.x, y, p.y);
 
-function tightenFunnel(
-  portals: readonly Portal[],
-  first: Portal,
-  path: Point2[],
-  steps: FunnelStep[]
-) {
-  let apex = first.left;
-  let { left, right } = first;
-  let apexIndex = 0;
-  let leftIndex = 0;
-  let rightIndex = 0;
-  const record = (portal: number) =>
-    steps.push({ apex, left, right, portal, path: [...path] });
+/** 折れ線の長さ。 */
+export const pathLength = (points: readonly Point2[]) =>
+  points.reduce(
+    (total, point, index) =>
+      total + (index > 0 ? distanceOf(at(points, index - 1), point) : 0),
+    0
+  );
 
-  for (let i = 1; i < portals.length; i++) {
-    const portal = portals[i];
-    if (!portal) {
-      continue;
-    }
-    // 右側の境界を内側へ狭められるか
-    if (cross(apex, right, portal.right) >= 0) {
-      if (same(apex, right) || cross(apex, left, portal.right) < 0) {
-        ({ right } = portal);
-        rightIndex = i;
-      } else {
-        // 右が左を越えた：左の点が曲がり角
-        path.push(left);
-        apex = left;
-        apexIndex = leftIndex;
-        right = apex;
-        leftIndex = apexIndex;
-        rightIndex = apexIndex;
-        record(i);
-        i = apexIndex;
-        continue;
-      }
-    }
-    // 左側の境界を内側へ狭められるか
-    if (cross(apex, left, portal.left) <= 0) {
-      if (same(apex, left) || cross(apex, right, portal.left) > 0) {
-        ({ left } = portal);
-        leftIndex = i;
-      } else {
-        path.push(right);
-        apex = right;
-        apexIndex = rightIndex;
-        left = apex;
-        leftIndex = apexIndex;
-        rightIndex = apexIndex;
-        record(i);
-        i = apexIndex;
-        continue;
-      }
-    }
-    record(i);
-  }
-  return { apex, right, left };
-}
-
-/** ナビメッシュの三角形（色分けできる）と、辺の線。 */
-export function navMeshView(mesh: NavMesh, y = 0.02) {
+/** ナビメッシュの面（色分けできる）と、辺の線。 */
+export function navMeshView(mesh: NavMesh, y = 0.015) {
+  const { vertices, polygons } = mesh;
   const group = new Group();
-  const geometry = new BufferGeometry();
-  const positions = new Float32Array(mesh.triangles.length * 9);
-  const colors = new Float32Array(mesh.triangles.length * 9);
-  for (const [index, triangle] of mesh.triangles.entries()) {
-    for (let k = 0; k < 3; k++) {
-      const p = mesh.vertices[triangle[k] ?? 0] ?? { x: 0, y: 0 };
-      positions.set([p.x, y, p.y], index * 9 + k * 3);
+  // 凸なので、最初の頂点から扇形に三角形へ分けて塗れる
+  const owners: number[] = [];
+  const points: Vector3[] = [];
+  for (const [polygon, ring] of polygons.entries()) {
+    for (let k = 1; k < ring.length - 1; k++) {
+      for (const index of [ring[0], ring[k + 1], ring[k]]) {
+        points.push(toVector(at(vertices, index), y));
+        owners.push(polygon);
+      }
     }
   }
-  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  const geometry = new BufferGeometry().setFromPoints(points);
+  const colors = new Float32Array(points.length * 3);
   geometry.setAttribute("color", new BufferAttribute(colors, 3));
   geometry.computeVertexNormals();
-  const fill = new Mesh(
-    geometry,
-    new MeshStandardMaterial({
-      vertexColors: true,
-      roughness: 0.9,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      side: DoubleSide,
-    })
-  );
+  const material = new MeshStandardMaterial({
+    vertexColors: true,
+    roughness: 0.95,
+    side: DoubleSide,
+  });
+  const fill = new Mesh(geometry, material);
   fill.receiveShadow = true;
-  const lines: Vector3[] = [];
-  for (const [a, b, c] of mesh.triangles) {
-    for (const [p, q] of [
-      [a, b],
-      [b, c],
-      [c, a],
-    ] as const) {
-      const pp = mesh.vertices[p] ?? { x: 0, y: 0 };
-      const qq = mesh.vertices[q] ?? { x: 0, y: 0 };
-      lines.push(toVector(pp, y + 0.01), toVector(qq, y + 0.01));
+  const edges = edgeTable(polygons);
+  const borders: Vector3[] = [];
+  const portals: Vector3[] = [];
+  for (const key of edges.keys()) {
+    const [a = 0, b = 0] = key.split(",").map(Number);
+    const ends = [
+      toVector(at(vertices, a), y + 0.006),
+      toVector(at(vertices, b), y + 0.006),
+    ];
+    if (!edges.has(`${b},${a}`)) {
+      borders.push(...ends);
+    } else if (a < b) {
+      portals.push(...ends);
     }
   }
-  const wire = segments(lines, "#9fd3ff", { width: 1, opacity: 0.35 });
-  group.add(fill, wire);
+  group.add(
+    fill,
+    segments(portals, palette.ink, { width: 1.2, opacity: 0.35 }),
+    segments(borders, palette.ink, { width: 2, opacity: 0.75 })
+  );
   const color = new Color();
-  const tint = (index: number, value: ColorRepresentation) => {
+  const tint = (polygon: number, value: ColorRepresentation) => {
     color.set(value);
-    for (let k = 0; k < 3; k++) {
-      colors.set([color.r, color.g, color.b], index * 9 + k * 3);
+    for (const [index, owner] of owners.entries()) {
+      if (owner === polygon) {
+        color.toArray(colors, index * 3);
+      }
     }
   };
   const commit = () => {
-    const attribute = geometry.getAttribute("color");
-    attribute.needsUpdate = true;
+    geometry.getAttribute("color").needsUpdate = true;
   };
-  const dispose = () => {
-    geometry.dispose();
-    fill.material.dispose();
-  };
-  return Object.assign(group, { tint, commit, dispose, wire, fill });
+  return Object.assign(group, { tint, commit });
 }
 
 /** 障害物の箱（元の大きさ）。 */
-export function obstacleBoxes(obstacles: readonly Rect[], height = 0.8) {
+export function obstacleBoxes(obstacles: readonly Rect[], height = 0.6) {
   const group = new Group();
-  const material = standard("#6b7688", { roughness: 0.75 });
+  const material = standard("#8c857a", { roughness: 0.85 });
   for (const rect of obstacles) {
     const box = new Mesh(
       new BoxGeometry(rect.x1 - rect.x0, height, rect.y1 - rect.y0),
@@ -418,13 +658,15 @@ export function obstacleBoxes(obstacles: readonly Rect[], height = 0.8) {
   return group;
 }
 
-/** ナビメッシュのデモで共通に使う地図。 */
+/** ナビメッシュのデモで共通に使う地図。中央の壁に、幅の違う 3 つの通り道がある。 */
 export const NAV_BOUNDS: Rect = { x0: -7, y0: -4.5, x1: 7, y1: 4.5 };
 export const NAV_OBSTACLES: readonly Rect[] = [
-  { x0: -5, y0: -3, x1: -3.5, y1: 1.5 },
-  { x0: -2, y0: -1, x1: 2, y1: 0 },
-  { x0: -2, y0: 1.5, x1: -0.5, y1: 4.5 },
-  { x0: 3, y0: -4.5, x1: 4, y1: 1 },
-  { x0: 4.5, y0: 2, x1: 6.5, y1: 3 },
-  { x0: 0.5, y0: 2, x1: 2, y1: 3.2 },
+  { x0: -0.5, y0: -2.7, x1: 0.5, y1: -0.3 },
+  { x0: -0.5, y0: 0.4, x1: 0.5, y1: 2 },
+  { x0: -0.5, y0: 3.1, x1: 0.5, y1: 4.5 },
+  { x0: -5, y0: -2.9, x1: -3.4, y1: 0.6 },
+  { x0: -4.4, y0: 2, x1: -2, y1: 3 },
+  { x0: 2, y0: -1.8, x1: 4.6, y1: -0.7 },
+  { x0: 2.6, y0: 1.2, x1: 3.6, y1: 3.2 },
+  { x0: 4.9, y0: 2, x1: 6, y1: 3 },
 ];

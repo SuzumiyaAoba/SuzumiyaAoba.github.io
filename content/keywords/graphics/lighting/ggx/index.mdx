@@ -4,16 +4,32 @@ related:
   - lighting/anisotropic-reflection
   - sampling/importance-sampling
   - lighting/image-based-lighting
+sources:
+  - title: "Microfacet Models for Refraction through Rough Surfaces"
+    by: "Bruce Walter, Stephen R. Marschner, Hongsong Li, Kenneth E. Torrance (2007)"
+    url: "https://www.cs.cornell.edu/~srm/publications/EGSR07-btdf.pdf"
+  - title: "Understanding the Masking-Shadowing Function in Microfacet-Based BRDFs"
+    by: "Eric Heitz (2014)"
+    url: "https://jcgt.org/published/0003/02/03/paper.pdf"
+  - title: "Physically Based Shading at Disney"
+    by: "Brent Burley (2012)"
+    url: "https://media.disneyanimation.com/uploads/production/publication_asset/48/asset/s2012_pbs_disney_brdf_notes_v3.pdf"
 ---
 
 ## ひとことで
 
-表面を顕微鏡で見ると、目に見えないほど小さな平らな面（**微小面**）が、いろいろな向きに傾いて並んでいると考えられます。**GGX**（Trowbridge–Reitz 分布）は、その微小面の法線が「どの向きにどれくらいの割合で向いているか」を表す**法線分布関数**です。粗さのパラメーター 1 つで、鏡のような表面からざらざらの表面まで表せ、しかも中心が鋭く周りに長い裾を持つので、現実の素材のハイライトによく合います。現代のゲームエンジンの標準的な鏡面反射モデルです。
+表面を顕微鏡で見ると、目に見えないほど小さな平らな面（**微小面**）が、いろいろな向きに傾いて並んでいると考えられます。**GGX**（Trowbridge–Reitz 分布）は、その微小面の法線が「どの向きにどれくらいの割合で向いているか」を表す**法線分布関数**です。粗さのパラメーター 1 つで、鏡のような表面からざらざらの表面まで表せます。中心が鋭く、周りに長い裾を持つので、現実の素材のハイライトに近く、多くのゲームエンジンの標準マテリアルに使われています。
+
+## デモで試すこと
+
+1. 左は微小面の集まりです。「粗さ」を上げると、小さな鏡の向きがばらばらになり、反射した光の向き（水色の線）が広い範囲に散らばります。
+2. 右の 2 つの球は、同じ光と粗さで、分布だけが違います。GGX の球では、ハイライトの周りに薄いにじみが広がります。「GGX と比べる分布」で、相手を Beckmann と Blinn-Phong に切り替えられます。
+3. グラフは、法線からずれた角度ごとの分布の値（対数目盛）です。GGX は裾が長く、角度が大きいところでも値がゆっくり下がります。粗さ 0.4 では、30° ずれた向きの値が中心の約 1% 残ります。Beckmann ではほぼ 0 です。
 
 ## ゲームでの使いどころ
 
 - **PBR マテリアルの鏡面反射**：Unreal Engine、Unity、Frostbite、three.js などの標準マテリアルの $D$ 項。
-- **ハイライトの見た目**：濡れた路面、車の塗装、磨かれた金属、プラスチック。GGX の長い裾が、光源の周りのにじみ（グロー）を自然に作ります。
+- **ハイライトの見た目**：濡れた路面、車の塗装、磨かれた金属、プラスチック。GGX の長い裾が、ハイライトの周りのにじみになる。
 - **環境マップのぼかし**：[環境マップ照明](/keywords/graphics/lighting/image-based-lighting/)で、粗さごとにぼかした環境マップを事前計算するときにも、GGX 分布で方向を選びます（[重要度サンプリング](/keywords/world/sampling/importance-sampling/)）。
 
 ## しくみ
@@ -31,11 +47,11 @@ $$
 
 **他の分布との違い**
 
-| 分布        | 特徴                                                     |
-| ----------- | -------------------------------------------------------- |
-| Blinn-Phong | 古くからの近似。ハイライトの裾が短く、プラスチックっぽい |
-| Beckmann    | 物理的な根拠がある分布。裾は GGX より短い                |
-| GGX         | 中心が鋭く、裾が長い。実測した素材によく合う             |
+| 分布        | 特徴                                                  |
+| ----------- | ----------------------------------------------------- |
+| Blinn-Phong | 余弦の累乗で表す、古くからの近似。裾が短い            |
+| Beckmann    | 表面の高さのばらつきから導いた分布。裾は GGX より短い |
+| GGX         | 中心が鋭く、裾が長い。実測した素材のハイライトに近い  |
 
 $D$ だけでは反射モデルにならず、実際には幾何減衰 $G$（微小面同士の影）と[フレネル](/keywords/graphics/lighting/fresnel/) $F$ を組み合わせて使います（[PBR・BRDF](/keywords/graphics/lighting/physically-based-rendering/)）。
 
@@ -48,23 +64,22 @@ float D_GGX(float NoH, float roughness) {
   float d = NoH * NoH * (a2 - 1.0) + 1.0;
   return a2 / (PI * d * d);
 }
-// GGX 分布に従う微小面の法線を選ぶ（重要度サンプリング）
-float theta = atan(a * sqrt(u1 / (1.0 - u1)));
-float phi = 2.0 * PI * u2;
+
+// GGX 分布に従う微小面の法線を選ぶ（重要度サンプリング）。u は 0〜1 の乱数 2 つ
+vec3 sampleGGX(vec2 u, float roughness) {
+  float a = roughness * roughness;
+  float theta = atan(a * sqrt(u.x / (1.0 - u.x))); // 表面の法線（z 軸）からの角度
+  float phi = 2.0 * PI * u.y;
+  return vec3(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta));
+}
 ```
 
 - **粗さの下限**：$\alpha$ が 0 に近いと分母が 0 に近づき、ハイライトが 1 画素の点になってちらつきます。0.02〜0.05 程度の下限を設けるのが一般的です。
-- **幾何減衰との組み合わせ**：GGX には、同じ分布から導かれる Smith の幾何減衰（高さ相関版）を組み合わせるのが正確です。
+- **幾何減衰との組み合わせ**：幾何減衰には、同じ GGX 分布から導いた Smith の式を使います。光と視線の高さの相関まで入れた版のほうが正確です。
 - **異方性への拡張**：$\alpha$ を方向ごとに $\alpha_x, \alpha_y$ と分けると、[異方性反射](/keywords/graphics/lighting/anisotropic-reflection/)になります。
 
 ## つまずきやすい点
 
 - **粗さの定義の違い**：エンジンやツールによって、「粗さ」をそのまま $\alpha$ にするか、2 乗するかが違うことがあります。ツール間で素材を移すと見た目が変わる原因になります。
 - **小さなハイライトのエイリアシング**：粗さの低い面に細かい法線マップを組み合わせると、ハイライトがちらつきます（鏡面エイリアシング）。法線のばらつきに応じて粗さを上げる対策（Toksvig など）があります。
-- **エネルギーの損失**：粗い表面では、微小面間の多重反射が無視されるため、少し暗くなります。高品質なレンダラーでは補正項を足します。
-
-## デモで試すこと
-
-1. 左の「微小面の集まり」で粗さを上げると、小さな鏡の向きがばらばらになり、反射した光の向き（水色の線）が広い範囲に散らばります。
-2. 右下のグラフは、法線からずれた角度ごとの分布の値（対数目盛）です。GGX は Beckmann や Blinn-Phong よりも、角度が大きいところで値がゆっくり下がる「長い裾」を持っています。
-3. 右の球で分布関数を切り替えると、GGX ではハイライトの周りにうっすらとにじみが広がり、他の分布ではハイライトの縁がくっきり切れるのが分かります。
+- **エネルギーの損失**：微小面どうしの間で 2 回以上反射した光を無視するので、粗い金属ほど暗くなります。気になる場合は補正項を足します。

@@ -88,6 +88,69 @@ export function cookTorrance(
   );
 }
 
+/** 反射率を積分するときの標本数（縦横それぞれ）。 */
+const ALBEDO_SAMPLES = 24;
+
+/**
+ * 入射した光のうち、鏡面と拡散を合わせて何割が返るか（反射率を半球で積分した値）。
+ * 鏡面は GGX、拡散は余弦に比例した向きを選んで平均する。
+ */
+export function reflectedFraction(
+  cosL: number,
+  options: {
+    roughness: number;
+    metalness: number;
+    albedo: number;
+    diffuse?: boolean;
+    specular?: boolean;
+  }
+) {
+  const alpha = Math.max(options.roughness * options.roughness, 1e-3);
+  const f0 =
+    options.metalness * options.albedo + (1 - options.metalness) * 0.04;
+  const light = new Vector3(
+    Math.sqrt(Math.max(0, 1 - cosL * cosL)),
+    Math.max(cosL, 1e-3),
+    0
+  );
+  const half = new Vector3();
+  const out = new Vector3();
+  let specular = 0;
+  let diffuse = 0;
+  for (let i = 0; i < ALBEDO_SAMPLES; i++) {
+    for (let j = 0; j < ALBEDO_SAMPLES; j++) {
+      const u = (i + 0.5) / ALBEDO_SAMPLES;
+      const phi = ((j + 0.5) / ALBEDO_SAMPLES) * Math.PI * 2;
+      const theta = Math.atan(alpha * Math.sqrt(u / (1 - u)));
+      half.setFromSphericalCoords(1, theta, phi);
+      const cosLH = Math.max(light.dot(half), 0);
+      out
+        .copy(half)
+        .multiplyScalar(2 * cosLH)
+        .sub(light);
+      if (out.y > 0) {
+        specular +=
+          (smithG(light.y, out.y, options.roughness) *
+            schlick(cosLH, f0) *
+            cosLH) /
+          (half.y * light.y);
+      }
+      out.setFromSphericalCoords(1, Math.asin(Math.sqrt(u)), phi);
+      half.copy(out).add(light).normalize();
+      diffuse +=
+        (1 - schlick(light.dot(half), f0)) *
+        (1 - options.metalness) *
+        options.albedo;
+    }
+  }
+  const count = ALBEDO_SAMPLES * ALBEDO_SAMPLES;
+  return (
+    ((options.specular === false ? 0 : specular) +
+      (options.diffuse === false ? 0 : diffuse)) /
+    count
+  );
+}
+
 /**
  * 反射分布（ローブ）を半球の変形で表す立体。
  * update(value) に出射方向 → 値の関数を渡すと、各方向の半径をその値に合わせる。

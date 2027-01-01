@@ -5,14 +5,19 @@ import {
   SphereGeometry,
   Vector3,
 } from "three";
-import { palette, polyline, standard } from "../../kit";
-import { applyTwoBone, BODY, mannequin } from "../../mannequin";
+import { ANKLE_HEIGHT } from "../../gait";
+import { clamp, palette, polyline, standard } from "../../kit";
+import { applyTwoBone, BODY, levelFoot, mannequin } from "../../mannequin";
 import type { DemoModule } from "../../types";
 import { handle } from "../../widgets";
 
+/** 踏み台の上面の高さ。 */
+const STEP_HEIGHT = 0.25;
+const ARM = BODY.upperArm + BODY.forearm;
+
 export const demo: DemoModule = {
-  alt: "手足の先を目標の位置へ合わせる 2 ボーン IK のデモ。肩から手までを「上腕と前腕の 2 本の骨」とみなし、三角形の 3 辺（上腕・前腕・肩から目標までの距離）から、余弦定理で肘の角度を一度に求める。黄色い球をドラッグすると右手が、青い球をドラッグすると左足が追いかける。届かない所に目標を置くと、腕はまっすぐ伸びて目標の方を指す。",
-  camera: { position: [2.2, 1.6, 2.8], target: [0, 1, 0] },
+  alt: "手足の先を目標の位置へ合わせる 2 ボーン IK のデモ。肩から手までを上腕と前腕の 2 本の骨とみなし、三角形の 3 辺（上腕・前腕・肩から目標までの距離）から、余弦定理で肘の角度を求める。黄色い球をドラッグすると右手が、青い球をドラッグすると左足が追いかける。届かない所に目標を置くと、腕はまっすぐ伸びて目標の方を指す。",
+  camera: { position: [-1.9, 1.5, 3.1], target: [0, 0.98, 0.1], fov: 34 },
   controls: [
     {
       type: "range",
@@ -31,41 +36,50 @@ export const demo: DemoModule = {
   legend: [
     { color: palette.amber, label: "右手の目標（ドラッグ）" },
     { color: palette.sky, label: "左足の目標（ドラッグ）" },
-    { color: palette.coral, label: "上腕・前腕・目標までの距離の三角形" },
+    {
+      color: palette.coral,
+      label: "上腕・前腕・目標までの距離の三角形",
+      when: [{ key: "triangle", is: [true] }],
+    },
   ],
-  hint: "黄色と青の球をドラッグしてください。",
+  hint: "黄色と青の球をドラッグできます。",
   setup(context) {
     const { scene, params } = context;
-    const man = mannequin();
+    const man = mannequin({ accent: "#3a7fc4" });
     scene.add(man.root);
     const step = new Mesh(
-      new BoxGeometry(0.6, 0.25, 0.6),
-      standard("#4a5568", { roughness: 0.7 })
+      new BoxGeometry(0.5, STEP_HEIGHT, 0.5),
+      standard("#5a534a", { roughness: 0.8 })
     );
-    step.position.set(0.25, 0.125, 0.45);
+    step.position.set(0.24, STEP_HEIGHT / 2, 0.42);
     step.receiveShadow = true;
     step.castShadow = true;
     scene.add(step);
 
     const handTarget = handle(palette.amber, 0.06);
-    handTarget.position.set(-0.45, 1.35, 0.45);
-    const footTarget = handle(palette.sky, 0.06);
-    footTarget.position.set(0.2, 0.3, 0.4);
+    handTarget.position.set(-0.55, 1.28, 0.36);
+    // 足の目標は、つま先の少し先に置く
+    const footTarget = handle(palette.sky, 0.05);
+    footTarget.position.set(0.2, STEP_HEIGHT + 0.05, 0.6);
     scene.add(handTarget, footTarget);
-    context.draggable(handTarget, { normal: [0, 0, 1], origin: [0, 0, 0.45] });
+    context.draggable(handTarget, {
+      normal: [0, 0, 1],
+      origin: [0, 0, 0.36],
+      clamp: (p) => p.set(clamp(p.x, -1.1, 0.5), clamp(p.y, 0.4, 2), p.z),
+    });
     context.draggable(footTarget, {
       normal: [0, 0, 1],
-      origin: [0, 0, 0.4],
+      origin: [0, 0, 0.6],
       clamp: (p) =>
         p.set(
-          Math.max(-0.2, Math.min(0.7, p.x)),
-          Math.max(0.05, Math.min(0.9, p.y)),
+          clamp(p.x, -0.05, 0.5),
+          clamp(p.y, (p.x > 0 ? STEP_HEIGHT : 0) + 0.05, 0.95),
           p.z
         ),
     });
 
     const reachSphere = new Mesh(
-      new SphereGeometry(BODY.upperArm + BODY.forearm, 32, 20),
+      new SphereGeometry(ARM, 32, 20),
       new MeshBasicMaterial({
         color: palette.amber,
         wireframe: true,
@@ -76,6 +90,11 @@ export const demo: DemoModule = {
     scene.add(reachSphere);
     const triangle = polyline([], palette.coral, { width: 2.5 });
     const legTriangle = polyline([], palette.coral, { width: 2.5 });
+    for (const line of [triangle, legTriangle]) {
+      // 腕や脚の内側を通る線なので、手前に重ねて描く
+      line.material.depthTest = false;
+      line.renderOrder = 5;
+    }
     scene.add(triangle, legTriangle);
     const shoulderWorld = new Vector3();
     const pole = new Vector3();
@@ -111,12 +130,14 @@ export const demo: DemoModule = {
         const leg = applyTwoBone(
           man.upperLeg.L,
           man.lowerLeg.L,
-          footTarget.position.clone().add(new Vector3(0, 0.06, 0)),
+          footTarget.position
+            .clone()
+            .add(new Vector3(0, ANKLE_HEIGHT - 0.05, -0.24)),
           knee,
           BODY.upperLeg,
           BODY.lowerLeg
         );
-        man.foot.L.rotation.x = 0;
+        levelFoot(man.foot.L);
 
         reachSphere.position.copy(shoulderWorld);
         reachSphere.visible = params["reach"] === true;
@@ -133,12 +154,12 @@ export const demo: DemoModule = {
         context.readout("肘の角度", `${elbow.toFixed(0)}°`);
         context.readout(
           "目標までの距離",
-          `${handTarget.position.distanceTo(shoulderWorld).toFixed(2)} / ${(BODY.upperArm + BODY.forearm).toFixed(2)} m`
+          `${handTarget.position.distanceTo(shoulderWorld).toFixed(2)} m（腕の長さ ${ARM.toFixed(2)} m）`
         );
         context.caption(
           arm.reached
-            ? "肩・肘・手の三角形の 3 辺の長さ（上腕、前腕、肩から目標まで）が分かれば、余弦定理で肘の角度が一度に決まる。反復がいらないので、手足の IK はほとんどこの方法で解く。"
-            : "目標が届く範囲（黄色の球）の外にあるので、腕をまっすぐ伸ばして目標の方を指している。"
+            ? "上腕・前腕・肩から目標までの 3 辺の長さが分かれば、余弦定理で肘の角度が決まる。反復計算は要らない。"
+            : "目標が腕の長さより遠いので、腕をまっすぐ伸ばして目標の方を指している。"
         );
       },
     };

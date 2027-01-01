@@ -4,18 +4,38 @@ related:
   - curves/easing
   - noise/value-noise
   - materials/dissolve
+sources:
+  - title: "Smoothstep"
+    by: "Wikipedia"
+    url: "https://en.wikipedia.org/wiki/Smoothstep"
+  - title: "Smoothstep functions"
+    by: "Inigo Quilez"
+    url: "https://iquilezles.org/articles/smoothsteps/"
+  - title: "Landscape Brushes in Unreal Engine"
+    by: "Epic Games"
+    url: "https://dev.epicgames.com/documentation/en-us/unreal-engine/landscape-brushes-in-unreal-engine"
+  - title: "smoothstep"
+    by: "OpenGL 4 Reference Pages"
+    url: "https://registry.khronos.org/OpenGL-Refpages/gl4/html/smoothstep.xhtml"
 ---
 
 ## ひとことで
 
-0 から 1 への変化を、**両端で傾きが 0 になる S 字カーブ**でつなぐ関数です。境界を柔らかくぼかしたり、動きの開始と停止を穏やかにしたりする、シェーダーとゲームプログラミングの定番部品です。さらに滑らかな 5 次版を **smootherstep** と呼びます。
+0 から 1 への変化を、**両端で傾きが 0 になる S 字カーブ**でつなぐ関数です。境界を柔らかくぼかすときや、動きの開始と停止を穏やかにするときに使います。加速度まで滑らかにつなぐ 5 次版を **smootherstep** と呼びます。
+
+## デモで試すこと
+
+1. 左の 3 台の昇降機に乗った人の、ひざを見比べてください。ひざの曲がりは、床の速さの変化から計算しています（見やすいように大きくしてあります）。線形（赤）は床が急に動き出して急に止まるので、大きく沈んだり浮いたりします。smoothstep と smootherstep では、小さな揺れで済みます。
+2. 右は、地形ブラシで盛り上げた丘の断面です。ブラシの中心からの距離に関数をかけて、高さを決めています。「地形ブラシに使う関数」を線形にすると、丘の肩とふもとに角が出ます。
+3. 「edge0（内側の境界）」と「edge1（外側の境界）」を近づけると斜面が急になり、離すとなだらかになります。
 
 ## ゲームでの使いどころ
 
-- **柔らかい境界**：スポットライトの縁、[ディゾルブ](/keywords/graphics/materials/dissolve/)の焼けた縁、霧の開始距離、選択範囲のハイライト。境界を `smoothstep(edge0, edge1, x)` でぼかすのはシェーダーの常套句です。
-- **フェードイン・アウト**：UI、音量、画面遷移。線形だと始まりと終わりが唐突に感じられます。
-- **移動の加減速**：エレベーター、ドア、カメラの移動。デモ左の昇降機のように、端でふわっと止まります。
-- **ノイズの補間**：[値ノイズ](/keywords/graphics/noise/value-noise/)やパーリンノイズで、格子の間をつなぐ重みとして使います。
+- **柔らかい境界**：スポットライトの縁、[ディゾルブ](/keywords/graphics/materials/dissolve/)の焼けた縁、霧の開始距離、選択範囲のハイライト。シェーダーでは `smoothstep(edge0, edge1, x)` の 1 行で書ける。
+- **地形ブラシの減衰**：Unreal Engine の地形ブラシでは、縁の下がり方を、角の残る Linear や角を丸めた Smooth などから選べる。
+- **フェードイン・アウト**：UI、音量、画面遷移。線形だと、始まりと終わりが唐突に感じられる。
+- **移動の加減速**：エレベーター、ドア、カメラの移動。デモの昇降機のように、端に近づくほど遅くなって止まる。
+- **ノイズの補間**：[値ノイズ](/keywords/graphics/noise/value-noise/)やパーリンノイズで、格子の間をつなぐ重みとして使う。
 
 ## しくみ
 
@@ -29,7 +49,7 @@ $$
 f(0) = 0,\quad f(1) = 1,\quad f'(0) = 0,\quad f'(1) = 0
 $$
 
-両端で傾き（速度）が 0 なので、動き出しと停止が穏やかになります。ただし 2 階微分（加速度）は両端で $\pm 6$ と 0 にならないため、動き出しの瞬間に加速度が跳ねます。これも 0 にしたのが Ken Perlin の **smootherstep** です。
+両端で傾き（速度）が 0 なので、動き出しと停止が穏やかになります。ただし、2 階微分（加速度）は両端で 0 にならず、始まりでは $6$、終わりでは $-6$ です。動き出す瞬間と止まる瞬間に、加速度が跳びます。これも 0 にしたのが Ken Perlin の **smootherstep** です。
 
 $$
 \text{smootherstep}(t) = 6t^5 - 15t^4 + 10t^3
@@ -60,11 +80,5 @@ float smootherstep(float e0, float e1, float x) {
 ## つまずきやすい点
 
 - **境界の位置がずれる**：`smoothstep(e0, e1, x)` の 0.5 の位置は $(e_0 + e_1)/2$ です。「半径 r の円を幅 w でぼかす」なら `smoothstep(r - w, r + w, d)` のように中心をそろえます。
-- **動きの時間が延びて見える**：同じ所要時間でも、両端が遅いぶん中央は線形の 1.5 倍の速さになります。移動量が大きいと中央が速すぎると感じることがあります。
-- **繰り返し適用**：`smoothstep(smoothstep(t))` のように重ねると、さらにメリハリの強い S 字になります。意図的な効果として使うこともあります。
-
-## デモで試すこと
-
-1. 左の 3 台の昇降機を見比べてください。線形（赤）は上下端でガクッと止まり、smoothstep 系はふわっと止まります。
-2. 右の柱は、動く光の輪からの距離に関数をかけて高さを決めています。「右の柱に使う関数」を線形にすると、盛り上がりの縁が角ばった円錐になります。
-3. edge0 と edge1 を近づけると境界が鋭く、離すとなだらかになります。
+- **中央が速くなる**：同じ所要時間でも、両端が遅いぶん中央は線形の 1.5 倍の速さになります（smootherstep では 1.875 倍）。移動量が大きいと、中央が速すぎると感じることがあります。
+- **重ねて使う**：`smoothstep(0, 1, smoothstep(0, 1, t))` のように重ねると、中央がさらに急な S 字になります。境界をくっきりさせたいときに使うこともあります。

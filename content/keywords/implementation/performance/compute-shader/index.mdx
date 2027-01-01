@@ -4,61 +4,85 @@ related:
   - performance/parallel-prefix-sum
   - performance/structure-of-arrays
   - fluids/stable-fluids
+sources:
+  - title: "WebGPU Compute Shader Basics"
+    by: "WebGPU Fundamentals"
+    url: "https://webgpufundamentals.org/webgpu/lessons/webgpu-compute-shaders.html"
+  - title: "WebGPU Compute Shaders - Image Histogram"
+    by: "WebGPU Fundamentals"
+    url: "https://webgpufundamentals.org/webgpu/lessons/webgpu-compute-shaders-histogram.html"
+  - title: "Choosing your particle system solution"
+    by: "Unity"
+    url: "https://docs.unity.com/en-us/engine/current/manual/visual-effects/particle-systems/choosing-your-particle-system"
 ---
 
 ## ひとことで
 
-GPU の何千もの演算器を、**画面を描くためではなく、一般の計算のために使う**シェーダーです。粒子 1 個ごとの位置の更新、流体の格子 1 マスごとの計算のように、「同じ処理を大量のデータに独立して行う」仕事は、GPU で一斉に計算すると CPU よりけた違いに速くなります。計算の結果は GPU のメモリに残るので、そのまま描画に使えるのも利点です。
+GPU の多数の演算器を、**絵を描くためではなく、一般の計算に使う**ためのシェーダーです。粒子 1 個ごとの位置の更新や、流体の格子 1 マスごとの計算のように、同じ処理を大量のデータに対して独立に行う仕事に向いています。結果は GPU のメモリに残るので、CPU へ戻さずに、そのまま描画に使えます。
+
+## デモで試すこと
+
+1. 「GPU（並列）」では、65,536 個の粒子が渦に乗って流れます。CPU は計算と描画を命じるだけなので、CPU の時間は 0.2 ms ほどです。
+2. 「CPU（1 個ずつ）」にすると、同じ計算を JavaScript で 1 個ずつ行い、結果を GPU へ送ります。Apple M2 の Chrome では、約 5 ms かかりました。粒子は、切り替えても続きから動きます。
+3. 「粒子の数」を「262,144」にすると、CPU では約 21 ms になり、60 fps の 1 フレーム（16.7 ms）に収まりません。GPU に戻すと、CPU の時間はほとんど変わりません。
 
 ## ゲームでの使いどころ
 
-- **大量の粒子**：数十万〜数百万の火花や煙の粒子の位置・速度の更新（Unreal Engine の Niagara、Unity の VFX Graph）。
-- **流体・布・髪**：[安定流体](/keywords/simulation/fluids/stable-fluids/)の格子の計算、布や髪の頂点の拘束。
-- **描画の準備**：見える物体を選ぶ GPU カリング、[インダイレクト描画](/keywords/implementation/performance/indirect-drawing/)の引数づくり、光源を画面の区画に割り振るタイル化。
-- **画像処理**：ブルーム、被写界深度、ヒストグラムや自動露出の計算。
+- **大量の粒子**：Unity の Visual Effect Graph は、粒子を GPU で計算し、数百万個を扱う。スクリプトから粒子を直接読み書きする組み込みの粒子システムは、数千個が目安とされている。
+- **流体・布**：[安定流体](/keywords/simulation/fluids/stable-fluids/)の格子や、布の頂点の計算。
+- **描画の準備**：見える物体を選び、[インダイレクト描画](/keywords/implementation/performance/indirect-drawing/)の引数を作る。
+- **画像の集計**：画面の明るさのヒストグラムを作り、自動露出に使う。
 
 ## しくみ
 
-コンピュートシェーダーは、決まった数の**スレッド**を**グループ**に分けて起動します（例：64 スレッドのグループを 4096 個起動し、26 万個の粒子に 1 スレッドずつ割り当てる）。
+### スレッドとグループ
 
-- 各スレッドは自分の番号（グローバル ID）を持ち、その番号のデータを読んで計算し、バッファやテクスチャに書き込みます。
-- 同じグループのスレッドは、高速な**共有メモリ**を使って値をやり取りできます（[プレフィックスサム](/keywords/implementation/performance/parallel-prefix-sum/)やぼかしなど）。
-- 別のスレッドが書いた値を読むときは、**同期**（バリア）が必要です。グループをまたぐ同期は、ディスパッチ（起動）を分けて行います。
+コンピュートシェーダーは、スレッドを**グループ**にまとめて起動します。1 グループのスレッドの数はシェーダーに、起動するグループの数は CPU 側に書きます。64 スレッドのグループを 1,024 個起動すると、65,536 個の粒子に 1 スレッドずつ割り当てられます。
 
-GPU は、同じ命令を多数のデータに同時に適用する作りなので、スレッドごとに違う分岐をたくさんすると遅くなります。また、メモリを隣り合うスレッドが隣り合う場所から読む（まとめて読める）ように並べると速くなります（[SoA](/keywords/implementation/performance/structure-of-arrays/)）。
+- 各スレッドは、全体での自分の番号（`global_invocation_id`）を受け取り、その番号のデータを読み書きします。
+- どのグループが先に実行されるかは決まっていません。順番に頼る計算はできません。
+- 同じグループのスレッドは、**共有メモリ**で値をやり取りできます（[プレフィックスサム](/keywords/implementation/performance/parallel-prefix-sum/)など）。書いた値を別のスレッドが読む前には、同期（バリア）を入れます。
 
-**WebGL の場合**：WebGL にはコンピュートシェーダーがないので、データをテクスチャに入れ、全画面の四角形を描いて、画素ごとのシェーダーで計算して別のテクスチャに書く方法（GPGPU）で代用します。読み元と書き先を毎回入れ替えるので、[ピンポンバッファ](/keywords/implementation/performance/ping-pong-buffers/)を使います。WebGPU にはコンピュートシェーダーがあります。
+GPU は、まとまった数のスレッドを足並みをそろえて進めます。隣り合うスレッドが別々の分岐に入ると、待つ時間が増えます。
+
+### WebGL での代わりの方法
+
+WebGL には、コンピュートシェーダーがありません。デモでは、位置と速度をテクスチャに入れ、画面全体を覆う四角形を描いて、1 画素を 1 個の粒子として計算しています。読むテクスチャと書くテクスチャは、毎回入れ替えます（[ピンポンバッファ](/keywords/implementation/performance/ping-pong-buffers/)）。
 
 ## 実装のポイント
 
 ```wgsl
-// WebGPU（WGSL）：粒子 1 個に 1 スレッド
+struct Frame { time: f32, dt: f32 }
+@group(0) @binding(0) var<storage, read_write> position: array<vec4f>;
+@group(0) @binding(1) var<storage, read_write> velocity: array<vec4f>;
+@group(0) @binding(2) var<uniform> frame: Frame;
+
+// 粒子 1 個に 1 スレッド。flow は、その場所の流れの速度
 @compute @workgroup_size(64)
-fn update(@builtin(global_invocation_id) id: vec3<u32>) {
+fn update(@builtin(global_invocation_id) id: vec3u) {
   let i = id.x;
-  if (i >= count) { return; }
-  var v = velocity[i];
-  v = mix(v, flow(position[i], time), 1.0 - exp(-dt * 2.0));
-  velocity[i] = v;
-  position[i] = position[i] + v * dt;
+  if (i >= arrayLength(&position)) { return; }
+  let p = position[i].xyz;
+  let follow = 1.0 - exp(-2.0 * frame.dt);
+  let v = mix(velocity[i].xyz, flow(p, frame.time), follow);
+  velocity[i] = vec4f(v, 0.0);
+  position[i] = vec4f(p + v * frame.dt, 1.0);
 }
-// CPU 側：dispatchWorkgroups(ceil(count / 64))
 ```
 
-- **グループの大きさ**：64 や 256 のように、GPU の実行単位（32 や 64 スレッド）の倍数にします。
-- **データを GPU に置いたままにする**：計算結果を毎フレーム CPU へ読み戻すと、転送と待ちで利点が消えます。描画も GPU 上のデータから直接行います。
-- **競合を避ける**：複数のスレッドが同じ場所に書くときは、アトミック操作を使うか、書く場所がぶつからないように設計します。
-- **最初は CPU 版と比べる**：GPU の計算は間違いを見つけにくいので、小さなデータで CPU 版と結果が一致するか確かめます。
+```ts
+// CPU 側：粒子の数を 64 で割り、切り上げた数のグループを起動する
+pass.dispatchWorkgroups(Math.ceil(count / 64));
+```
+
+- **グループの大きさ**：WebGPU では、特別な理由がなければ 64 にします。1 つの方向に起動できるグループは、既定で 65,535 個までです。粒子が約 419 万個を超えるなら、2 つの方向に分けます。
+- **結果を GPU に置いたまま使う**：描画でも、同じバッファを頂点シェーダーから読みます。CPU を通さないので、送り直す手間がありません。
+- **同じ場所に書くとき**：2 つのスレッドが同じ値を読んで 1 を足すと、片方の足し算が消えます。`atomicAdd` を使うか、スレッドごとに書く場所を分けます。
+- **小さなデータで確かめる**：数十個のデータを CPU 版でも計算し、結果が合うか比べます。GPU の中の途中の値は、直接は見られません。
 
 ## つまずきやすい点
 
-- **少ないデータでは遅い**：起動や転送の手間があるので、数百個程度の処理なら CPU の方が速いことがあります。
-- **読み戻しで止まる**：GPU の結果を CPU で使おうとすると、GPU の処理が終わるまで待つことになります。どうしても必要なら、数フレーム遅れて読む作りにします。
-- **精度と再現性**：浮動小数点の足し算の順番がスレッドの実行順で変わるので、合計などは実行ごとにわずかに違う値になることがあります。
-
-## デモで試すこと
-
-1. 「GPU（並列）」では、65,536 個の粒子が流れの場に乗って渦を巻きます。左下の「更新にかかった時間（CPU 側）」はほとんど 0 です。CPU は計算を命じるだけだからです。
-2. 「CPU（1 個ずつ）」に切り替えると、同じ計算を JavaScript で 1 個ずつ行い、時間が大きく増えます。
-3. 「粒子の数」を 262,144 にすると、CPU では 1 フレームの予算（16.7 ms）の大半をこの計算だけで使います。GPU では、ほとんど変わりません。
-4. 視点を回しながら、粒子の色（速い粒子ほど黄色）で流れの速さを見てください。
+- **データが少ないと得をしない**：1 スレッドの速さは、CPU のコアに及びません。起動や転送の手間もあるので、数百個の計算なら CPU の方が早く終わることがあります。
+- **読み戻しの待ち**：GPU の結果を CPU で使うには、GPU がそこまで進むのを待ちます。必要なら、数フレーム遅れて受け取る作りにします。
+- **vec3 の並び**：WGSL の `array<vec3f>` は、要素を 16 バイトごとに並べます。12 バイトずつ詰めたデータを渡すと、2 個目から値がずれます。エラーは出ません。
+- **合計の最後の桁**：浮動小数点の足し算は、足す順番で丸め方が変わります。並列に合計すると、実行のたびに最後の桁が変わることがあります。

@@ -1,81 +1,134 @@
 import {
   BoxGeometry,
-  CylinderGeometry,
   Mesh,
   MeshPhysicalMaterial,
+  Quaternion,
+  SphereGeometry,
   Vector3,
 } from "three";
-import { palette, segments, standard } from "../../kit";
-import type { DemoModule } from "../../types";
+import type { BufferGeometry } from "three";
+import { mergeVertices } from "three/addons/utils/BufferGeometryUtils.js";
+import { BEND, createJelly, SHEAR, STRUCTURAL } from "../../jelly";
+import type { Contact, SpringSettings } from "../../jelly";
+import { clamp, fixedStep, palette, segments, standard, TAU } from "../../kit";
+import type { DemoContext, DemoModule } from "../../types";
+import { handle } from "../../widgets";
 
 const N = 5;
-const SIZE = 1.4;
-const MASS = 0.04;
-const GRAVITY = 9.81;
-const STRUCTURAL = 0;
-const SHEAR = 1;
-const BEND = 2;
-const BUMP = { x: 0.3, z: 0, radius: 0.5, height: 0.6 };
+const SIZE = 1.6;
+const MASS = 0.1;
+const STEP = 1 / 1200;
+/** 表示用の面の細かさと、角の丸み。 */
+const FACE = 14;
+const ROUND = 0.22;
+/** つまんだ角を引く力の強さ（N/m）。 */
+const PULL = 260;
+const PULL_REACH = 1.1;
+const HILL = { x: 1.95, y: -1.1, z: 0, radius: 1.65 };
+/** ばね定数を変えたときに追いつく速さ（1 秒で何倍まで）。急に硬くすると、つぶれた分の力で飛び上がる。 */
+const STIFFEN_RATE = 12;
 
-type Spring = { a: number; b: number; rest: number; kind: number };
-
-type Jelly = {
-  positions: Float32Array;
-  velocities: Float32Array;
-  springs: Spring[];
-  mesh: Mesh<BoxGeometry, MeshPhysicalMaterial>;
-  vertexMap: Int32Array;
-  offset: Vector3;
-  color: string;
+const floorContact: Contact = (_x, y, _z, normal) => {
+  normal.x = 0;
+  normal.y = 1;
+  normal.z = 0;
+  return -y;
 };
+const hillContact: Contact = (x, y, z, normal) => {
+  const dx = x - HILL.x;
+  const dy = y - HILL.y;
+  const dz = z - HILL.z;
+  const distance = Math.max(1e-6, Math.hypot(dx, dy, dz));
+  normal.x = dx / distance;
+  normal.y = dy / distance;
+  normal.z = dz / distance;
+  return HILL.radius - distance;
+};
+const CONTACTS = [hillContact, floorContact];
 
-function createJelly(offset: Vector3, color: string): Jelly {
-  const count = N * N * N;
-  const positions = new Float32Array(count * 3);
-  const velocities = new Float32Array(count * 3);
-  const id = (i: number, j: number, k: number) => (k * N + j) * N + i;
-  const springs: Spring[] = [];
-  const place = () => {
-    for (let k = 0; k < N; k++) {
-      for (let j = 0; j < N; j++) {
-        for (let i = 0; i < N; i++) {
-          const index = id(i, j, k);
-          positions[index * 3] = offset.x + (i / (N - 1) - 0.5) * SIZE;
-          positions[index * 3 + 1] = offset.y + (j / (N - 1)) * SIZE;
-          positions[index * 3 + 2] = offset.z + (k / (N - 1) - 0.5) * SIZE;
-        }
+/** 角を丸めた立方体の面。質点とは別に、表示のためだけに細かく分ける。 */
+function roundedCube(): BufferGeometry {
+  const box = new BoxGeometry(SIZE, SIZE, SIZE, FACE, FACE, FACE);
+  box.deleteAttribute("normal");
+  box.deleteAttribute("uv");
+  const geometry = mergeVertices(box);
+  box.dispose();
+  const points = geometry.getAttribute("position");
+  const point = new Vector3();
+  const core = new Vector3();
+  const inner = SIZE / 2 - ROUND;
+  for (let index = 0; index < points.count; index++) {
+    point.fromBufferAttribute(points, index);
+    core.copy(point).clampScalar(-inner, inner);
+    point.sub(core).setLength(ROUND).add(core);
+    points.setXYZ(index, point.x, point.y, point.z);
+  }
+  return geometry;
+}
+
+/** 面の頂点を、それを囲む 8 個の質点の重み付き平均で動かす。 */
+function skinTo(
+  geometry: BufferGeometry,
+  jelly: ReturnType<typeof createJelly>
+) {
+  const points = geometry.getAttribute("position");
+  const nodes = new Uint16Array(points.count * 8);
+  const weights = new Float32Array(points.count * 8);
+  for (let index = 0; index < points.count; index++) {
+    const cell = [
+      points.getX(index),
+      points.getY(index),
+      points.getZ(index),
+    ].map((value) => {
+      const at = clamp(value / SIZE + 0.5) * (N - 1);
+      const from = Math.min(N - 2, Math.floor(at));
+      return { from, t: at - from };
+    });
+    for (let corner = 0; corner < 8; corner++) {
+      let node = 0;
+      let weight = 1;
+      for (const [axis, { from, t }] of cell.entries()) {
+        const far = Math.floor(corner / 2 ** axis) % 2;
+        node += (from + far) * N ** axis;
+        weight *= far === 1 ? t : 1 - t;
       }
+      nodes[index * 8 + corner] = node;
+      weights[index * 8 + corner] = weight;
     }
-  };
-  place();
-  const connect = (a: number, b: number, kind: number) => {
-    const rest = Math.hypot(
-      (positions[a * 3] ?? 0) - (positions[b * 3] ?? 0),
-      (positions[a * 3 + 1] ?? 0) - (positions[b * 3 + 1] ?? 0),
-      (positions[a * 3 + 2] ?? 0) - (positions[b * 3 + 2] ?? 0)
-    );
-    springs.push({ a, b, rest, kind });
-  };
-  for (let k = 0; k < N; k++) {
-    connectJellyLayer(id, k, connect);
   }
-  // 表示用の箱：頂点を、同じ位置にある点に対応づける
-  const geometry = new BoxGeometry(SIZE, SIZE, SIZE, N - 1, N - 1, N - 1);
-  geometry.translate(0, SIZE / 2, 0);
-  const vertices = geometry.getAttribute("position");
-  const vertexMap = new Int32Array(vertices.count);
-  for (let v = 0; v < vertices.count; v++) {
-    const i = Math.round((vertices.getX(v) / SIZE + 0.5) * (N - 1));
-    const j = Math.round((vertices.getY(v) / SIZE) * (N - 1));
-    const k = Math.round((vertices.getZ(v) / SIZE + 0.5) * (N - 1));
-    vertexMap[v] = id(i, j, k);
-  }
+  return () => {
+    for (let index = 0; index < points.count; index++) {
+      let x = 0;
+      let y = 0;
+      let z = 0;
+      for (let slot = index * 8; slot < index * 8 + 8; slot++) {
+        const at = (nodes[slot] ?? 0) * 3;
+        const weight = weights[slot] ?? 0;
+        x += (jelly.positions[at] ?? 0) * weight;
+        y += (jelly.positions[at + 1] ?? 0) * weight;
+        z += (jelly.positions[at + 2] ?? 0) * weight;
+      }
+      points.setXYZ(index, x, y, z);
+    }
+    points.needsUpdate = true;
+    geometry.computeVertexNormals();
+  };
+}
+
+function createBlock(
+  context: DemoContext,
+  color: string,
+  start: Vector3,
+  tilt: number
+) {
+  const { scene } = context;
+  const jelly = createJelly(N, SIZE, MASS);
   const mesh = new Mesh(
-    geometry,
+    roundedCube(),
     new MeshPhysicalMaterial({
       color,
-      roughness: 0.18,
-      transmission: 0.35,
+      roughness: 0.2,
+      transmission: 0.3,
       thickness: 1.2,
       clearcoat: 1,
       clearcoatRoughness: 0.15,
@@ -83,12 +136,102 @@ function createJelly(offset: Vector3, color: string): Jelly {
   );
   mesh.castShadow = true;
   mesh.frustumCulled = false;
-  return { positions, velocities, springs, mesh, vertexMap, offset, color };
+  const updateSkin = skinTo(mesh.geometry, jelly);
+  scene.add(mesh);
+
+  // つまむ角：手前の上の角の質点。印は、丸めた面の角に合わせて少し内側へ置く
+  const corner = N * N * N - 1;
+  const innerNode = N * N * N - 1 - (N * N + N + 1);
+  const inset = (ROUND * (1 - 1 / Math.sqrt(3))) / (SIZE / (N - 1));
+  const cornerAt = new Vector3();
+  const gripAt = new Vector3();
+  const grip = handle(palette.ink, 0.085);
+  scene.add(grip);
+  let held = false;
+  context.draggable(grip, {
+    normal: [0, 0, 1],
+    clamp: (position) =>
+      position.set(
+        clamp(position.x, -4.6, 4.6),
+        clamp(position.y, 0.1, 4),
+        position.z
+      ),
+    onDrag: () => {
+      held = true;
+    },
+  });
+  // 角だけが尖らないよう、近くの質点にも力を分ける
+  const cornerRest = new Vector3().fromArray(jelly.rest, corner * 3);
+  const shares = Array.from({ length: jelly.count }, (_, index) => {
+    const distance = cornerRest.distanceTo(
+      new Vector3().fromArray(jelly.rest, index * 3)
+    );
+    return Math.max(0, 1 - distance / PULL_REACH);
+  });
+  const total = shares.reduce((sum, share) => sum + share, 0);
+  const pull = (forces: Float32Array) => {
+    const axes = [grip.position.x, grip.position.y, grip.position.z];
+    for (const [axis, target] of axes.entries()) {
+      const gap = target - (jelly.positions[corner * 3 + axis] ?? 0);
+      for (const [index, share] of shares.entries()) {
+        if (share > 0) {
+          const at = index * 3 + axis;
+          forces[at] = (forces[at] ?? 0) + (PULL * gap * share) / total;
+        }
+      }
+    }
+  };
+
+  const scratch = new Vector3();
+  const drop = () => {
+    held = false;
+    jelly.place(
+      start,
+      new Quaternion().setFromAxisAngle(
+        new Vector3(1, 0.3, 0.6).normalize(),
+        tilt
+      ),
+      scratch
+    );
+  };
+  drop();
+  return {
+    jelly,
+    mesh,
+    drop,
+    step: (settings: SpringSettings) =>
+      jelly.step(STEP, settings, CONTACTS, held ? pull : undefined),
+    draw(xray: boolean) {
+      held &&= context.pointer.down;
+      if (!held) {
+        cornerAt.fromArray(jelly.positions, corner * 3);
+        gripAt.fromArray(jelly.positions, innerNode * 3);
+        grip.position.lerpVectors(cornerAt, gripAt, inset);
+      }
+      updateSkin();
+      mesh.material.transparent = xray;
+      mesh.material.opacity = xray ? 0.22 : 1;
+      mesh.material.transmission = xray ? 0 : 0.3;
+    },
+  };
+}
+
+function describe(settings: SpringSettings, xray: boolean) {
+  if (!settings.shear) {
+    return "斜めのばねがないと、辺の長さを保ったまま面をひし形にずらす変形を止められず、立方体は床の上でつぶれてしまう。";
+  }
+  if (xray) {
+    return "1 個のゼリーは 125 個の質点と 1,261 本のばね。表面のメッシュは、近くの質点の動きを平均して後から付いていく。";
+  }
+  if (settings.stiffness < 70) {
+    return "ばねが柔らかいと、着地の勢いで大きくつぶれる。つぶれすぎると、一部の格子が裏返って戻らなくなることがある。";
+  }
+  return "ばねは、伸びれば両端の質点を引き寄せ、縮めば押し離す。この力の合計で質点を動かすと、つぶれても元の形へ戻る。";
 }
 
 export const demo: DemoModule = {
-  alt: "点（質点）をばねでつないだゼリーの立方体を、床と出っ張りの上に落とすデモ。5×5×5 個の点を、隣同士・斜め・1 つ飛ばしの 3 種類のばねでつなぎ、ばねの伸び縮みから力を計算して動かす。斜めのばねを外すと、立方体は横からの力で簡単につぶれてしまう。",
-  camera: { position: [3.2, 3.6, 7], target: [-0.6, 0.9, 0] },
+  alt: "質点（重さを持つ点）をばねでつないだ立方体のゼリー 2 個を、床と丘の上に落とすデモ。1 個は 5×5×5 個の質点と、隣同士・斜め・1 つ飛ばしの 3 種類のばねでできていて、着地するとつぶれて弾み、元の形へ戻る。角の白い点をドラッグすると、つまんで引っ張れる。斜めのばねを外すと、立方体は形を保てずにつぶれてしまう。",
+  camera: { position: [0.9, 3, 7.5], target: [0.1, 0.95, 0], fov: 38 },
   controls: [
     { type: "button", key: "drop", label: "落とす" },
     {
@@ -96,18 +239,18 @@ export const demo: DemoModule = {
       key: "stiffness",
       label: "ばね定数",
       min: 20,
-      max: 600,
-      step: 5,
-      value: 70,
+      max: 400,
+      step: 10,
+      value: 160,
     },
     {
       type: "range",
       key: "damping",
       label: "ばねの減衰",
       min: 0,
-      max: 1.5,
-      step: 0.01,
-      value: 0.06,
+      max: 3,
+      step: 0.1,
+      value: 1.2,
     },
     {
       type: "toggle",
@@ -124,281 +267,136 @@ export const demo: DemoModule = {
     { type: "toggle", key: "springs", label: "ばねを表示", value: false },
   ],
   legend: [
-    { color: palette.amber, label: "構造のばね（隣同士）" },
-    { color: palette.sky, label: "せん断のばね（斜め）" },
-    { color: palette.violet, label: "曲げのばね（1 つ飛ばし）" },
+    {
+      color: palette.amber,
+      label: "構造のばね（隣同士）",
+      when: [{ key: "springs", is: [true] }],
+    },
+    {
+      color: palette.sky,
+      label: "せん断のばね（斜め）",
+      when: [{ key: "springs", is: [true] }],
+    },
+    {
+      color: palette.violet,
+      label: "曲げのばね（1 つ飛ばし）",
+      when: [{ key: "springs", is: [true] }],
+    },
   ],
+  hint: "角の白い点をドラッグすると、引っ張れます。",
   setup(context) {
     const { scene, params } = context;
-    const jellies = [
-      createJelly(new Vector3(0.1, 2.6, 0.1), "#f06f8b"),
-      createJelly(new Vector3(-2.9, 3.8, -1.3), "#63c7a4"),
-    ];
-    for (const jelly of jellies) {
-      scene.add(jelly.mesh);
-    }
-    const bump = new Mesh(
-      new CylinderGeometry(BUMP.radius, BUMP.radius, BUMP.height, 32),
-      standard("#6b7385", { roughness: 0.5 })
+    // 床の上に出ている部分だけの面にする
+    const hill = new Mesh(
+      new SphereGeometry(
+        HILL.radius,
+        64,
+        24,
+        0,
+        TAU,
+        0,
+        Math.acos(-HILL.y / HILL.radius)
+      ),
+      standard("#66707f", { roughness: 0.7 })
     );
-    bump.position.set(BUMP.x, BUMP.height / 2, BUMP.z);
-    bump.castShadow = true;
-    bump.receiveShadow = true;
-    scene.add(bump);
-    const lines = [
-      segments([], palette.amber, { width: 1.2 }),
-      segments([], palette.sky, { width: 1, opacity: 0.6 }),
-      segments([], palette.violet, { width: 1, opacity: 0.6 }),
+    hill.position.set(HILL.x, HILL.y, HILL.z);
+    hill.castShadow = true;
+    hill.receiveShadow = true;
+    scene.add(hill);
+    const blocks = [
+      createBlock(context, "#f06f8b", new Vector3(-1.8, 1.7, 0), 0.4),
+      createBlock(context, "#63c7a4", new Vector3(1.6, 2.35, 0.5), 0.6),
     ];
-    scene.add(...lines);
+    const kinds = [
+      { kind: STRUCTURAL, color: palette.amber, width: 2, opacity: 1 },
+      { kind: SHEAR, color: palette.sky, width: 1.1, opacity: 0.45 },
+      { kind: BEND, color: palette.violet, width: 1.1, opacity: 0.6 },
+    ] as const;
+    const lines = kinds.map(({ kind, color, width, opacity }) => {
+      const line = segments([], color, { width, opacity });
+      line.visible = false;
+      scene.add(line);
+      return { kind, line };
+    });
 
+    const settings: SpringSettings = {
+      stiffness: 160,
+      damping: 1.2,
+      shear: true,
+      bend: true,
+    };
+    const readSettings = (dt: number) => {
+      const reach = STIFFEN_RATE ** dt;
+      settings.stiffness = clamp(
+        Number(params["stiffness"]),
+        settings.stiffness / reach,
+        settings.stiffness * reach
+      );
+      settings.damping = Number(params["damping"]);
+      settings.shear = params["shear"] === true;
+      settings.bend = params["bend"] === true;
+    };
     const drop = () => {
-      for (const [index, jelly] of jellies.entries()) {
-        const angle = 0.5 + index * 0.7;
-        const axis = new Vector3(1, 0.4, 0.3).normalize();
-        const p = new Vector3();
-        for (let q = 0; q < jelly.positions.length / 3; q++) {
-          const i = q % N;
-          const j = Math.floor(q / N) % N;
-          const k = Math.floor(q / (N * N));
-          p.set(
-            (i / (N - 1) - 0.5) * SIZE,
-            (j / (N - 1) - 0.5) * SIZE,
-            (k / (N - 1) - 0.5) * SIZE
-          ).applyAxisAngle(axis, angle);
-          jelly.positions[q * 3] = jelly.offset.x + p.x;
-          jelly.positions[q * 3 + 1] = jelly.offset.y + p.y;
-          jelly.positions[q * 3 + 2] = jelly.offset.z + p.z;
-        }
-        jelly.velocities.fill(0);
+      for (const block of blocks) {
+        block.drop();
       }
     };
-    drop();
-
-    const forces = new Float32Array(N * N * N * 3);
-    const step = (
-      jelly: Jelly,
-      dt: number,
-      stiffness: number,
-      damping: number,
-      useShear: boolean,
-      useBend: boolean
-    ) => {
-      const { positions: p, velocities: v } = jelly;
-      forces.fill(0);
-      for (let index = 0; index < N * N * N; index++) {
-        forces[index * 3 + 1] = -MASS * GRAVITY;
+    const advance = () => {
+      for (const block of blocks) {
+        block.step(settings);
       }
-      for (const spring of jelly.springs) {
-        if (
-          (spring.kind === SHEAR && !useShear) ||
-          (spring.kind === BEND && !useBend)
-        ) {
-          continue;
-        }
-        const { a, b } = spring;
-        const dx = (p[b * 3] ?? 0) - (p[a * 3] ?? 0);
-        const dy = (p[b * 3 + 1] ?? 0) - (p[a * 3 + 1] ?? 0);
-        const dz = (p[b * 3 + 2] ?? 0) - (p[a * 3 + 2] ?? 0);
-        const length = Math.hypot(dx, dy, dz);
-        if (length < 1e-6) {
-          continue;
-        }
-        const nx = dx / length;
-        const ny = dy / length;
-        const nz = dz / length;
-        // フックの法則（伸びに比例）＋ 減衰（伸びる速さに比例）
-        const relative =
-          ((v[b * 3] ?? 0) - (v[a * 3] ?? 0)) * nx +
-          ((v[b * 3 + 1] ?? 0) - (v[a * 3 + 1] ?? 0)) * ny +
-          ((v[b * 3 + 2] ?? 0) - (v[a * 3 + 2] ?? 0)) * nz;
-        const k = spring.kind === BEND ? stiffness * 0.5 : stiffness;
-        const f = k * (length - spring.rest) + damping * relative;
-        forces[a * 3] = (forces[a * 3] ?? 0) + f * nx;
-        forces[a * 3 + 1] = (forces[a * 3 + 1] ?? 0) + f * ny;
-        forces[a * 3 + 2] = (forces[a * 3 + 2] ?? 0) + f * nz;
-        forces[b * 3] = (forces[b * 3] ?? 0) - f * nx;
-        forces[b * 3 + 1] = (forces[b * 3 + 1] ?? 0) - f * ny;
-        forces[b * 3 + 2] = (forces[b * 3 + 2] ?? 0) - f * nz;
-      }
-      integrateJellyParticles(v, dt, p);
     };
+    // 開いた時点で着地しているよう、先に進めておく
+    for (let time = 0; time < 0.42; time += STEP) {
+      advance();
+    }
+    const run = fixedStep(STEP, 64);
 
-    return {
-      action(key) {
-        if (key === "drop") {
-          drop();
-        }
-      },
-      update({ dt }) {
-        const stiffness = Number(params["stiffness"]);
-        const damping = Number(params["damping"]);
-        const useShear = params["shear"] === true;
-        const useBend = params["bend"] === true;
-        const substeps = 24;
-        if (dt > 0) {
-          for (let s = 0; s < substeps; s++) {
-            for (const jelly of jellies) {
-              step(jelly, dt / substeps, stiffness, damping, useShear, useBend);
-            }
-          }
-        }
-        for (const jelly of jellies) {
-          const vertices = jelly.mesh.geometry.getAttribute("position");
-          for (let vertex = 0; vertex < vertices.count; vertex++) {
-            const q = jelly.vertexMap[vertex] ?? 0;
-            vertices.setXYZ(
-              vertex,
-              jelly.positions[q * 3] ?? 0,
-              jelly.positions[q * 3 + 1] ?? 0,
-              jelly.positions[q * 3 + 2] ?? 0
-            );
-          }
-          vertices.needsUpdate = true;
-          jelly.mesh.geometry.computeVertexNormals();
-        }
-        const showSprings = params["springs"] === true;
-        renderSpringLines(showSprings, useShear, useBend);
-        for (const jelly of jellies) {
-          jelly.mesh.material.opacity = showSprings ? 0.35 : 1;
-          jelly.mesh.material.transparent = showSprings;
-        }
-        const springCount = jellies[0]?.springs.length ?? 0;
-        context.readout("1 個あたりの点", `${N * N * N}`);
-        context.readout("1 個あたりのばね", `${springCount}`);
-        context.caption(
-          useShear
-            ? "各ばねは、伸びれば両端の点を引き寄せ、縮めば押し離す（フックの法則）。隣同士のばねだけでは四角形が平行四辺形にひしゃげてしまうので、斜めのばねで形を支え、1 つ飛ばしのばねで折れ曲がりにくくしている。"
-            : "斜めのばねがないと、四角形を平行四辺形にずらす変形に抵抗できず、ゼリーは横からの力で簡単につぶれてしまう。"
-        );
-      },
-    };
-
-    function renderSpringLines(
-      showSprings: boolean,
-      useShear: boolean,
-      useBend: boolean
-    ) {
-      for (const [kind, line] of lines.entries()) {
-        const visible =
-          showSprings &&
-          (kind === STRUCTURAL ||
-            (kind === SHEAR && useShear) ||
-            (kind === BEND && useBend));
-        line.visible = visible;
-        if (!visible) {
+    const drawSprings = (visible: boolean) => {
+      for (const { kind, line } of lines) {
+        const used =
+          kind === STRUCTURAL ||
+          (kind === SHEAR ? settings.shear : settings.bend);
+        line.visible = visible && used;
+        if (!line.visible) {
           continue;
         }
         const points: Vector3[] = [];
-        for (const jelly of jellies) {
-          for (const spring of jelly.springs) {
-            if (spring.kind === kind) {
+        for (const { jelly } of blocks) {
+          for (const [spring, start] of jelly.springs.starts.entries()) {
+            if (jelly.springs.kinds[spring] === kind) {
               points.push(
-                new Vector3().fromArray(jelly.positions, spring.a * 3),
-                new Vector3().fromArray(jelly.positions, spring.b * 3)
+                new Vector3().fromArray(jelly.positions, start),
+                new Vector3().fromArray(
+                  jelly.positions,
+                  jelly.springs.ends[spring] ?? 0
+                )
               );
             }
           }
         }
         line.setPoints(points);
       }
-    }
+    };
 
-    function integrateJellyParticles(
-      v: Float32Array,
-      dt: number,
-      p: Float32Array
-    ) {
-      for (let index = 0; index < N * N * N; index++) {
-        const i3 = index * 3;
-        // 半陰的オイラー法：速度を先に更新して、新しい速度で位置を進める
-        for (let axis = 0; axis < 3; axis++) {
-          v[i3 + axis] =
-            ((v[i3 + axis] ?? 0) + ((forces[i3 + axis] ?? 0) / MASS) * dt) *
-            0.9995;
-          p[i3 + axis] = (p[i3 + axis] ?? 0) + (v[i3 + axis] ?? 0) * dt;
+    return {
+      action: drop,
+      change(key) {
+        // 形の支え方を変えたら、落とし直して違いを見せる
+        if (key === "shear" || key === "bend") {
+          drop();
         }
-        // 床：めり込んだら押し戻し、摩擦で横の動きを弱める
-        if ((p[i3 + 1] ?? 0) < 0) {
-          p[i3 + 1] = 0;
-          v[i3 + 1] = Math.max(0, v[i3 + 1] ?? 0);
-          v[i3] = (v[i3] ?? 0) * 0.9;
-          v[i3 + 2] = (v[i3 + 2] ?? 0) * 0.9;
+      },
+      update({ dt }) {
+        readSettings(dt);
+        run(dt, advance);
+        const xray = params["springs"] === true;
+        for (const block of blocks) {
+          block.draw(xray);
         }
-        // 円柱の出っ張り
-        const rx = (p[i3] ?? 0) - BUMP.x;
-        const rz = (p[i3 + 2] ?? 0) - BUMP.z;
-        const radial = Math.hypot(rx, rz);
-        const y = p[i3 + 1] ?? 0;
-        if (radial < BUMP.radius && y < BUMP.height) {
-          const pushSide = BUMP.radius - radial;
-          const pushTop = BUMP.height - y;
-          if (pushTop < pushSide) {
-            p[i3 + 1] = BUMP.height;
-            v[i3 + 1] = Math.max(0, v[i3 + 1] ?? 0);
-          } else if (radial > 1e-6) {
-            p[i3] = BUMP.x + (rx / radial) * BUMP.radius;
-            p[i3 + 2] = BUMP.z + (rz / radial) * BUMP.radius;
-          }
-        }
-      }
-    }
+        drawSprings(xray);
+        context.caption(describe(settings, xray));
+      },
+    };
   },
 };
-
-function connectJellyLayer(
-  id: (i: number, j: number, k: number) => number,
-  k: number,
-  connect: (a: number, b: number, kind: number) => void
-) {
-  for (let j = 0; j < N; j++) {
-    for (let i = 0; i < N; i++) {
-      const a = id(i, j, k);
-      connectLatticeNeighbors(i, j, k, id, a, connect);
-      // 1 つ飛ばしの点（曲げ）のばね
-      for (const [di, dj, dk] of [
-        [2, 0, 0],
-        [0, 2, 0],
-        [0, 0, 2],
-      ] as const) {
-        if (i + di < N && j + dj < N && k + dk < N) {
-          connect(a, id(i + di, j + dj, k + dk), BEND);
-        }
-      }
-    }
-  }
-}
-
-function connectLatticeNeighbors(
-  i: number,
-  j: number,
-  k: number,
-  id: (i: number, j: number, k: number) => number,
-  a: number,
-  connect: (a: number, b: number, kind: number) => void
-) {
-  for (let dk = -1; dk <= 1; dk++) {
-    for (let dj = -1; dj <= 1; dj++) {
-      for (let di = -1; di <= 1; di++) {
-        const ni = i + di;
-        const nj = j + dj;
-        const nk = k + dk;
-        const b = id(ni, nj, nk);
-        if (
-          ni < 0 ||
-          nj < 0 ||
-          nk < 0 ||
-          ni >= N ||
-          nj >= N ||
-          nk >= N ||
-          b <= a
-        ) {
-          continue;
-        }
-        const manhattan = Math.abs(di) + Math.abs(dj) + Math.abs(dk);
-        // 隣（構造）と、斜め（せん断）のばね
-        connect(a, b, manhattan === 1 ? STRUCTURAL : SHEAR);
-      }
-    }
-  }
-}

@@ -6,7 +6,10 @@ import {
   Color,
   ConeGeometry,
   CylinderGeometry,
+  DynamicDrawUsage,
   Group,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
   Mesh,
   MeshStandardMaterial,
   NormalBlending,
@@ -15,11 +18,10 @@ import {
   ShaderMaterial,
   SphereGeometry,
   SRGBColorSpace,
+  Vector2,
   Vector3,
 } from "three";
 import type { ColorRepresentation, Object3D } from "three";
-import { Line2 } from "three/addons/lines/Line2.js";
-import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
@@ -54,6 +56,22 @@ export const smoothstep = (edge0: number, edge1: number, value: number) => {
   return t * t * (3 - 2 * t);
 };
 export const fract = (value: number) => value - Math.floor(value);
+
+/**
+ * 画面の更新頻度によらず、決まった刻み（秒）で計算を進める。
+ * 返す関数に経過時間を渡すと、たまった分だけ advance を呼び、次の刻みまでの端数（0〜1）を返す。
+ */
+export function fixedStep(step: number, maxSteps = 16) {
+  let rest = 0;
+  return (dt: number, advance: () => void) => {
+    rest = Math.min(rest + dt, step * maxSteps);
+    while (rest >= step - 1e-9) {
+      advance();
+      rest -= step;
+    }
+    return clamp(rest / step);
+  };
+}
 
 /** 再現性のある乱数（mulberry32）。 */
 export function rng(seed = 1) {
@@ -186,13 +204,91 @@ const lineMaterial = (color: ColorRepresentation, options: LineOptions) => {
   return material;
 };
 
-const flatten = (points: readonly Vector3[]) => {
-  const values: number[] = [];
-  for (const point of points) {
-    values.push(point.x, point.y, point.z);
-  }
-  return values;
+/** 値の並びを、線分ごとに 2 組の属性（始点側と終点側）へ割り当てる。 */
+const pairedAttributes = (
+  geometry: LineSegmentsGeometry,
+  values: Float32Array,
+  itemSize: number,
+  names: readonly [string, string]
+) => {
+  const buffer = new InstancedInterleavedBuffer(values, itemSize * 2, 1);
+  buffer.setUsage(DynamicDrawUsage);
+  geometry.setAttribute(
+    names[0],
+    new InterleavedBufferAttribute(buffer, itemSize, 0)
+  );
+  geometry.setAttribute(
+    names[1],
+    new InterleavedBufferAttribute(buffer, itemSize, itemSize)
+  );
+  return buffer;
 };
+
+/** 線分のバッファー。values は 1 本につき始点と終点の 6 個、lengths は破線の位置を決める道のり。 */
+function lineBuffers(capacity: number, dashed: boolean) {
+  const geometry = new LineSegmentsGeometry();
+  const values = new Float32Array(capacity * 6);
+  const lengths = new Float32Array(dashed ? capacity * 2 : 0);
+  const position = pairedAttributes(geometry, values, 3, [
+    "instanceStart",
+    "instanceEnd",
+  ]);
+  const distance = dashed
+    ? pairedAttributes(geometry, lengths, 1, [
+        "instanceDistanceStart",
+        "instanceDistanceEnd",
+      ])
+    : undefined;
+
+  /** 書き込んだ先頭 count 本を描画に反映する。 */
+  const commit = (count: number) => {
+    geometry.instanceCount = count;
+    position.needsUpdate = true;
+    if (!distance) {
+      return;
+    }
+    let travelled = 0;
+    for (let index = 0; index < count; index++) {
+      const at = index * 6;
+      lengths[index * 2] = travelled;
+      travelled += Math.hypot(
+        (values[at + 3] ?? 0) - (values[at] ?? 0),
+        (values[at + 4] ?? 0) - (values[at + 1] ?? 0),
+        (values[at + 5] ?? 0) - (values[at + 2] ?? 0)
+      );
+      lengths[index * 2 + 1] = travelled;
+    }
+    distance.needsUpdate = true;
+  };
+  return { geometry, values, capacity, commit };
+}
+
+/**
+ * 書き換えられる線の本体。reserve で必要な本数の置き場所を用意する。
+ * 毎フレーム形が変わる線も多いので、足りるあいだは同じバッファーを上書きする。
+ */
+function lineObject(color: ColorRepresentation, options: LineOptions) {
+  const dashed = options.dashed ?? false;
+  let buffers = lineBuffers(1, dashed);
+  const line = new LineSegments2(
+    buffers.geometry,
+    lineMaterial(color, options)
+  );
+  // 形が変わるたびに範囲を計算し直す代わりに、画面外でも描く
+  line.frustumCulled = false;
+  const reserve = (count: number) => {
+    if (count > buffers.capacity) {
+      buffers.geometry.dispose();
+      buffers = lineBuffers(
+        Math.max(count, Math.ceil(buffers.capacity * 1.5)),
+        dashed
+      );
+      line.geometry = buffers.geometry;
+    }
+    return buffers;
+  };
+  return { line, reserve };
+}
 
 /** 太さを持つ折れ線。setPoints で頂点を差し替えられる。 */
 export function polyline(
@@ -200,21 +296,23 @@ export function polyline(
   color: ColorRepresentation,
   options: LineOptions = {}
 ) {
-  const geometry = new LineGeometry();
-  geometry.setPositions(
-    flatten(points.length > 1 ? points : [new Vector3(), new Vector3()])
-  );
-  const line = new Line2(geometry, lineMaterial(color, options));
-  line.computeLineDistances();
+  const { line, reserve } = lineObject(color, options);
   const setPoints = (next: readonly Vector3[]) => {
-    const replacement = new LineGeometry();
-    replacement.setPositions(
-      flatten(next.length > 1 ? next : [new Vector3(), new Vector3()])
-    );
-    line.geometry.dispose();
-    line.geometry = replacement;
-    line.computeLineDistances();
+    const count = Math.max(0, next.length - 1);
+    const { values, commit } = reserve(count);
+    let previous: Vector3 | undefined;
+    let at = 0;
+    for (const point of next) {
+      if (previous) {
+        previous.toArray(values, at);
+        point.toArray(values, at + 3);
+        at += 6;
+      }
+      previous = point;
+    }
+    commit(count);
   };
+  setPoints(points);
   return Object.assign(line, { setPoints });
 }
 
@@ -224,21 +322,68 @@ export function segments(
   color: ColorRepresentation,
   options: LineOptions = {}
 ) {
-  const geometry = new LineSegmentsGeometry();
-  geometry.setPositions(
-    flatten(points.length > 1 ? points : [new Vector3(), new Vector3()])
-  );
-  const line = new LineSegments2(geometry, lineMaterial(color, options));
+  const { line, reserve } = lineObject(color, options);
   const setPoints = (next: readonly Vector3[]) => {
-    const replacement = new LineSegmentsGeometry();
-    replacement.setPositions(
-      flatten(next.length > 1 ? next : [new Vector3(), new Vector3()])
-    );
-    line.geometry.dispose();
-    line.geometry = replacement;
-    line.computeLineDistances();
+    const count = Math.floor(next.length / 2);
+    const { values, commit } = reserve(count);
+    let at = 0;
+    for (const point of next) {
+      point.toArray(values, at);
+      at += 3;
+    }
+    commit(count);
   };
+  setPoints(points);
   return Object.assign(line, { setPoints });
+}
+
+/**
+ * 流れ場などに並べる小さな矢印を、segments に渡す線分（軸と矢羽 2 本）にする。
+ * normal は矢印を載せる面の法線。
+ */
+export function arrowSegments(
+  center: Vector3,
+  vector: Vector3,
+  normal: Vector3
+): Vector3[] {
+  const tip = center.clone().addScaledVector(vector, 0.5);
+  const side = normal.clone().cross(vector).multiplyScalar(0.18);
+  const neck = tip.clone().addScaledVector(vector, -0.32);
+  return [
+    center.clone().addScaledVector(vector, -0.5),
+    tip,
+    neck.clone().add(side),
+    tip,
+    neck.sub(side),
+    tip,
+  ];
+}
+
+/** 軸に平行な箱の 12 本の辺を、segments に渡す線分にする。 */
+export function boxEdges(min: Vector3, max: Vector3): Vector3[] {
+  const corner = (x: boolean, y: boolean, z: boolean) =>
+    new Vector3(x ? max.x : min.x, y ? max.y : min.y, z ? max.z : min.z);
+  const points: Vector3[] = [];
+  for (const a of [false, true]) {
+    for (const b of [false, true]) {
+      points.push(corner(false, a, b), corner(true, a, b));
+      points.push(corner(a, false, b), corner(a, true, b));
+      points.push(corner(a, b, false), corner(a, b, true));
+    }
+  }
+  return points;
+}
+
+/** 床に平行な長方形の 4 本の辺を、segments に渡す線分にする。 */
+export function floorRect(
+  rect: { left: number; right: number; back: number; front: number },
+  y: number
+): Vector3[] {
+  const a = new Vector3(rect.left, y, rect.back);
+  const b = new Vector3(rect.right, y, rect.back);
+  const c = new Vector3(rect.right, y, rect.front);
+  const d = new Vector3(rect.left, y, rect.front);
+  return [a, b, b, c, c, d, d, a];
 }
 
 const up = new Vector3(0, 1, 0);
@@ -296,6 +441,29 @@ export function arrow(
   return Object.assign(group, { set, material });
 }
 
+/**
+ * 上から下へ色が変わる背景。colors は [上からの割合, 色] の並びで、最後の色が下まで続く。
+ */
+export function gradientBackdrop(
+  colors: readonly (readonly [number, string])[]
+) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 16;
+  canvas.height = 256;
+  const context = canvas.getContext("2d");
+  if (context) {
+    const gradient = context.createLinearGradient(0, 0, 0, 256);
+    for (const [share, color] of colors) {
+      gradient.addColorStop(share, color);
+    }
+    context.fillStyle = gradient;
+    context.fillRect(0, 0, 16, 256);
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
 let glowTexture: CanvasTexture | undefined;
 
 /** 柔らかい光点のテクスチャ（加算合成の粒子用）。 */
@@ -327,6 +495,22 @@ export function glowSprite() {
   glowTexture = new CanvasTexture(canvas);
   glowTexture.colorSpace = SRGBColorSpace;
   return glowTexture;
+}
+
+/** 点の大きさを決めたときの、描画面の大きさ（画素） */
+const REFERENCE_CANVAS = { width: 1088, height: 612 };
+const canvasSize = new Vector2();
+
+/**
+ * 狭い画面では、場面と一緒に点も小さくする。
+ * 画面の幅にそのまま比例させると細かい点が見えなくなるので、ゆるく縮める。
+ */
+function pointScale({ x, y }: Vector2) {
+  const ratio = Math.min(
+    x / REFERENCE_CANVAS.width,
+    y / REFERENCE_CANVAS.height
+  );
+  return Math.min(1, ratio) ** 0.6;
 }
 
 /**
@@ -372,6 +556,8 @@ export function pointCloud(
         vec4 mv = modelViewMatrix * vec4(position, 1.0);
         gl_Position = projectionMatrix * mv;
         gl_PointSize = uSize * size * uPixelRatio * (4.0 / max(0.1, -mv.z));
+        // 大きさ 0 でも 1 画素の点が描かれることがあるので、画面の外へ出す
+        if (size <= 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
       }
     `,
     fragmentShader: /* glsl */ `
@@ -382,7 +568,7 @@ export function pointCloud(
         float d = length(c);
         ${
           additive
-            ? "float a = smoothstep(0.5, 0.0, d); a *= a;"
+            ? "float a = 1.0 - smoothstep(0.0, 0.5, d); a *= a;"
             : "float a = 1.0 - smoothstep(0.4, 0.5, d);"
         }
         if (a < 0.01) discard;
@@ -397,6 +583,13 @@ export function pointCloud(
   });
   const points = new Points(geometry, material);
   points.frustumCulled = false;
+  points.onBeforeRender = (renderer) => {
+    const { uPixelRatio } = material.uniforms;
+    if (uPixelRatio) {
+      uPixelRatio.value =
+        renderer.getPixelRatio() * pointScale(renderer.getSize(canvasSize));
+    }
+  };
   const commit = () => {
     const position = geometry.getAttribute("position");
     const color = geometry.getAttribute("color");
@@ -431,16 +624,18 @@ export function ramp(
   return from.lerp(to, clamped - index);
 }
 
+// 頂点ごとに毎フレーム呼ばれることがあるので、色は先に Color にしておく。
 const terrainStops = [
-  [0, "#123a5c"],
-  [0.3, "#2a7f9e"],
-  [0.36, "#d8c48f"],
-  [0.42, "#6aa04f"],
-  [0.6, "#3f7240"],
-  [0.74, "#7c7266"],
-  [0.86, "#9d958a"],
-  [0.93, "#eef2f6"],
+  [0, new Color("#123a5c")],
+  [0.3, new Color("#2a7f9e")],
+  [0.36, new Color("#d8c48f")],
+  [0.42, new Color("#6aa04f")],
+  [0.6, new Color("#3f7240")],
+  [0.74, new Color("#7c7266")],
+  [0.86, new Color("#9d958a")],
+  [0.93, new Color("#eef2f6")],
 ] as const;
+const terrainRock = new Color("#6f675d");
 
 /** 標高（0〜1）と傾き（0 = 平ら〜1 = 垂直）から地形の色を決める。 */
 export function terrainColor(height01: number, slope: number, out: Color) {
@@ -454,9 +649,9 @@ export function terrainColor(height01: number, slope: number, out: Color) {
   }
   const [h0, c0] = terrainStops[index] ?? terrainStops[0];
   const [h1, c1] = terrainStops[index + 1] ?? terrainStops[0];
-  out.set(c0).lerp(new Color(c1), clamp((h - h0) / Math.max(1e-4, h1 - h0)));
+  out.copy(c0).lerp(c1, clamp((h - h0) / Math.max(1e-4, h1 - h0)));
   if (h > 0.36 && slope > 0.55) {
-    out.lerp(new Color("#6f675d"), clamp((slope - 0.55) * 3));
+    out.lerp(terrainRock, clamp((slope - 0.55) * 3));
   }
   return out;
 }
@@ -480,49 +675,63 @@ export function disposeObject(root: Object3D) {
   });
 }
 
-/** 通った位置を記録して、先端ほど明るい光の尾を描く（加算合成）。 */
+/**
+ * 通った位置を記録して、先端ほど明るい光の尾を描く（加算合成）。
+ * 明るい地面の上では色が白く飛ぶので、fade に地面の色を渡し、古い端ほどその色に溶ける線にする。
+ */
 export function trail(
   length: number,
   color: ColorRepresentation,
-  options: { width?: number } = {}
+  options: { width?: number; fade?: ColorRepresentation } = {}
 ) {
   const base = new Color(color);
+  const end = new Color(options.fade ?? "#000000");
   const history: Vector3[] = [];
-  const material = new LineMaterial({
-    vertexColors: true,
-    linewidth: options.width ?? 3,
-    transparent: true,
-    depthWrite: false,
-    blending: AdditiveBlending,
-    worldUnits: false,
-  });
-  const line = new Line2(new LineGeometry(), material);
+  const capacity = Math.max(1, length - 1);
+  const { geometry, values, commit } = lineBuffers(capacity, false);
+  const colors = new Float32Array(capacity * 6);
+  const colorBuffer = pairedAttributes(geometry, colors, 3, [
+    "instanceColorStart",
+    "instanceColorEnd",
+  ]);
+  const line = new LineSegments2(
+    geometry,
+    new LineMaterial({
+      vertexColors: true,
+      linewidth: options.width ?? 3,
+      transparent: true,
+      depthWrite: false,
+      blending: options.fade === undefined ? AdditiveBlending : NormalBlending,
+      worldUnits: false,
+    })
+  );
   line.frustumCulled = false;
   line.visible = false;
+
+  const shade = new Color();
+  /** 古い端から数えて index 番目の点の色。 */
+  const shadeAt = (index: number) =>
+    shade.lerpColors(end, base, ((index + 1) / history.length) ** 1.6);
   const rebuild = () => {
-    if (history.length < 2) {
-      line.visible = false;
-      return;
-    }
-    const positions: number[] = [];
-    const colors: number[] = [];
+    let previous: Vector3 | undefined;
+    let at = 0;
     for (const [index, point] of history.entries()) {
-      const strength = ((index + 1) / history.length) ** 1.6;
-      positions.push(point.x, point.y, point.z);
-      colors.push(base.r * strength, base.g * strength, base.b * strength);
+      if (previous) {
+        previous.toArray(values, at);
+        point.toArray(values, at + 3);
+        shadeAt(index - 1).toArray(colors, at);
+        shadeAt(index).toArray(colors, at + 3);
+        at += 6;
+      }
+      previous = point;
     }
-    const geometry = new LineGeometry();
-    geometry.setPositions(positions);
-    geometry.setColors(colors);
-    line.geometry.dispose();
-    line.geometry = geometry;
-    line.visible = true;
+    commit(at / 6);
+    colorBuffer.needsUpdate = true;
+    line.visible = at > 0;
   };
   const push = (point: Vector3) => {
-    history.push(point.clone());
-    while (history.length > length) {
-      history.shift();
-    }
+    const oldest = history.length >= length ? history.shift() : undefined;
+    history.push((oldest ?? new Vector3()).copy(point));
     rebuild();
   };
   const reset = () => {

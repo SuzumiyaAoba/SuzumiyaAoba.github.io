@@ -1,15 +1,25 @@
 import {
   BoxGeometry,
+  BufferGeometry,
   Color,
+  ConeGeometry,
+  CylinderGeometry,
+  DoubleSide,
   Group,
   InstancedMesh,
   Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  RingGeometry,
+  SphereGeometry,
   Vector3,
 } from "three";
 import type { ColorRepresentation } from "three";
-import { standard } from "./kit";
-import { walkPose } from "./mannequin";
+import { part, plantField, propField } from "./flora";
+import { hash2, palette, standard, TAU } from "./kit";
+import { locomotion } from "./mannequin";
 import type { Mannequin } from "./mannequin";
+import { length2 } from "./numeric";
 
 /** 格子の地図。セル番号は row * cols + col。x は列、z は行の向き。 */
 export type GridMap = {
@@ -24,32 +34,46 @@ export type GridMap = {
   kind: string[];
 };
 
-const TERRAIN: Record<string, { cost: number; color: string; name: string }> = {
-  ".": { cost: 1, color: "#2a3646", name: "平地" },
-  ",": { cost: 2, color: "#2d5a3c", name: "林" },
-  "~": { cost: 4, color: "#4d4330", name: "沼" },
+/** 地図の文字。 */
+export const WALL = "#";
+export const PLAIN = ".";
+export const WOODS = ",";
+export const SWAMP = "~";
+
+/** 地形ごとの、1 マス進むコストと色。 */
+export const TERRAIN: Record<string, { cost: number; color: string }> = {
+  [PLAIN]: { cost: 1, color: "#3b3833" },
+  [WOODS]: { cost: 2, color: "#35563a" },
+  [SWAMP]: { cost: 4, color: "#54492f" },
 };
+
+const WALL_COLOR = "#8c857a";
+
+/** セルの地形を変える。 */
+export function setKind(map: GridMap, index: number, kind: string) {
+  map.kind[index] = kind;
+  map.blocked[index] = kind === WALL ? 1 : 0;
+  map.cost[index] = TERRAIN[kind]?.cost ?? 1;
+}
 
 /** 文字列の地図を読む。「#」は壁、それ以外は TERRAIN の地形。 */
 export function parseMap(lines: readonly string[], cell = 0.5): GridMap {
   const rows = lines.length;
   const cols = Math.max(...lines.map((line) => line.length));
-  const blocked = new Uint8Array(cols * rows);
-  const cost = new Float32Array(cols * rows).fill(1);
-  const kind: string[] = [];
+  const map: GridMap = {
+    cols,
+    rows,
+    cell,
+    blocked: new Uint8Array(cols * rows),
+    cost: new Float32Array(cols * rows),
+    kind: [],
+  };
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
-      const ch = lines[r]?.charAt(c) || ".";
-      const index = r * cols + c;
-      kind[index] = ch;
-      if (ch === "#") {
-        blocked[index] = 1;
-      } else {
-        cost[index] = TERRAIN[ch]?.cost ?? 1;
-      }
+      setKind(map, r * cols + c, lines[r]?.charAt(c) || PLAIN);
     }
   }
-  return { cols, rows, cell, blocked, cost, kind };
+  return map;
 }
 
 const colOf = (map: GridMap, index: number) => index % map.cols;
@@ -77,6 +101,56 @@ export function cellAt(map: GridMap, x: number, z: number) {
 export const walkable = (map: GridMap, index: number) =>
   index >= 0 && index < map.blocked.length && map.blocked[index] === 0;
 
+/**
+ * 向き（dx, dz。長さ 1）へ進んで、壁に当たるまでの距離。max まで当たらなければ max を返す。
+ * 格子の境目を 1 本ずつたどるので、細い壁も飛び越えない。
+ */
+export function castRay(
+  map: GridMap,
+  from: Vector3,
+  dx: number,
+  dz: number,
+  max: number
+) {
+  // セルの左上の角が整数になる座標
+  const x = from.x / map.cell + map.cols / 2;
+  const z = from.z / map.cell + map.rows / 2;
+  let col = Math.floor(x);
+  let row = Math.floor(z);
+  const strideX = map.cell / Math.max(1e-9, Math.abs(dx));
+  const strideZ = map.cell / Math.max(1e-9, Math.abs(dz));
+  let nextX = (dx > 0 ? col + 1 - x : x - col) * strideX;
+  let nextZ = (dz > 0 ? row + 1 - z : z - row) * strideZ;
+  for (;;) {
+    const travelled = Math.min(nextX, nextZ);
+    if (travelled >= max) {
+      return max;
+    }
+    if (nextX < nextZ) {
+      nextX += strideX;
+      col += Math.sign(dx);
+    } else {
+      nextZ += strideZ;
+      row += Math.sign(dz);
+    }
+    const outside = col < 0 || row < 0 || col >= map.cols || row >= map.rows;
+    if (outside || !walkable(map, row * map.cols + col)) {
+      return travelled;
+    }
+  }
+}
+
+/** 2 点の間に壁がないか。 */
+export function lineOfSight(map: GridMap, a: Vector3, b: Vector3) {
+  const dx = b.x - a.x;
+  const dz = b.z - a.z;
+  const distance = length2(dx, dz);
+  return (
+    distance < 1e-6 ||
+    castRay(map, a, dx / distance, dz / distance, distance) >= distance
+  );
+}
+
 const STEPS = [
   [1, 0],
   [-1, 0],
@@ -88,8 +162,8 @@ const STEPS = [
   [-1, -1],
 ] as const;
 
-/** 隣のセルと、そこへ進むコスト（移動先の地形コスト × 距離）。斜めは角をすり抜けない。 */
-export function neighbors(map: GridMap, index: number, diagonal: boolean) {
+/** 隣のセルと、そこまでの長さ（縦横 1、斜め √2）。斜めは角をすり抜けない。 */
+function neighbors(map: GridMap, index: number, diagonal: boolean) {
   const c = colOf(map, index);
   const r = rowOf(map, index);
   const result: [number, number][] = [];
@@ -113,7 +187,7 @@ export function neighbors(map: GridMap, index: number, diagonal: boolean) {
     ) {
       continue;
     }
-    result.push([next, (map.cost[next] ?? 1) * (isDiagonal ? Math.SQRT2 : 1)]);
+    result.push([next, isDiagonal ? Math.SQRT2 : 1]);
   }
   return result;
 }
@@ -185,8 +259,16 @@ export class MinHeap {
   }
 }
 
-/** 斜め移動ありの格子での、最小コスト 1 の場合の距離の見積もり（オクタイル距離）。 */
-function octile(map: GridMap, a: number, b: number, diagonal: boolean) {
+/**
+ * 2 つのセルの間の、残りのコストの見積もり。地形のコストは 1 以上なので、実際のコストを超えない。
+ * 斜めに進めるならオクタイル距離、進めないなら縦横の差の和。
+ */
+export function estimate(
+  map: GridMap,
+  a: number,
+  b: number,
+  diagonal: boolean
+) {
   const dx = Math.abs(colOf(map, a) - colOf(map, b));
   const dy = Math.abs(rowOf(map, a) - rowOf(map, b));
   return diagonal ? dx + dy + (Math.SQRT2 - 2) * Math.min(dx, dy) : dx + dy;
@@ -195,8 +277,10 @@ function octile(map: GridMap, a: number, b: number, diagonal: boolean) {
 export type SearchMode = "dijkstra" | "astar" | "greedy";
 
 /**
- * 格子の上で経路を探す。アニメーション用に、各セルが開いた（候補に入った）順番と、
- * 閉じた（確定した）順番を記録する。goal が -1 なら全体を調べる（ダイクストラ法の距離の場）。
+ * 格子の上で経路を探す。1 歩のコストは、入る先のセルの地形のコスト × 長さ。
+ * アニメーション用に、各セルが開いた（候補に入った）順番と、閉じた（確定した）順番を記録する。
+ * goal が -1 なら全体を調べる（ダイクストラ法の距離の場）。
+ * reversed を付けると、各セルから始点へ向かって歩くときのコストで数える。
  */
 export function gridSearch(
   map: GridMap,
@@ -207,6 +291,7 @@ export function gridSearch(
     diagonal: boolean;
     weight?: number;
     limit?: number;
+    reversed?: boolean;
   }
 ) {
   const n = map.cols * map.rows;
@@ -218,7 +303,7 @@ export function gridSearch(
   const weight = options.weight ?? 1;
   const limit = options.limit ?? Number.POSITIVE_INFINITY;
   const h = (index: number) =>
-    goal < 0 ? 0 : octile(map, index, goal, options.diagonal);
+    goal < 0 ? 0 : estimate(map, index, goal, options.diagonal);
   const priority = (index: number) => {
     switch (options.mode) {
       case "dijkstra": {
@@ -285,6 +370,7 @@ function relaxNeighborEdges(
     diagonal: boolean;
     weight?: number;
     limit?: number;
+    reversed?: boolean;
   },
   closedAt: Int32Array<ArrayBuffer>,
   g: Float32Array<ArrayBuffer>,
@@ -295,11 +381,12 @@ function relaxNeighborEdges(
   heap: MinHeap,
   priority: (index: number) => number
 ) {
-  for (const [next, stepCost] of neighbors(map, current, options.diagonal)) {
+  for (const [next, length] of neighbors(map, current, options.diagonal)) {
     if ((closedAt[next] ?? -1) >= 0) {
       continue;
     }
-    const candidate = (g[current] ?? 0) + stepCost;
+    const entered = options.reversed === true ? current : next;
+    const candidate = (g[current] ?? 0) + (map.cost[entered] ?? 1) * length;
     if (candidate < (g[next] ?? 0) && candidate <= limit) {
       g[next] = candidate;
       parent[next] = current;
@@ -311,65 +398,67 @@ function relaxNeighborEdges(
   }
 }
 
-/** 格子の床と壁を描く。tint でセルの色を上書きできる（null で地形の色に戻す）。 */
+/** 沼に生える草。細い円錐を数本、根元をそろえて束ねる。 */
+const reedParts = () =>
+  [0, 1, 2, 3].map((blade) => {
+    const height = 0.75 + (blade % 2) * 0.25;
+    const turn = (blade / 4) * TAU + 0.4;
+    return part(
+      new ConeGeometry(0.06, height, 4)
+        .translate(0, height / 2, 0)
+        .rotateX(0.18)
+        .rotateY(turn)
+        .translate(Math.sin(turn) * 0.24, 0, Math.cos(turn) * 0.24),
+      blade % 2 === 0 ? "#8d8a4a" : "#6f7440"
+    );
+  });
+
+/**
+ * 格子の床と壁、林の木、沼の草を描く。tint でセルの色を上書きできる（null で地形の色に戻す）。
+ * 地図の地形を変えたときは refresh を呼ぶ。色を変えたあとは commit で反映する。
+ */
 export function gridView(map: GridMap, options: { wallHeight?: number } = {}) {
   const group = new Group();
   const n = map.cols * map.rows;
-  const tileGeometry = new BoxGeometry(map.cell * 0.94, 0.06, map.cell * 0.94);
+  const wallHeight = options.wallHeight ?? 0.5;
   const tiles = new InstancedMesh(
-    tileGeometry,
-    standard("#ffffff", { roughness: 0.85 }),
+    new BoxGeometry(map.cell * 0.95, 0.06, map.cell * 0.95),
+    standard("#ffffff", { roughness: 0.9 }),
     n
   );
   tiles.receiveShadow = true;
-  const wallHeight = options.wallHeight ?? 0.7;
-  const wallGeometry = new BoxGeometry(map.cell, wallHeight, map.cell);
-  const wallCount = map.blocked.reduce((sum, value) => sum + value, 0);
   const walls = new InstancedMesh(
-    wallGeometry,
-    standard("#6b7688", { roughness: 0.75 }),
-    Math.max(1, wallCount)
+    new BoxGeometry(map.cell, wallHeight, map.cell),
+    standard(WALL_COLOR, { roughness: 0.85 }),
+    n
   );
   walls.castShadow = true;
   walls.receiveShadow = true;
+  const trees = plantField("conifer", n);
+  const reeds = propField(reedParts(), n);
+  for (const mesh of [tiles, walls]) {
+    mesh.frustumCulled = false;
+  }
+  group.add(tiles, walls, trees, reeds);
+
+  const base = Array.from({ length: n }, () => new Color());
   const matrix = new Matrix4();
   const center = new Vector3();
-  const color = new Color();
-  let wall = 0;
-  for (let index = 0; index < n; index++) {
-    cellCenter(map, index, center);
-    if (map.blocked[index] === 1) {
-      matrix.makeTranslation(center.x, wallHeight / 2, center.z);
-      walls.setMatrixAt(wall++, matrix);
-      matrix.makeScale(0, 0, 0);
-      tiles.setMatrixAt(index, matrix);
-    } else {
-      matrix.makeTranslation(center.x, -0.03, center.z);
-      tiles.setMatrixAt(index, matrix);
-    }
-    tiles.setColorAt(
-      index,
-      color.set(TERRAIN[map.kind[index] ?? "."]?.color ?? "#2a3646")
-    );
-  }
-  walls.count = wallCount;
-  group.add(tiles, walls);
-  const base = (index: number) =>
-    color.set(TERRAIN[map.kind[index] ?? "."]?.color ?? "#2a3646");
+  const shade = new Color();
+  const over = new Color();
+
   const tint = (
     index: number,
     value: ColorRepresentation | null,
     amount = 1
   ) => {
-    const terrain = base(index).clone();
-    tiles.setColorAt(
-      index,
-      value === null ? terrain : terrain.lerp(new Color(value), amount)
-    );
-  };
-  const reset = () => {
-    for (let index = 0; index < n; index++) {
-      tiles.setColorAt(index, base(index));
+    const own = base[index];
+    if (own) {
+      shade.copy(own);
+      tiles.setColorAt(
+        index,
+        value === null ? shade : shade.lerp(over.set(value), amount)
+      );
     }
   };
   const commit = () => {
@@ -377,13 +466,94 @@ export function gridView(map: GridMap, options: { wallHeight?: number } = {}) {
       tiles.instanceColor.needsUpdate = true;
     }
   };
-  const dispose = () => {
-    tileGeometry.dispose();
-    wallGeometry.dispose();
-    tiles.dispose();
-    walls.dispose();
+  const placePlant = (index: number, kind: string) => {
+    const turn = hash2(index, 1) * TAU;
+    const size = 0.85 + hash2(index, 2) * 0.3;
+    if (kind === WOODS) {
+      trees.plant(center, map.cell * size, turn);
+    } else if (kind === SWAMP) {
+      reeds.plant(center, map.cell * 0.5 * size, turn);
+    }
   };
-  return Object.assign(group, { tint, reset, commit, dispose, tiles, walls });
+  const refresh = () => {
+    trees.restart();
+    reeds.restart();
+    let wall = 0;
+    for (const [index, own] of base.entries()) {
+      const kind = map.kind[index] ?? PLAIN;
+      cellCenter(map, index, center);
+      own
+        .set(TERRAIN[kind]?.color ?? WALL_COLOR)
+        .multiplyScalar(0.94 + hash2(index, 3) * 0.12);
+      if (kind === WALL) {
+        matrix.makeTranslation(center.x, wallHeight / 2, center.z);
+        walls.setMatrixAt(wall++, matrix);
+        matrix.makeScale(0, 0, 0);
+      } else {
+        matrix.makeTranslation(center.x, -0.03, center.z);
+        placePlant(index, kind);
+      }
+      tiles.setMatrixAt(index, matrix);
+      tint(index, null);
+    }
+    walls.count = wall;
+    walls.instanceMatrix.needsUpdate = true;
+    tiles.instanceMatrix.needsUpdate = true;
+    trees.commit();
+    reeds.commit();
+    commit();
+  };
+  refresh();
+  const dispose = () => {
+    for (const mesh of [tiles, walls, trees, reeds]) {
+      mesh.dispose();
+    }
+  };
+  return Object.assign(group, { tint, refresh, commit, dispose });
+}
+
+/** つかみやすいように重ねる、見えない球。 */
+const grip = (radius: number, height: number) => {
+  const mesh = new Mesh(
+    new SphereGeometry(radius, 12, 8),
+    new MeshBasicMaterial({ visible: false })
+  );
+  mesh.position.y = height;
+  return mesh;
+};
+
+/** 行き先に立てる旗。 */
+export function goalFlag(color: ColorRepresentation = palette.coral) {
+  const pole = new Mesh(
+    new CylinderGeometry(0.02, 0.02, 0.85, 8),
+    standard(palette.base, { roughness: 0.5 })
+  );
+  pole.position.y = 0.425;
+  pole.castShadow = true;
+  const cloth = new BufferGeometry().setFromPoints([
+    new Vector3(0, 0.85, 0),
+    new Vector3(0, 0.51, 0),
+    new Vector3(0.4, 0.68, 0),
+  ]);
+  cloth.computeVertexNormals();
+  const material = standard(color, { emissive: 0.45 });
+  material.side = DoubleSide;
+  const pennant = new Mesh(cloth, material);
+  pennant.castShadow = true;
+  return new Group().add(pole, pennant, grip(0.5, 0.45));
+}
+
+/** 床に置く輪。出発点や、つかんで動かせる人物の足元に置く。 */
+export function floorRing(
+  color: ColorRepresentation = palette.lime,
+  radius = 0.2
+) {
+  const ring = new Mesh(
+    new RingGeometry(radius * 0.78, radius, 40).rotateX(-Math.PI / 2),
+    new MeshBasicMaterial({ color, toneMapped: false })
+  );
+  ring.position.y = 0.012;
+  return new Group().add(ring, grip(radius * 2, 0.1));
 }
 
 /**
@@ -394,14 +564,17 @@ export function walker(
   man: Mannequin,
   options: { speed?: number; scale?: number } = {}
 ) {
-  const scale = options.scale ?? 0.55;
-  man.root.scale.setScalar(scale);
   let points: Vector3[] = [];
   let segment = 0;
-  let travelled = 0;
-  let phase = 0;
   let heading = 0;
+  let animate = locomotion(man);
   const direction = new Vector3();
+  /** 体の大きさを変える。 */
+  const resize = (scale: number) => {
+    man.root.scale.setScalar(scale);
+    animate = locomotion(man, scale);
+  };
+  resize(options.scale ?? 0.55);
   const setPath = (next: readonly Vector3[]) => {
     points = next.map((point) => point.clone());
     segment = 0;
@@ -410,44 +583,35 @@ export function walker(
       man.root.position.copy(first);
     }
   };
+  /** 今の区間を最大 remaining だけ進み、進んだ距離を返す。 */
+  const advance = (target: Vector3, remaining: number, dt: number) => {
+    direction.subVectors(target, man.root.position).setY(0);
+    const distance = direction.length();
+    if (distance > 1e-4) {
+      const delta = Math.atan2(direction.x, direction.z) - heading;
+      heading +=
+        Math.atan2(Math.sin(delta), Math.cos(delta)) * (1 - Math.exp(-dt * 12));
+    }
+    if (distance <= remaining) {
+      man.root.position.copy(target);
+      segment++;
+      return distance;
+    }
+    man.root.position.addScaledVector(direction, remaining / distance);
+    return remaining;
+  };
   const update = (dt: number, speed = options.speed ?? 1.2) => {
-    let remaining = speed * dt;
     let moved = 0;
-    while (remaining > 0 && segment < points.length - 1) {
+    while (moved < speed * dt - 1e-9) {
       const target = points[segment + 1];
       if (!target) {
         break;
       }
-      direction.subVectors(target, man.root.position).setY(0);
-      const distance = direction.length();
-      if (distance <= remaining) {
-        man.root.position.copy(target);
-        remaining -= distance;
-        moved += distance;
-        segment++;
-      } else {
-        direction.divideScalar(distance);
-        man.root.position.addScaledVector(direction, remaining);
-        moved += remaining;
-        remaining = 0;
-      }
-      if (distance > 1e-4) {
-        const desired = Math.atan2(direction.x, direction.z);
-        let delta = desired - heading;
-        delta = Math.atan2(Math.sin(delta), Math.cos(delta));
-        heading += delta * Math.min(1, dt * 10);
-      }
+      moved += advance(target, speed * dt - moved, dt);
     }
     man.root.rotation.y = heading;
-    travelled += moved;
-    const walking = moved > 1e-5;
-    phase = (phase + moved / (scale * 1.3)) % 1;
-    if (walking) {
-      walkPose(man, phase, 0.9);
-    } else {
-      man.rest();
-    }
-    return { done: segment >= points.length - 1, travelled };
+    animate(moved, dt > 0 ? moved / dt : 0, dt);
+    return { done: segment >= points.length - 1 };
   };
   const face = (target: Vector3) => {
     heading = Math.atan2(
@@ -460,6 +624,7 @@ export function walker(
     setPath,
     update,
     face,
+    resize,
     get position() {
       return man.root.position;
     },

@@ -1,30 +1,59 @@
-import { CylinderGeometry, Mesh, Vector3 } from "three";
-import { palette, standard } from "../../kit";
-import { FluidTank, tankView } from "../../particleFluid";
-import type { DemoModule } from "../../types";
+import { Color, Vector3 } from "three";
+import { clamp, fixedStep, palette, polyline, TAU } from "../../kit";
+import {
+  LIQUID_LOOKS,
+  liquidView,
+  SPEED_COLORS,
+  stirringRod,
+} from "../../liquid";
+import { SphWater } from "../../sph-water";
+import type { DemoModule, DemoParams } from "../../types";
 
-const WIDTH = 3.2;
-const HEIGHT = 2.2;
-const SPACING = 0.05;
-const RADIUS = 0.12;
-const GRAVITY = 9.81;
+const WIDTH = 3.6;
+const HEIGHT = 1.8;
+const SPACING = 0.04;
+const RADIUS = SPACING * 2.4;
 const ORIGIN = new Vector3(-WIDTH / 2, 0, 0);
-const PADDLE = 0.2;
+const COLUMN = { width: 1.2, height: 1.5 };
+const STEP = 1 / 120;
+/** ダムを崩してから、次に崩すまでの秒数。 */
+const CYCLE = 9;
+/** 粘り気のつまみを端まで上げたときの、速度をそろえる速さ（1/秒）。 */
+const MAX_VISCOSITY = 300;
+/** これより弱いと、水の重さで目に見えて縮む。 */
+const WEAK_PRESSURE = 25;
+const STICKY = 0.6;
+
+const describe = (params: DemoParams) => {
+  if (params["color"] === "neighbors") {
+    return "黄色の円の中にいる粒子だけを、近いほど重く数える。その合計が、中心の粒子の密度になる。";
+  }
+  if (params["near"] !== true) {
+    return "ごく近い粒子どうしの反発がないと、粒子が重なって固まり、水のかさが減る。";
+  }
+  if (Number(params["stiffness"]) < WEAK_PRESSURE) {
+    return "圧力が弱いと、水は自分の重さで縮む。底ほど混み合い、弾むように揺れる。";
+  }
+  if (Number(params["viscosity"]) > STICKY) {
+    return "近くの粒子と速度を強くそろえるので、はちみつのようにゆっくり広がる。";
+  }
+  return "粒子は、周りが基準より混んでいれば押しのけ合い、すいていれば引き寄せ合う。それだけで水面ができる。";
+};
 
 export const demo: DemoModule = {
-  alt: "水槽の中の水を、たくさんの粒子で表す SPH（平滑化粒子流体力学）のデモ。各粒子は、周りの粒子がどれだけ近くに集まっているかを重み付きで数えて自分の密度を求め、密度が高すぎれば周りを押しのける。ダムが崩れるように水が流れ出し、壁で跳ね返り、やがて平らな水面になる。水槽の中をドラッグすると、棒で水をかき混ぜられる。",
-  camera: { position: [0, 1.3, 4.6], target: [0, 1, 0] },
+  alt: "水槽の左に積んだ水の柱が崩れ、棒にぶつかってしぶきを上げ、壁で跳ね返って平らな水面に落ち着くまでを、SPH（平滑化粒子流体力学）で計算するデモ。水は約 1,100 個の粒子でできている。各粒子は、決まった範囲にいる粒子を近いほど重く数えて自分の密度を求め、混みすぎていれば周りを押しのける。棒はドラッグで動かせる。",
+  camera: { position: [0.6, 1.6, 4.3], target: [0, 0.8, 0], fov: 34 },
   controls: [
     { type: "button", key: "dam", label: "ダムを崩す" },
+    { type: "toggle", key: "loop", label: "自動でくり返す", value: true },
     {
       type: "range",
       key: "stiffness",
       label: "圧力の強さ",
-      min: 4,
+      min: 5,
       max: 80,
       step: 1,
-      value: 30,
-      hint: "弱いと水が縮みやすく、ぶよぶよした動きになります。",
+      value: 60,
     },
     {
       type: "toggle",
@@ -37,9 +66,16 @@ export const demo: DemoModule = {
       key: "viscosity",
       label: "粘り気",
       min: 0,
-      max: 3,
+      max: 1,
       step: 0.05,
-      value: 0.2,
+      value: 0.1,
+    },
+    {
+      type: "select",
+      key: "look",
+      label: "表示",
+      value: "both",
+      options: LIQUID_LOOKS,
     },
     {
       type: "select",
@@ -49,135 +85,132 @@ export const demo: DemoModule = {
       options: [
         { value: "speed", label: "速さ" },
         { value: "density", label: "密度（混み具合）" },
+        { value: "neighbors", label: "1 つの粒子の近傍" },
       ],
     },
   ],
   legend: [
-    { color: "#1d5fd6", label: "遅い / 疎ら" },
-    { color: "#bfeaff", label: "速い / 密集" },
-    { color: palette.coral, label: "ドラッグで動かす棒" },
+    {
+      color: SPEED_COLORS[0],
+      label: "遅い",
+      when: [{ key: "color", is: ["speed"] }],
+    },
+    {
+      color: SPEED_COLORS[0],
+      label: "すいている",
+      when: [{ key: "color", is: ["density"] }],
+    },
+    {
+      color: SPEED_COLORS[1],
+      label: "速い",
+      when: [{ key: "color", is: ["speed"] }],
+    },
+    {
+      color: SPEED_COLORS[1],
+      label: "混んでいる",
+      when: [{ key: "color", is: ["density"] }],
+    },
+    {
+      color: palette.amber,
+      label: "近傍（近いほど明るい）",
+      when: [{ key: "color", is: ["neighbors"] }],
+    },
+    { color: palette.coral, label: "動かせる棒" },
   ],
-  hint: "水槽の中をドラッグすると、棒で水をかき混ぜられます。",
+  hint: "棒をドラッグすると、水をかき混ぜられます。",
   setup(context) {
-    const { scene, params, pointer } = context;
-    const tank = new FluidTank({
+    const { scene, params } = context;
+    const water = new SphWater({
       width: WIDTH,
       height: HEIGHT,
       radius: RADIUS,
-      capacity: 900,
+      spacing: SPACING,
+      capacity: 1300,
     });
-    const view = tankView(context, tank, {
+    const view = liquidView(context, {
       origin: ORIGIN,
-      particleRadius: 0.034,
+      width: WIDTH,
+      height: HEIGHT,
+      spacing: SPACING,
+      capacity: water.capacity,
     });
-    const density = new Float64Array(tank.capacity);
-    const nearDensity = new Float64Array(tank.capacity);
-    const paddle = new Mesh(
-      new CylinderGeometry(PADDLE, PADDLE, 0.5, 32),
-      standard(palette.coral, { roughness: 0.4 })
-    );
-    paddle.rotation.x = Math.PI / 2;
-    paddle.visible = false;
-    scene.add(paddle);
-    const dam = () => tank.fillBlock(0.05, 0.05, 1.1, 1.5, SPACING);
-    dam();
-    // 静止した水の中での密度（基準の密度）
-    tank.findNeighbors();
-    let restDensity = 0;
-    {
-      const i = Math.floor(tank.count / 2) + 5;
-      for (
-        let t = tank.neighborStart[i] ?? 0;
-        t < (tank.neighborStart[i + 1] ?? 0);
-        t++
-      ) {
-        const j = tank.neighbors[t] ?? 0;
-        const q =
-          1 -
-          Math.hypot(
-            (tank.x[j] ?? 0) - (tank.x[i] ?? 0),
-            (tank.y[j] ?? 0) - (tank.y[i] ?? 0)
-          ) /
-            RADIUS;
-        restDensity += q * q;
-      }
-    }
-    const hit = new Vector3();
-    let obstacle: { x: number; y: number; r: number } | null = null;
+    const rod = stirringRod(context, {
+      origin: ORIGIN,
+      width: WIDTH,
+      height: HEIGHT,
+      radius: 0.17,
+      x: 2.35,
+      y: 0.24,
+      onDrag: () => context.setParam("loop", false),
+    });
 
-    const step = (
-      h: number,
-      stiffness: number,
-      nearStiffness: number,
-      viscosity: number
-    ) => {
-      const { x, y, vx, vy, px, py } = tank;
-      // 1. 重力で速度を更新し、位置を予測する
-      for (let i = 0; i < tank.count; i++) {
-        vy[i] = (vy[i] ?? 0) - GRAVITY * h;
+    // 追いかける 1 粒と、密度を数える範囲
+    const ring = polyline(
+      Array.from({ length: 49 }, (_, k) => {
+        const angle = (k / 48) * TAU;
+        return new Vector3(Math.cos(angle), Math.sin(angle), 0).multiplyScalar(
+          RADIUS
+        );
+      }),
+      palette.amber,
+      { width: 2.5 }
+    );
+    ring.material.depthTest = false;
+    ring.renderOrder = 5;
+    scene.add(ring);
+
+    let clock = 0;
+    // 水の柱の中ほどにいる粒子
+    const perRow = Math.ceil(COLUMN.width / SPACING);
+    const middleRow = Math.floor(COLUMN.height / SPACING / 2);
+    const tracked = middleRow * perRow + Math.floor(perRow * 0.6);
+    const dam = () => {
+      water.fillColumn(COLUMN.width, COLUMN.height);
+      clock = 0;
+    };
+    const advance = () => {
+      clock += STEP;
+      if (clock > CYCLE && params["loop"] === true) {
+        dam();
       }
-      tank.findNeighbors();
-      // 2. 粘り気：近づき合う 2 粒子の速度差を少し打ち消す
-      applyViscosity(viscosity, x, y, vx, vy, h);
-      for (let i = 0; i < tank.count; i++) {
-        px[i] = x[i] ?? 0;
-        py[i] = y[i] ?? 0;
-        x[i] = (x[i] ?? 0) + (vx[i] ?? 0) * h;
-        y[i] = (y[i] ?? 0) + (vy[i] ?? 0) * h;
+      rod.move(STEP);
+      water.step(
+        STEP,
+        {
+          stiffness: Number(params["stiffness"]),
+          nearRepulsion: params["near"] === true,
+          viscosity: MAX_VISCOSITY * Number(params["viscosity"]) ** 3,
+        },
+        rod.rod
+      );
+    };
+    dam();
+    // 開いた瞬間に、水が棒へ向かって崩れ出しているところから始める
+    for (let k = 0; k < 50; k++) {
+      advance();
+    }
+    const run = fixedStep(STEP, 5);
+
+    const sparse = new Color(SPEED_COLORS[0]);
+    const dense = new Color(SPEED_COLORS[1]);
+    const near = new Color(palette.amber);
+    const paintDensity = (i: number, out: Color) => {
+      const ratio = (water.density[i] ?? 0) / water.restDensity;
+      out.copy(sparse).lerp(dense, clamp((ratio - 0.6) / 0.9));
+    };
+    const paintNeighbors = (i: number, out: Color) => {
+      const r = Math.hypot(
+        (water.x[i] ?? 0) - (water.x[tracked] ?? 0),
+        (water.y[i] ?? 0) - (water.y[tracked] ?? 0)
+      );
+      out.copy(sparse).multiplyScalar(0.45);
+      if (r < RADIUS) {
+        out.lerp(near, 0.25 + 0.75 * (1 - r / RADIUS) ** 2);
       }
-      // 3. 密度：近くの粒子ほど重く数える（カーネル関数 (1 − r/h)²）
-      for (let i = 0; i < tank.count; i++) {
-        let rho = 0;
-        let rhoNear = 0;
-        for (
-          let t = tank.neighborStart[i] ?? 0;
-          t < (tank.neighborStart[i + 1] ?? 0);
-          t++
-        ) {
-          const j = tank.neighbors[t] ?? 0;
-          const r = Math.hypot(
-            (x[j] ?? 0) - (x[i] ?? 0),
-            (y[j] ?? 0) - (y[i] ?? 0)
-          );
-          const q = Math.max(0, 1 - r / RADIUS);
-          rho += q * q;
-          rhoNear += q * q * q;
-        }
-        density[i] = rho;
-        nearDensity[i] = rhoNear;
-        // 4. 圧力：基準の密度より混んでいれば、周りを押しのける
-        const pressure = stiffness * (rho - restDensity);
-        const nearPressure = nearStiffness * rhoNear;
-        let dxSelf = 0;
-        let dySelf = 0;
-        for (
-          let t = tank.neighborStart[i] ?? 0;
-          t < (tank.neighborStart[i + 1] ?? 0);
-          t++
-        ) {
-          const j = tank.neighbors[t] ?? 0;
-          const dx = (x[j] ?? 0) - (x[i] ?? 0);
-          const dy = (y[j] ?? 0) - (y[i] ?? 0);
-          const r = Math.hypot(dx, dy);
-          if (r < 1e-9 || r >= RADIUS) {
-            continue;
-          }
-          const q = 1 - r / RADIUS;
-          const push = h * h * (pressure * q + nearPressure * q * q) * 0.5;
-          x[j] = (x[j] ?? 0) + (dx / r) * push;
-          y[j] = (y[j] ?? 0) + (dy / r) * push;
-          dxSelf -= (dx / r) * push;
-          dySelf -= (dy / r) * push;
-        }
-        x[i] = (x[i] ?? 0) + dxSelf;
-        y[i] = (y[i] ?? 0) + dySelf;
-      }
-      tank.collide(obstacle);
-      // 5. 位置の変化から速度を求め直す
-      for (let i = 0; i < tank.count; i++) {
-        vx[i] = ((x[i] ?? 0) - (px[i] ?? 0)) / h;
-        vy[i] = ((y[i] ?? 0) - (py[i] ?? 0)) / h;
-      }
+    };
+    const painters: Record<string, typeof paintDensity> = {
+      density: paintDensity,
+      neighbors: paintNeighbors,
     };
 
     return {
@@ -186,93 +219,30 @@ export const demo: DemoModule = {
           dam();
         }
       },
+      change(key, value) {
+        if (key === "color" && value === "neighbors") {
+          context.setParam("look", "particles");
+        }
+      },
       update({ dt }) {
-        const found = pointer.down
-          ? context.pointerOnPlane(
-              { normal: [0, 0, 1], origin: [0, 0, 0] },
-              hit
-            )
-          : null;
-        obstacle = found
-          ? { x: found.x - ORIGIN.x, y: found.y - ORIGIN.y, r: PADDLE }
-          : null;
-        paddle.visible = obstacle !== null;
-        if (found) {
-          paddle.position.set(found.x, found.y, 0);
-        }
-        const stiffness = Number(params["stiffness"]);
-        const nearStiffness = params["near"] === true ? stiffness * 2 : 0;
-        const viscosity = Number(params["viscosity"]);
-        if (dt > 0) {
-          const substeps = 2;
-          for (let s = 0; s < substeps; s++) {
-            step(
-              Math.min(dt, 1 / 30) / substeps,
-              stiffness,
-              nearStiffness,
-              viscosity
-            );
-          }
-        }
-        const byDensity = params["color"] === "density";
-        view.update((i) =>
-          byDensity
-            ? ((density[i] ?? 0) / restDensity - 0.6) * 1.6
-            : Math.hypot(tank.vx[i] ?? 0, tank.vy[i] ?? 0) / 3
+        run(dt, advance);
+        rod.sync(dt);
+        const color = String(params["color"]);
+        const showsNeighbors = color === "neighbors";
+        view.show(water, String(params["look"]), painters[color]);
+        ring.visible = showsNeighbors;
+        ring.position.set(
+          ORIGIN.x + (water.x[tracked] ?? 0),
+          ORIGIN.y + (water.y[tracked] ?? 0),
+          view.depthOf(tracked)
         );
-        let average = 0;
-        for (let i = 0; i < tank.count; i++) {
-          average += (density[i] ?? 0) / tank.count;
-        }
-        context.readout("粒子", `${tank.count}`);
+        context.readout("粒子", `${water.count}`);
         context.readout(
-          "平均の密度 / 基準",
-          `${((average / restDensity) * 100).toFixed(0)}%`
+          "水の中の密度 / 基準",
+          `${Math.round(water.innerDensity() * 100)}%`
         );
-        context.caption(
-          "SPH では、流体を小さな粒子の集まりとし、各粒子の密度を「近くにいる粒子を、距離に応じた重み（カーネル関数）で数えた量」で求める。密度が基準より高ければ圧力で周りを押しのけ、低ければ寄ってくる。格子がいらず、飛び散る水しぶきも自然に扱える。"
-        );
+        context.caption(describe(params));
       },
     };
-
-    function applyViscosity(
-      viscosity: number,
-      x: Float64Array,
-      y: Float64Array,
-      vx: Float64Array,
-      vy: Float64Array,
-      h: number
-    ) {
-      if (viscosity > 0) {
-        for (let i = 0; i < tank.count; i++) {
-          for (
-            let t = tank.neighborStart[i] ?? 0;
-            t < (tank.neighborStart[i + 1] ?? 0);
-            t++
-          ) {
-            const j = tank.neighbors[t] ?? 0;
-            if (j < i) {
-              continue;
-            }
-            const dx = (x[j] ?? 0) - (x[i] ?? 0);
-            const dy = (y[j] ?? 0) - (y[i] ?? 0);
-            const r = Math.hypot(dx, dy);
-            const q = r / RADIUS;
-            const nx = dx / r;
-            const ny = dy / r;
-            const u =
-              ((vx[i] ?? 0) - (vx[j] ?? 0)) * nx +
-              ((vy[i] ?? 0) - (vy[j] ?? 0)) * ny;
-            if (u > 0) {
-              const impulse = h * (1 - q) * viscosity * u * 0.5;
-              vx[i] = (vx[i] ?? 0) - impulse * nx;
-              vy[i] = (vy[i] ?? 0) - impulse * ny;
-              vx[j] = (vx[j] ?? 0) + impulse * nx;
-              vy[j] = (vy[j] ?? 0) + impulse * ny;
-            }
-          }
-        }
-      }
-    }
   },
 };

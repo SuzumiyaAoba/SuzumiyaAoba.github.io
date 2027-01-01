@@ -1,98 +1,269 @@
 import {
-  InstancedMesh,
-  Matrix4,
   Mesh,
-  RingGeometry,
   MeshBasicMaterial,
+  RingGeometry,
   SphereGeometry,
   Vector2,
   Vector3,
 } from "three";
-import { palette, polyline, rng, standard } from "../../kit";
-import { mannequin, walkPose } from "../../mannequin";
-import type { DemoModule } from "../../types";
+import { cycleLength } from "../../gait";
+import {
+  clamp,
+  fract,
+  palette,
+  polyline,
+  rng,
+  smoothstep,
+  TAU,
+} from "../../kit";
+import { mannequin, strideForSpeed, walkPose } from "../../mannequin";
+import type { DemoModule, DemoParams } from "../../types";
 
 const FPS = 30;
 const CLIP_FRAMES = 150;
-const FUTURE = [10, 20, 30] as const; // 未来の軌道を見るフレーム（0.33・0.67・1 秒後）
-const CYCLE_LENGTH = 1.45;
+/** 未来の軌道を見るフレーム（0.33・0.67・1 秒後）。 */
+const FUTURE = [10, 20, 30] as const;
+const HORIZON = 30;
+const WALK_SPEED = 1.1;
+const RUN_SPEED = 2.5;
+/** 入力に速度が追いつく速さ（1 秒あたり）。 */
+const RESPONSE = 4;
+/** 今の再生を続ける場合に差し引く値。小さな差で切り替え続けるのを防ぐ。 */
+const CONTINUE_BONUS = 0.02;
+/** 止まった位置が目的地からこれより離れていたら、もう一度向かう。 */
+const MISSED_DISTANCE = 0.45;
+/** 歩き回る範囲（中心からの距離）。 */
+const AREA = { x: 2.5, z: 1.5 } as const;
 
-type Clip = { name: string; speed: number; turn: number; frames: Frame[] };
-type Frame = {
-  x: number;
-  z: number;
-  yaw: number;
-  phase: number;
-  stride: number;
-  features: number[];
-};
+type Pose = { phase: number; stride: number; run: number };
+type Placement = { x: number; z: number; yaw: number };
+type Frame = Placement & Pose & { speed: number; features: readonly number[] };
+type Clip = { name: string; frames: readonly Frame[] };
 
-/** 速さ（m/s）と曲がる速さ（rad/s）で決まる、歩き・走り・旋回のクリップを作る（モーションキャプチャの代わり）。 */
-function makeClip(name: string, speed: number, turn: number): Clip {
-  const frames: Frame[] = [];
-  let x = 0;
-  let z = 0;
-  let yaw = 0;
-  let distance = 0;
-  const run = speed > 1.6;
-  for (let i = 0; i < CLIP_FRAMES + FUTURE[2] + 1; i++) {
-    const cycle = run ? CYCLE_LENGTH * 1.5 : CYCLE_LENGTH;
-    frames.push({
-      x,
-      z,
-      yaw,
-      phase: (distance / cycle) % 1,
-      stride: speed < 0.05 ? 0 : Math.min(1.35, speed / 1.1),
-      features: [],
-    });
-    x += Math.sin(yaw) * (speed / FPS);
-    z += Math.cos(yaw) * (speed / FPS);
-    yaw += turn / FPS;
-    distance += speed / FPS;
-  }
-  for (let i = 0; i < CLIP_FRAMES; i++) {
-    const frame = frames[i];
-    if (!frame) {
-      continue;
-    }
-    frame.features = features(
-      frame,
-      FUTURE.map((offset) => frames[i + offset] ?? frame),
-      speed
-    );
-  }
-  return { name, speed, turn, frames: frames.slice(0, CLIP_FRAMES) };
-}
-
-/** 照合に使う特徴：本体から見た未来の位置と向き、今の速さ、歩行の位相。 */
+/** 照合に使う特徴：本体から見た未来の位置と向き、今の速さ、足の運び（歩行の位相）。 */
 function features(
-  current: { x: number; z: number; yaw: number; phase: number },
-  future: { x: number; z: number; yaw: number }[],
+  current: Placement & { phase: number },
+  future: readonly Placement[],
   speed: number
 ) {
-  const c = Math.cos(-current.yaw);
-  const s = Math.sin(-current.yaw);
-  const values: number[] = [];
-  for (const point of future) {
+  const c = Math.cos(current.yaw);
+  const s = Math.sin(current.yaw);
+  const values = future.flatMap((point) => {
     const dx = point.x - current.x;
     const dz = point.z - current.z;
-    values.push(dx * c + dz * s, -dx * s + dz * c);
-    const dyaw = point.yaw - current.yaw;
-    values.push(Math.sin(dyaw) * 0.5, Math.cos(dyaw) * 0.5);
-  }
+    const turn = point.yaw - current.yaw;
+    return [
+      dx * c - dz * s,
+      dx * s + dz * c,
+      Math.sin(turn) * 0.5,
+      Math.cos(turn) * 0.5,
+    ];
+  });
   values.push(
     speed * 0.4,
-    Math.sin(current.phase * Math.PI * 2) * 0.3,
-    Math.cos(current.phase * Math.PI * 2) * 0.3
+    Math.sin(current.phase * TAU) * 0.3,
+    Math.cos(current.phase * TAU) * 0.3
   );
   return values;
 }
 
+/** 速さと曲がる速さ（どちらも時刻の関数）から、クリップを 1 本作る。モーションキャプチャの代わり。 */
+function makeClip(
+  name: string,
+  speedAt: (seconds: number) => number,
+  turnAt: (seconds: number) => number
+): Clip {
+  const raw: (Placement & Pose & { speed: number })[] = [];
+  let x = 0;
+  let z = 0;
+  let yaw = 0;
+  let phase = 0;
+  for (let i = 0; i <= CLIP_FRAMES + HORIZON; i++) {
+    const seconds = i / FPS;
+    const speed = speedAt(seconds);
+    const turn = turnAt(seconds);
+    // その場で向きを変えるときも、小さく足踏みさせる
+    const pace = Math.max(speed, Math.abs(turn) * 0.16);
+    const { stride, run } =
+      pace > 0.05 ? strideForSpeed(pace) : { stride: 0, run: 0 };
+    raw.push({ x, z, yaw, phase, stride, run, speed });
+    x += (Math.sin(yaw) * speed) / FPS;
+    z += (Math.cos(yaw) * speed) / FPS;
+    yaw += turn / FPS;
+    phase =
+      stride > 0 ? fract(phase + pace / FPS / cycleLength(stride, run)) : phase;
+  }
+  const frames = raw.slice(0, CLIP_FRAMES).map((frame, i) => ({
+    ...frame,
+    features: features(
+      frame,
+      FUTURE.map((offset) => raw[i + offset] ?? frame),
+      frame.speed
+    ),
+  }));
+  return { name, frames };
+}
+
+/** 時間によらず同じ値を返す関数を作る。 */
+const always = (value: number) => () => value;
+
+function buildDatabase(): readonly Clip[] {
+  const turns = [
+    ["左へ急旋回", 1.7],
+    ["左へ旋回", 0.7],
+    ["直進", 0],
+    ["右へ旋回", -0.7],
+    ["右へ急旋回", -1.7],
+  ] as const;
+  const gaits = [
+    ["歩き", WALK_SPEED],
+    ["走り", RUN_SPEED],
+  ] as const;
+  const moving = gaits.flatMap(([gait, speed]) => [
+    ...turns.map(([direction, turn]) =>
+      makeClip(`${gait}・${direction}`, always(speed), always(turn))
+    ),
+    makeClip(
+      `${gait}・動き出し`,
+      (t) => speed * smoothstep(0.4, 1.4, t),
+      always(0)
+    ),
+    makeClip(
+      `${gait}・減速して停止`,
+      (t) => speed * (1 - smoothstep(1.4, 2.6, t)),
+      always(0)
+    ),
+  ]);
+  return [
+    ...moving,
+    makeClip("立ち止まり", always(0), always(0)),
+    makeClip("その場で左を向く", always(0), always(2.2)),
+    makeClip("その場で右を向く", always(0), always(-2.2)),
+  ];
+}
+
+const angleDelta = (from: number, to: number) =>
+  Math.atan2(Math.sin(to - from), Math.cos(to - from));
+
+/** 本体から見たクリップ内の移動を、いまの本体の位置と向きに直して足す。 */
+function place(body: Placement, from: Placement, to: Placement): Placement {
+  const c = Math.cos(body.yaw - from.yaw);
+  const s = Math.sin(body.yaw - from.yaw);
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  return {
+    x: body.x + dx * c + dz * s,
+    z: body.z - dx * s + dz * c,
+    yaw: body.yaw + to.yaw - from.yaw,
+  };
+}
+
+type Match = { clip: number; frame: number; cost: number };
+
+/** 総当たりで、クリップごとに最もよく合うフレームを探し、ずれの小さい順に並べる。 */
+function search(database: readonly Clip[], wanted: readonly number[]) {
+  return database
+    .map((clip, index): Match => {
+      let best: Match = { clip: index, frame: 0, cost: Infinity };
+      for (let f = 0; f < CLIP_FRAMES - HORIZON; f++) {
+        const candidate = clip.frames[f]?.features ?? [];
+        let cost = 0;
+        for (const [k, value] of wanted.entries()) {
+          cost += (value - (candidate[k] ?? 0)) ** 2;
+        }
+        if (cost < best.cost) {
+          best = { clip: index, frame: f, cost };
+        }
+      }
+      return best;
+    })
+    .toSorted((a, b) => a.cost - b.cost);
+}
+
+/** 入力をやめてから止まるまでに進む距離。この手前で入力をやめると、目的地に止まれる。 */
+const stoppingDistance = (speed: number) => speed / RESPONSE;
+
+type Input = { goal: Vector3; topSpeed: number; isReleased: boolean };
+
+/** 目的地へ向かう入力（スティックを倒す向きと速さ）。止まれる距離まで近づいたら、手を離す。 */
+function steer(at: Placement, velocity: Vector2, input: Input) {
+  const desired = new Vector2(input.goal.x - at.x, input.goal.z - at.z);
+  if (desired.length() < stoppingDistance(velocity.length()) + 0.03) {
+    input.isReleased = true;
+  }
+  return input.isReleased
+    ? desired.set(0, 0)
+    : desired.setLength(input.topSpeed);
+}
+
+/** 速度が入力にばねのように追いつくとして、この先 1 秒の軌道を予測する。 */
+function predict(body: Placement, velocity: Vector2, input: Input) {
+  const v = velocity.clone();
+  const point: Placement = { ...body };
+  const ahead = { ...input };
+  const points: Placement[] = [];
+  for (let f = 1; f <= HORIZON; f++) {
+    const desired = steer(point, v, ahead);
+    v.lerp(desired, 1 - Math.exp(-RESPONSE / FPS));
+    point.x += v.x / FPS;
+    point.z += v.y / FPS;
+    if (desired.length() > 0.1) {
+      const heading = Math.atan2(desired.x, desired.y);
+      point.yaw +=
+        angleDelta(point.yaw, heading) * (1 - Math.exp(-RESPONSE / FPS));
+    }
+    if ((FUTURE as readonly number[]).includes(f)) {
+      points.push({ ...point });
+    }
+  }
+  return points;
+}
+
+/** 軌道を、点と線で描く。 */
+function trajectory(
+  scene: Parameters<DemoModule["setup"]>[0]["scene"],
+  color: string,
+  y: number
+) {
+  const line = polyline([], color, { width: 4 });
+  const dots = FUTURE.map(() => {
+    const dot = new Mesh(
+      new SphereGeometry(0.055, 16, 12),
+      new MeshBasicMaterial({ color })
+    );
+    scene.add(dot);
+    return dot;
+  });
+  scene.add(line);
+  return (start: Placement, points: readonly Placement[], isShown: boolean) => {
+    line.visible = isShown;
+    line.setPoints(
+      [start, ...points].map((point) => new Vector3(point.x, y, point.z))
+    );
+    for (const [i, dot] of dots.entries()) {
+      const point = points[i];
+      dot.visible = isShown && point !== undefined;
+      if (point) {
+        dot.position.set(point.x, y, point.z);
+      }
+    }
+  };
+}
+
+function describe(params: DemoParams, isWaiting: boolean) {
+  if (Number(params["interval"]) >= 0.6) {
+    return "探し直す間隔が長いと、入力が変わっても次に探すまで前の動きを続けるので、目的地を行き過ぎる。";
+  }
+  if (isWaiting) {
+    return "希望の軌道が短くなったので、立ち止まる動きや、その場で向きを変える動きが選ばれる。";
+  }
+  return "入力から予測したこの先 1 秒の軌道と、今の速さ・足の運びに最も近いフレームを探し、そこから再生を続ける。";
+}
+
 export const demo: DemoModule = {
-  alt: "モーションマッチングで、プレイヤーの入力に合う動きを、たくさんのアニメーションのデータベースから毎回探して選ぶデモ。歩き・走り・左右への旋回・立ち止まりなど 13 本のクリップの全フレームについて、「この先 1 秒の移動の軌道」と「今の足の運び」を特徴として持たせておく。一定時間ごとに、入力から予測した希望の軌道（青）に最も近い特徴を持つフレームを探して、そこから再生を続ける。",
-  camera: { position: [0, 7, 7.5], target: [0, 0, 0.5] },
+  alt: "モーションマッチングで、目的地へ向かう入力に合う動きを、アニメーションのデータベースから探して再生するデモ。歩き・走り・旋回・動き出し・停止などのクリップの全フレームについて、この先 1 秒の移動の軌道と、今の速さ・足の運びを特徴として持たせておく。一定時間ごとに、入力から予測した希望の軌道に最も近い特徴を持つフレームを探し、そこから再生を続ける。",
+  camera: { position: [0, 3.5, 5.6], target: [0, 0.55, 0.05], fov: 36 },
   controls: [
-    { type: "toggle", key: "auto", label: "目的地を自動で変える", value: true },
     {
       type: "select",
       key: "gait",
@@ -108,283 +279,201 @@ export const demo: DemoModule = {
       key: "interval",
       label: "探し直す間隔",
       min: 0.05,
-      max: 1,
+      max: 1.5,
       step: 0.05,
-      value: 0.2,
-      format: (value) => `${value} 秒`,
+      value: 0.15,
+      format: (value) => `${value.toFixed(2)} 秒`,
     },
+    { type: "toggle", key: "auto", label: "目的地を自動で変える", value: true },
     { type: "toggle", key: "trajectory", label: "軌道を表示", value: true },
   ],
   legend: [
-    { color: palette.sky, label: "入力から予測した希望の軌道" },
-    { color: palette.amber, label: "選んだフレームが持つ軌道" },
-    { color: palette.coral, label: "目的地（地面をクリックで変更）" },
+    {
+      color: palette.sky,
+      label: "入力から予測した希望の軌道",
+      when: [{ key: "trajectory", is: [true] }],
+    },
+    {
+      color: palette.amber,
+      label: "再生中のフレームが持つ軌道",
+      when: [{ key: "trajectory", is: [true] }],
+    },
+    { color: palette.coral, label: "目的地" },
   ],
-  hint: "地面をクリックすると、そこへ向かって歩きます。",
+  hint: "床をクリックすると、そこが目的地になります。",
   setup(context) {
     const { scene, params } = context;
     const random = rng(7);
-    const clips: Clip[] = [];
-    for (const [speedName, speed] of [
-      ["歩き", 1.1],
-      ["走り", 2.6],
-    ] as const) {
-      for (const [turnName, turn] of [
-        ["左へ急旋回", 1.6],
-        ["左へ旋回", 0.7],
-        ["直進", 0],
-        ["右へ旋回", -0.7],
-        ["右へ急旋回", -1.6],
-      ] as const) {
-        clips.push(makeClip(`${speedName}・${turnName}`, speed, turn));
-      }
-    }
-    for (const turn of [-2, 0, 2]) {
-      clips.push(
-        makeClip(
-          turn === 0
-            ? "立ち止まり"
-            : turn > 0
-              ? "その場で左を向く"
-              : "その場で右を向く",
-          0,
-          turn
-        )
-      );
-    }
-    const totalFrames = clips.reduce(
-      (sum, clip) => sum + clip.frames.length,
-      0
-    );
-
-    const man = mannequin({ accent: "#5aa9ff" });
+    const database = buildDatabase();
+    const standing = database.findIndex(({ name }) => name === "立ち止まり");
+    const man = mannequin({ accent: "#3a7fc4" });
     scene.add(man.root);
-    const goal = new Mesh(
-      new RingGeometry(0.2, 0.3, 32),
+    const marker = new Mesh(
+      new RingGeometry(0.17, 0.23, 48),
       new MeshBasicMaterial({ color: palette.coral })
     );
-    goal.rotation.x = -Math.PI / 2;
-    goal.position.y = 0.01;
-    scene.add(goal);
-    const desiredDots = new InstancedMesh(
-      new SphereGeometry(0.07, 12, 8),
-      standard(palette.sky, { emissive: 0.8 }),
-      FUTURE.length
-    );
-    const matchedDots = new InstancedMesh(
-      new SphereGeometry(0.07, 12, 8),
-      standard(palette.amber, { emissive: 0.8 }),
-      FUTURE.length
-    );
-    const desiredLine = polyline([], palette.sky, { width: 3 });
-    const matchedLine = polyline([], palette.amber, { width: 3 });
-    scene.add(desiredDots, matchedDots, desiredLine, matchedLine);
+    marker.rotation.x = -Math.PI / 2;
+    scene.add(marker);
+    const drawWanted = trajectory(scene, palette.sky, 0.03);
+    const drawPlaying = trajectory(scene, palette.amber, 0.06);
 
-    // キャラクターの状態
-    const position = new Vector3();
-    let yaw = 0;
-    let clipIndex = clips.length - 2;
-    let frameIndex = 0;
-    let frameTime = 0;
-    let searchTimer = 0;
-    let lastCost = 0;
-    let jumps = 0;
-    const velocity = new Vector2();
-    const target = new Vector3(2, 0, 2);
-    goal.position.set(target.x, 0.01, target.z);
+    const input: Input = {
+      goal: new Vector3(),
+      topSpeed: WALK_SPEED,
+      isReleased: false,
+    };
+    const { goal } = input;
+    const setGoal = (x: number, z: number) => {
+      goal.set(clamp(x, -AREA.x, AREA.x), 0, clamp(z, -AREA.z, AREA.z));
+      marker.position.set(goal.x, 0.012, goal.z);
+      input.isReleased = false;
+    };
+    setGoal(1.7, 1);
     context.onPick((point) => {
-      target.set(point.x, 0, point.z);
-      goal.position.set(point.x, 0.01, point.z);
+      context.setParam("auto", false);
+      setGoal(point.x, point.z);
     });
 
-    /** 入力（目的地への向きと希望の速さ）から、ばねのように速度が追いつく未来の軌道を予測する。 */
-    const predict = (desiredSpeed: number) => {
-      const toGoal = new Vector2(target.x - position.x, target.z - position.z);
-      const distance = toGoal.length();
-      const speed =
-        distance < 0.4 ? 0 : desiredSpeed * Math.min(1, distance / 1.2);
-      const desired =
-        distance > 1e-3
-          ? toGoal.normalize().multiplyScalar(speed)
-          : new Vector2();
-      const points: { x: number; z: number; yaw: number }[] = [];
-      const v = velocity.clone();
-      let px = position.x;
-      let pz = position.z;
-      let facing = yaw;
-      for (let f = 1; f <= FUTURE[2]; f++) {
-        v.lerp(desired, 1 - Math.exp(-4 / FPS));
-        px += v.x / FPS;
-        pz += v.y / FPS;
-        if (v.length() > 0.2) {
-          const want = Math.atan2(v.x, v.y);
-          let diff = want - facing;
-          diff = Math.atan2(Math.sin(diff), Math.cos(diff));
-          facing += diff * (1 - Math.exp(-5 / FPS));
-        } else if (desired.length() < 1e-3 && distance > 1e-3) {
-          facing += 0;
-        }
-        if ((FUTURE as readonly number[]).includes(f)) {
-          points.push({ x: px, z: pz, yaw: facing });
-        }
+    let body: Placement = { x: -1.6, z: -0.6, yaw: 0.6 };
+    const velocity = new Vector2();
+    let playing: Match = { clip: standing, frame: 0, cost: 0 };
+    let frameTime = 0;
+    let searchTimer = 0;
+    let waited = 0;
+    let ranking: readonly Match[] = [];
+    // 画面に出す足の運び。切り替えの差は、短い時間で消していく
+    const shown = { phaseGap: 0, stride: 0, run: 0 };
+
+    const frameAt = ({ clip, frame }: Match, offset = 0) =>
+      database[clip]?.frames[Math.min(frame + offset, CLIP_FRAMES - 1)];
+
+    /** この先 1 秒の軌道を持たない、クリップの終わりに入ったか。 */
+    const isEnding = () => playing.frame >= CLIP_FRAMES - HORIZON;
+    const pickNext = (wanted: readonly number[]) => {
+      const current = frameAt(playing);
+      ranking = search(database, wanted);
+      const [best] = ranking;
+      if (!best || !current) {
+        return;
       }
-      velocity.lerp(desired, 1 - Math.exp(-4 / 60));
-      return { points, speed };
+      let stay = 0;
+      for (const [k, value] of wanted.entries()) {
+        stay += (value - (current.features[k] ?? 0)) ** 2;
+      }
+      if (isEnding() || best.cost < stay - CONTINUE_BONUS) {
+        const next = frameAt(best);
+        const before = current.phase + shown.phaseGap;
+        shown.phaseGap = next
+          ? angleDelta(next.phase * TAU, before * TAU) / TAU
+          : 0;
+        playing = { ...best };
+        frameTime = 0;
+      }
     };
 
-    const matrix = new Matrix4();
+    /** 再生中のクリップに含まれる移動量（ルートモーション）で、本体を動かす。 */
+    const advance = (dt: number) => {
+      frameTime += dt * FPS;
+      while (frameTime >= 1) {
+        frameTime -= 1;
+        const from = frameAt(playing);
+        const to = frameAt(playing, 1);
+        if (from && to) {
+          body = place(body, from, to);
+        }
+        playing.frame = Math.min(playing.frame + 1, CLIP_FRAMES - 1);
+      }
+    };
+
+    const render = (dt: number) => {
+      const frame = frameAt(playing);
+      if (!frame) {
+        return;
+      }
+      const ease = 1 - Math.exp(-dt * 10);
+      shown.stride += (frame.stride - shown.stride) * ease;
+      shown.run += (frame.run - shown.run) * ease;
+      shown.phaseGap *= 1 - ease;
+      man.rest();
+      walkPose(
+        man,
+        fract(frame.phase + shown.phaseGap),
+        shown.stride,
+        shown.run
+      );
+      man.root.position.set(body.x, 0, body.z);
+      man.root.rotation.y = body.yaw;
+    };
+
     return {
       update({ dt }) {
-        if (dt <= 0) {
-          return;
-        }
+        input.topSpeed = params["gait"] === "run" ? RUN_SPEED : WALK_SPEED;
+        const isWaiting = input.isReleased && velocity.length() < 0.2;
+        waited = isWaiting ? waited + dt : 0;
         if (
-          params["auto"] === true &&
-          Math.hypot(target.x - position.x, target.z - position.z) < 0.5
+          isWaiting &&
+          Math.hypot(goal.x - body.x, goal.z - body.z) > MISSED_DISTANCE
         ) {
-          target.set((random() - 0.5) * 7, 0, (random() - 0.5) * 6);
-          goal.position.set(target.x, 0.01, target.z);
+          // 行き過ぎたり、届かなかったりしたら、もう一度向かう
+          input.isReleased = false;
         }
-        const desiredSpeed = params["gait"] === "run" ? 2.6 : 1.1;
-        const query = predict(desiredSpeed);
-        const clip = clips[clipIndex];
-        const current = clip?.frames[frameIndex];
-        // 一定時間ごとに、データベース全体から最もよく合うフレームを探す
+        if (params["auto"] === true && waited > 0.8) {
+          waited = 0;
+          let x = 0;
+          let z = 0;
+          do {
+            x = (random() * 2 - 1) * AREA.x;
+            z = (random() * 2 - 1) * AREA.z;
+          } while (Math.hypot(x - body.x, z - body.z) < 1.8);
+          setGoal(x, z);
+        }
+        const points = predict(body, velocity, input);
+        velocity.lerp(
+          steer(body, velocity, input),
+          1 - Math.exp(-RESPONSE * dt)
+        );
         searchTimer -= dt;
-        if (current && (searchTimer <= 0 || frameIndex >= CLIP_FRAMES - 2)) {
+        const current = frameAt(playing);
+        // クリップが終わるときは、間隔を待たずに次を探す
+        const isDue = searchTimer <= 0 || ranking.length === 0 || isEnding();
+        if (current && isDue) {
           searchTimer = Number(params["interval"]);
-          const wanted = features(
-            { x: position.x, z: position.z, yaw, phase: current.phase },
-            query.points,
-            query.speed
+          pickNext(
+            features(
+              { ...body, phase: current.phase },
+              points,
+              velocity.length()
+            )
           );
-          let best = {
-            clip: clipIndex,
-            frame: frameIndex,
-            cost: Number.POSITIVE_INFINITY,
-          };
-          best = findBestMotionFrame(wanted, best);
-          if (
-            best.clip !== clipIndex ||
-            Math.abs(best.frame - frameIndex) > 3
-          ) {
-            clipIndex = best.clip;
-            frameIndex = best.frame;
-            jumps++;
-          }
-          lastCost = best.cost;
         }
-        // 選んだクリップを再生し、その移動量（ルートモーション）で本体を動かす
-        frameTime += dt * FPS;
-        while (frameTime >= 1) {
-          frameTime -= 1;
-          const playing = clips[clipIndex];
-          const a = playing?.frames[frameIndex];
-          const b = playing?.frames[Math.min(frameIndex + 1, CLIP_FRAMES - 1)];
-          if (a && b) {
-            const c = Math.cos(yaw - a.yaw);
-            const s = Math.sin(yaw - a.yaw);
-            const dx = b.x - a.x;
-            const dz = b.z - a.z;
-            position.x += dx * c + dz * s;
-            position.z += -dx * s + dz * c;
-            yaw += b.yaw - a.yaw;
-          }
-          frameIndex = Math.min(frameIndex + 1, CLIP_FRAMES - 1);
-        }
-        const frame = clips[clipIndex]?.frames[frameIndex];
-        man.rest();
-        if (frame) {
-          walkPose(man, frame.phase, frame.stride);
-        }
-        man.root.position.copy(position);
-        man.root.rotation.y = yaw;
+        advance(dt);
+        render(dt);
 
-        // 軌道の表示
-        const show = params["trajectory"] === true;
-        for (const item of [
-          desiredDots,
-          matchedDots,
-          desiredLine,
-          matchedLine,
-        ]) {
-          item.visible = show;
+        const isShown = params["trajectory"] === true;
+        drawWanted(body, points, isShown);
+        const now = frameAt(playing);
+        drawPlaying(
+          body,
+          now
+            ? FUTURE.map((offset) =>
+                place(body, now, frameAt(playing, offset) ?? now)
+              )
+            : [],
+          isShown
+        );
+        context.readout("再生中", database[playing.clip]?.name ?? "");
+        for (const [i, match] of ranking.slice(0, 3).entries()) {
+          context.readout(
+            `${i + 1} 位（ずれ）`,
+            `${database[match.clip]?.name ?? ""} ${match.cost.toFixed(2)}`
+          );
         }
-        renderMotionTrajectories(show, frame, query);
-        context.readout("再生中のクリップ", clips[clipIndex]?.name ?? "");
         context.readout(
           "データベース",
-          `${clips.length} 本・${totalFrames} フレーム`
+          `${database.length} 本・${database.length * CLIP_FRAMES} フレーム`
         );
-        context.readout("ずれ（コスト）", lastCost.toFixed(2));
-        context.readout("切り替え回数", `${jumps}`);
-        context.caption(
-          "入力から予測した「この先 1 秒の軌道」（青）と、今の足の運びを特徴として、データベースの全フレームと比べ、最も近いフレーム（黄の軌道）を選んで再生する。どのクリップをいつ再生するかを人が決めなくても、入力に合った動きが自動でつながる。"
-        );
+        context.caption(describe(params, isWaiting));
       },
     };
-
-    function renderMotionTrajectories(
-      show: boolean,
-      frame: Frame | undefined,
-      query: { points: { x: number; z: number; yaw: number }[]; speed: number }
-    ) {
-      if (show && frame) {
-        const desiredPoints = [position.clone().setY(0.05)];
-        for (const [i, p] of query.points.entries()) {
-          matrix.makeTranslation(p.x, 0.07, p.z);
-          desiredDots.setMatrixAt(i, matrix);
-          desiredPoints.push(new Vector3(p.x, 0.05, p.z));
-        }
-        desiredDots.instanceMatrix.needsUpdate = true;
-        desiredLine.setPoints(desiredPoints);
-        const playing = clips[clipIndex];
-        const matchedPoints = [position.clone().setY(0.09)];
-        for (const [i, offset] of FUTURE.entries()) {
-          const future =
-            playing?.frames[Math.min(frameIndex + offset, CLIP_FRAMES - 1)];
-          if (future) {
-            const c = Math.cos(yaw - frame.yaw);
-            const s = Math.sin(yaw - frame.yaw);
-            const dx = future.x - frame.x;
-            const dz = future.z - frame.z;
-            const p = new Vector3(
-              position.x + dx * c + dz * s,
-              0.09,
-              position.z - dx * s + dz * c
-            );
-            matrix.makeTranslation(p.x, 0.11, p.z);
-            matchedDots.setMatrixAt(i, matrix);
-            matchedPoints.push(p);
-          }
-        }
-        matchedDots.instanceMatrix.needsUpdate = true;
-        matchedLine.setPoints(matchedPoints);
-      }
-    }
-
-    function findBestMotionFrame(
-      wanted: number[],
-      initialBest: { clip: number; frame: number; cost: number }
-    ) {
-      let best = initialBest;
-
-      for (const [c, candidateClip] of clips.entries()) {
-        for (const [f, frame] of candidateClip.frames.entries()) {
-          if (f > CLIP_FRAMES - FUTURE[2] - 2) {
-            break;
-          }
-          let cost = 0;
-          for (let k = 0; k < wanted.length; k++) {
-            const d = (wanted[k] ?? 0) - (frame.features[k] ?? 0);
-            cost += d * d;
-          }
-          if (cost < best.cost) {
-            best = { clip: c, frame: f, cost };
-          }
-        }
-      }
-      return best;
-    }
   },
 };

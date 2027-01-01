@@ -15,10 +15,27 @@ import {
 import { glslSimplex } from "../../glsl";
 import { rng, standard } from "../../kit";
 import { particleSystem } from "../../particles";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
 
 const FIRE = new Vector3(-1.4, 0.3, 0.6);
+/** 陽炎の範囲を決める点（炎の右上）。 */
+const FIRE_EDGE = FIRE.clone().add(new Vector3(0.5, 1.4, 0));
 const FLAMES = 90;
+
+function describe(params: DemoParams) {
+  if (params["debug"] === true) {
+    return "赤が横、緑が縦にずらす量。色の付いた場所だけ、描いた画面の別の位置を読んでいる。";
+  }
+  if (Number(params["strength"]) === 0) {
+    return "ずらす量が 0 なので、描いた画面がそのまま出る。";
+  }
+  if (params["haze"] === true) {
+    return "描き終えた画面を、少しずらした位置から読み直す。炎の上では、上へ流れるノイズでずらす量を決めている。";
+  }
+  return params["auto"] === true
+    ? "陽炎を切った。くり返し広がる衝撃波は、輪に近い画素を中心から外向きにずらして描いている。"
+    : "陽炎を切った。「衝撃波」を押すと、輪に近い画素を中心から外向きにずらして描く。";
+}
 
 export const demo: DemoModule = {
   alt: "焚き火の上の空気が揺らめく陽炎と、床から広がる衝撃波のデモ。いったん画面を描いてから、その画像を参照する位置をノイズや波でずらして描き直すことで、熱気や屈折を画面上で近似している。",
@@ -125,7 +142,7 @@ export const demo: DemoModule = {
             vec2 offset = vec2(0.0);
             // 陽炎：炎の上の縦長の範囲で、上へ流れるノイズを使ってずらす
             vec2 rel = (vUv - uFire) / uFireSize;
-            float mask = uHaze * smoothstep(1.0, 0.2, length(vec2(rel.x, (rel.y - 0.9) * 0.55))) * step(-0.2, rel.y);
+            float mask = uHaze * (1.0 - smoothstep(0.2, 1.0, length(vec2(rel.x, (rel.y - 0.9) * 0.55)))) * step(-0.2, rel.y);
             if (mask > 0.0) {
               vec3 q = vec3(vUv * vec2(uAspect, 1.0) * 14.0, uTime * 0.8);
               q.y -= uTime * 3.0;
@@ -191,7 +208,7 @@ export const demo: DemoModule = {
         uniforms.uHaze.value = params["haze"] === true ? 1 : 0;
         uniforms.uDebug.value = params["debug"] === true ? 1 : 0;
         toScreen(FIRE, uniforms.uFire.value);
-        toScreen(FIRE.clone().add(new Vector3(0.5, 1.4, 0)), edge);
+        toScreen(FIRE_EDGE, edge);
         uniforms.uFireSize.value.set(
           Math.abs(edge.x - uniforms.uFire.value.x) * 1.2,
           Math.abs(edge.y - uniforms.uFire.value.y)
@@ -234,9 +251,7 @@ export const demo: DemoModule = {
         flames.commit();
         glow.intensity = 4.5 + Math.sin(time * 12) * 0.7;
         context.readout("描画", "シーン → テクスチャ → ずらして画面へ");
-        context.caption(
-          "一度描いた画面を、少しずらした位置から読み直す。背景の模様が揺らいで見えるので、空気の揺らぎや屈折を安く表現できる。"
-        );
+        context.caption(describe(params));
       },
     };
   },

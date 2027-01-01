@@ -1,252 +1,273 @@
 import { CylinderGeometry, Mesh, Vector3 } from "three";
-import { palette, polyline, standard } from "../../kit";
-import { mannequin, walkPose } from "../../mannequin";
-import type { Mannequin, Side } from "../../mannequin";
+import { cycleLength, plantedZ } from "../../gait";
+import { fract, palette, segments, standard } from "../../kit";
+import { BODY, mannequin, strideForSpeed, walkPose } from "../../mannequin";
+import type { Side } from "../../mannequin";
 import type { DemoModule } from "../../types";
 import { historyGraph } from "../../widgets";
 
-const CYCLE_LENGTH = 1.45;
+const WALK_SPEED = 1.1;
+/** 歩き出しにかける時間、減速を始める時刻、止まる時刻、1 回の長さ（秒）。 */
+const START = 1;
+const BRAKE = 3.2;
+const STOP = 4.2;
 const CLIP = 6;
-const START_Z = -2.6;
-const SIDES: readonly Side[] = ["L", "R"];
+const RATE = 120;
+const START_Z = -1.75;
 
-/** アニメーション（歩き出し → 歩く → 止まる → 立ち止まる）が想定している前進の速さ。 */
-function clipSpeed(t: number) {
-  if (t < 1) {
-    return 1.1 * t;
+/** アニメーションに付けられた前進の速さ。 */
+function clipSpeed(time: number) {
+  if (time < START) {
+    return WALK_SPEED * (time / START);
   }
-  if (t < 3.2) {
-    return 1.1;
+  if (time < BRAKE) {
+    return WALK_SPEED;
   }
-  if (t < 4.2) {
-    return 1.1 * (4.2 - t);
-  }
-  return 0;
+  return Math.max(0, (WALK_SPEED * (STOP - time)) / (STOP - BRAKE));
 }
 
-/** 歩いた距離（速さの積分）。 */
-function clipDistance(t: number) {
-  let distance = 0;
-  const steps = 200;
-  for (let i = 0; i < steps; i++) {
-    distance += clipSpeed(((i + 0.5) / steps) * t) * (t / steps);
-  }
-  return distance;
-}
-
-const AVERAGE_SPEED = clipDistance(CLIP) / CLIP;
-
-type Actor = {
-  man: Mannequin;
-  x: number;
-  rootMotion: boolean;
-  z: number;
-  previousLocal: Record<Side, Vector3>;
+type Frame = {
+  phase: number;
+  stride: number;
+  /** ルートボーンの前後の位置。 */
+  rootZ: number;
   support: Side;
-  offsetX: number;
-  planted: Record<Side, Vector3 | null>;
-  slide: number;
-  trail: ReturnType<typeof polyline>;
-  trailPoints: Vector3[];
-  prints: Mesh[];
-  printIndex: number;
+  /** 体重を支えている足が、本体から見て踏んでいる位置。 */
+  footZ: number;
 };
 
+/** 左右どちらの足で体重を支えているか。接地している区間のまん中に近いほうを選ぶ。 */
+const supportSide = (phase: number): Side =>
+  phase > 0.06 && phase <= 0.56 ? "L" : "R";
+
+/** 歩き出して止まるまでの、1 本のアニメーション。支える足が地面に固定されるように、ルートの移動を付ける。 */
+function buildClip() {
+  const frames: Frame[] = [];
+  let phase = 0.31;
+  let rootZ = 0;
+  let previous: { phase: number; stride: number } | null = null;
+  for (let index = 0; index <= CLIP * RATE; index++) {
+    const time = index / RATE;
+    const speed = clipSpeed(time);
+    const settle = Math.min(1, speed / 0.35);
+    const stride = strideForSpeed(speed).stride * settle;
+    if (stride > 0.02) {
+      phase = fract(phase + speed / RATE / cycleLength(stride));
+    }
+    const support = supportSide(phase);
+    const legPhase = (value: number) =>
+      support === "L" ? value : fract(value + 0.5);
+    const footZ = plantedZ(legPhase(phase), stride);
+    if (previous) {
+      const before = plantedZ(legPhase(previous.phase), previous.stride);
+      rootZ += Math.max(0, before - footZ);
+    }
+    frames.push({ phase, stride, rootZ, support, footZ });
+    previous = { phase, stride };
+  }
+  return frames;
+}
+
+const CLIP_FRAMES = buildClip();
+const CLIP_DISTANCE = CLIP_FRAMES.at(-1)?.rootZ ?? 0;
+/** その場再生の側で、前進の入力が入っている長さ。進む距離が同じになるように決める。 */
+const INPUT_TIME = CLIP_DISTANCE / WALK_SPEED;
+
+function describe(time: number) {
+  if (time < START) {
+    return "歩き出し。一定の速さで動かす側は、足がまだ小さくしか出ていないのに本体が先へ進むので、足が滑る。";
+  }
+  if (time < BRAKE) {
+    return "歩いているあいだは、どちらも本体の速さと足の運びが合っている。";
+  }
+  if (time < STOP) {
+    return "止まるとき。一定の速さで動かす側は、入力が切れると本体だけが先に止まり、足は動き続ける。";
+  }
+  return "進んだ距離は同じ。ルートモーションの側には、足が滑った跡（黄色）がほとんど残らない。";
+}
+
+const LANES = [
+  {
+    x: -0.65,
+    isRootMotion: false,
+    title: "その場再生 + 一定の速さ",
+    short: "速さ一定",
+    accent: "#c4552d",
+  },
+  {
+    x: 0.65,
+    isRootMotion: true,
+    title: "ルートモーション",
+    short: "ルート",
+    accent: "#3a7fc4",
+  },
+] as const;
+
+const PRINTS = 14;
+
+function buildLane(
+  context: Parameters<DemoModule["setup"]>[0],
+  lane: (typeof LANES)[number]
+) {
+  const man = mannequin({ accent: lane.accent });
+  const slip = segments([], palette.amber, { width: 4 });
+  const geometry = context.track(new CylinderGeometry(0.05, 0.05, 0.008, 20));
+  const material = standard(palette.coral, { emissive: 0.35, roughness: 0.8 });
+  const prints = Array.from({ length: PRINTS }, () => {
+    const print = new Mesh(geometry, material);
+    print.scale.set(0.8, 1, 2.2);
+    print.visible = false;
+    return print;
+  });
+  const label = context.label(lane.title, { size: "md", short: lane.short });
+  context.scene.add(man.root, slip, label, ...prints);
+
+  let z = 0;
+  let support: Side | null = null;
+  let contact = 0;
+  let slipped = 0;
+  let nextPrint = 0;
+  let marks: Vector3[] = [];
+
+  const reset = () => {
+    support = null;
+    slipped = 0;
+    marks = [];
+    nextPrint = 0;
+    for (const print of prints) {
+      print.visible = false;
+    }
+  };
+  const stamp = (x: number, at: number) => {
+    const print = prints[nextPrint % PRINTS];
+    nextPrint++;
+    if (print) {
+      print.visible = true;
+      print.position.set(x, 0.004, at + 0.04);
+    }
+  };
+  /** 支えている足が、前のフレームから地面の上をどれだけ動いたかを測る。 */
+  const measure = (frame: Frame) => {
+    const x = lane.x + (frame.support === "L" ? 1 : -1) * BODY.hipWidth;
+    const at = z + frame.footZ;
+    if (frame.support === support) {
+      const moved = Math.abs(at - contact);
+      if (moved > 1e-4) {
+        slipped += moved;
+        marks.push(new Vector3(x, 0.012, contact), new Vector3(x, 0.012, at));
+      }
+    } else {
+      stamp(x, at);
+    }
+    ({ support } = frame);
+    contact = at;
+  };
+  const update = (time: number, frame: Frame, isPlaying: boolean) => {
+    z =
+      START_Z +
+      (lane.isRootMotion
+        ? frame.rootZ
+        : WALK_SPEED * Math.min(time, INPUT_TIME));
+    man.rest();
+    walkPose(man, frame.phase, frame.stride);
+    man.root.position.set(lane.x, 0, z);
+    label.position.set(lane.x, 2, z);
+    if (isPlaying) {
+      measure(frame);
+    }
+  };
+  const drawSlip = (isVisible: boolean) => {
+    slip.visible = isVisible;
+    slip.setPoints(marks);
+  };
+  return {
+    update,
+    drawSlip,
+    reset,
+    get slipped() {
+      return slipped;
+    },
+  };
+}
+
+const centimeters = (value = 0) => `${(value * 100).toFixed(0)} cm`;
+
 export const demo: DemoModule = {
-  alt: "歩き出して、歩いて、止まるアニメーションを、2 通りの方法で動かすデモ。左はアニメーションをその場で再生し、キャラクター本体をプログラムで一定の速さで動かす。歩き出しや止まる瞬間に、足が地面の上を滑る。右はルートモーションで、アニメーションに含まれる前進の量をそのまま本体の移動に使うので、足が地面に吸い付いたように止まり、滑らない。",
-  camera: { position: [4.4, 1.6, 0.2], target: [0, 0.7, 0] },
+  alt: "歩き出して、歩いて、止まるアニメーションを 2 通りの方法で動かすデモ。片方はアニメーションをその場で再生し、本体を入力に合わせて一定の速さで動かすので、歩き出しと止まるときに足が地面の上を滑り、黄色い跡が残る。もう片方はルートモーションで、アニメーションに含まれる移動量をそのまま本体の移動に使うので、着いた足が足跡の上から動かない。",
+  camera: { position: [3.7, 2.3, 4.3], target: [0.1, 0.74, 0], fov: 34 },
   controls: [
     {
       type: "range",
       key: "rate",
       label: "再生速度",
-      min: 0.25,
+      min: 0.2,
       max: 1.5,
       step: 0.05,
       value: 0.8,
+      format: (value) => `${value.toFixed(2)} 倍`,
     },
     { type: "toggle", key: "trail", label: "足の滑りを線で表示", value: true },
   ],
   legend: [
     { color: palette.coral, label: "足跡（着地した位置）" },
-    { color: palette.amber, label: "着地中に足が滑った跡" },
-    { color: palette.sky, label: "アニメーションが想定する速さ" },
-    { color: palette.lime, label: "プログラムで与えた速さ" },
+    {
+      color: palette.amber,
+      label: "着地中に足が滑った跡",
+      when: [{ key: "trail", is: [true] }],
+    },
   ],
   setup(context) {
-    const { scene, params } = context;
-    const actors: Actor[] = [
-      { x: -0.75, rootMotion: false, color: "#f2a65a" },
-      { x: 0.75, rootMotion: true, color: "#5aa9ff" },
-    ].map(({ x, rootMotion, color }) => {
-      const man = mannequin({ accent: color });
-      scene.add(man.root);
-      const trail = polyline([], palette.amber, { width: 3 });
-      scene.add(trail);
-      const prints = Array.from({ length: 12 }, () => {
-        const print = new Mesh(
-          new CylinderGeometry(0.05, 0.05, 0.01, 16),
-          standard(palette.coral, { emissive: 0.6 })
-        );
-        print.visible = false;
-        scene.add(print);
-        return print;
-      });
-      const label = context.label(
-        rootMotion ? "ルートモーション" : "その場再生 + 一定速度",
-        { tone: "strong" }
-      );
-      label.position.set(x, 2.1, 0);
-      man.root.add(label);
-      label.position.set(0, 2.1, 0);
-      return {
-        man,
-        x,
-        rootMotion,
-        z: START_Z,
-        previousLocal: { L: new Vector3(), R: new Vector3() },
-        support: "L",
-        offsetX: 0,
-        planted: { L: null, R: null },
-        slide: 0,
-        trail,
-        trailPoints: [],
-        prints,
-        printIndex: 0,
-      };
-    });
+    const { params } = context;
+    const lanes = LANES.map((lane) => buildLane(context, lane));
     const graph = historyGraph(context, {
-      title: "前進の速さ（m/s）",
+      title: "本体が前へ進む速さ（m/s）",
       min: 0,
       max: 1.4,
-      series: [{ color: palette.sky }, { color: palette.lime }],
+      seconds: CLIP,
+      series: [
+        { color: palette.coral, label: "一定の速さ" },
+        { color: palette.sky, label: "ルートモーション" },
+      ],
     });
-
     let time = 0;
-    const foot = new Vector3();
+
     return {
       update({ dt }) {
         const step = dt * Number(params["rate"]);
         time += step;
         if (time >= CLIP) {
           time -= CLIP;
-          for (const actor of actors) {
-            actor.z = START_Z;
-            actor.trailPoints = [];
-            actor.planted = { L: null, R: null };
-            actor.slide = 0;
-            actor.offsetX = 0;
+          for (const lane of lanes) {
+            lane.reset();
           }
         }
-
-        // アニメーションの進み具合：足が滑らないよう、歩いた距離に合わせて歩行周期を進める
-        const distance = clipDistance(time);
-        const phase = (distance / CYCLE_LENGTH) % 1;
-        const stride = Math.min(1, clipSpeed(time) / 1.1 + 0.001);
-        animateActors(phase, stride, step);
+        // 本体の位置も、足の位置と同じフレームの時刻で求める
+        const index = Math.min(CLIP_FRAMES.length - 1, Math.round(time * RATE));
+        const frame = CLIP_FRAMES[index];
+        if (!frame) {
+          return;
+        }
+        for (const lane of lanes) {
+          lane.update(index / RATE, frame, step > 0);
+          lane.drawSlip(params["trail"] === true);
+        }
         if (step > 0) {
-          graph.push([clipSpeed(time), AVERAGE_SPEED]);
-        }
-        const [inPlace, root] = actors;
-        context.readout(
-          "その場再生の滑り",
-          `${((inPlace?.slide ?? 0) * 100).toFixed(0)} cm`
-        );
-        context.readout(
-          "ルートモーションの滑り",
-          `${((root?.slide ?? 0) * 100).toFixed(0)} cm`
-        );
-        context.caption(
-          time < 1
-            ? "歩き出し：アニメーションはゆっくり足を出しているのに、左はプログラムで最初から一定の速さで進むので、足が地面を滑る。"
-            : time < 3.2
-              ? "歩いている間は、左も右もほぼ同じ速さなので差が小さい。"
-              : "止まる：アニメーションは立ち止まっているのに、左は一定の速さで進み続けるので、足を着いたまま前へ滑っていく。右はアニメーションの前進量で動くので、ぴたりと止まる。"
-        );
-      },
-    };
-
-    function animateActors(phase: number, stride: number, step: number) {
-      for (const actor of actors) {
-        const { man } = actor;
-        man.rest();
-        walkPose(man, phase, stride);
-        // 本体の移動：ルートモーションは、アニメーションの中で着地している足が後ろへ動いた分だけ本体を前へ進める
-        man.root.position.set(0, 0, 0);
-        man.root.updateMatrixWorld(true);
-        const local = {
-          L: man.foot.L.getWorldPosition(new Vector3()),
-          R: man.foot.R.getWorldPosition(new Vector3()),
-        };
-        advanceRootPosition(actor, local, step);
-        actor.previousLocal = { L: local.L.clone(), R: local.R.clone() };
-        man.root.position.set(actor.x + actor.offsetX, 0, actor.z);
-        man.root.updateMatrixWorld(true);
-        for (const side of SIDES) {
-          man.foot[side].getWorldPosition(foot);
-          // 体重を支えている（低い方の）足だけを「着地中」とみなす
-          const other = side === "L" ? local.R : local.L;
-          const planted = foot.y < 0.085 && foot.y <= other.y + 1e-4;
-          const previous = actor.planted[side];
-          updateFootContact(planted, previous, actor, side);
-        }
-        actor.trail.visible =
-          params["trail"] === true && actor.trailPoints.length > 1;
-        if (actor.trail.visible) {
-          actor.trail.setPoints(actor.trailPoints);
-        }
-      }
-    }
-
-    function advanceRootPosition(
-      actor: Actor,
-      local: { L: Vector3; R: Vector3 },
-      step: number
-    ) {
-      if (actor.rootMotion) {
-        const support: Side = local.L.y < local.R.y ? "L" : "R";
-        // 支えている足が、直前と同じ足のときだけ、その足の動きを打ち消すように本体を動かす
-        if (support === actor.support && step > 0) {
-          const dz = actor.previousLocal[support].z - local[support].z;
-          const dx = actor.previousLocal[support].x - local[support].x;
-          if (Math.abs(dz) < 0.2) {
-            actor.z += dz;
-            actor.offsetX += dx;
-          }
-        }
-        actor.support = support;
-      } else {
-        actor.z = START_Z + AVERAGE_SPEED * time;
-      }
-    }
-
-    function updateFootContact(
-      planted: boolean,
-      previous: Vector3 | null,
-      actor: Actor,
-      side: Side
-    ) {
-      if (planted && !previous) {
-        actor.planted[side] = foot.clone();
-        const print = actor.prints[actor.printIndex % actor.prints.length];
-        actor.printIndex++;
-        if (print) {
-          print.visible = true;
-          print.position.set(foot.x, 0.006, foot.z + 0.05);
-        }
-      } else if (planted && previous) {
-        const moved = Math.hypot(foot.x - previous.x, foot.z - previous.z);
-        if (moved > 0.002) {
-          actor.slide += moved;
-          actor.trailPoints.push(
-            previous.clone().setY(0.02),
-            foot.clone().setY(0.02)
+          graph.push(
+            [time < INPUT_TIME ? WALK_SPEED : 0, clipSpeed(time)],
+            step
           );
         }
-        previous.copy(foot);
-      } else if (!planted) {
-        actor.planted[side] = null;
-      }
-    }
+        const [inPlace, root] = lanes;
+        context.readout(
+          "足の滑り（一定の速さ）",
+          centimeters(inPlace?.slipped)
+        );
+        context.readout(
+          "足の滑り（ルートモーション）",
+          centimeters(root?.slipped)
+        );
+        context.caption(describe(time));
+      },
+    };
   },
 };

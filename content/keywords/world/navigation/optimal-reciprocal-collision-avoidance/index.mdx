@@ -4,64 +4,113 @@ related:
   - motion/boids
   - navigation/navigation-mesh
   - collision/spatial-hashing
+sources:
+  - title: "Reciprocal n-body Collision Avoidance"
+    by: "Jur van den Berg, Stephen J. Guy, Ming Lin, Dinesh Manocha (2011)"
+    url: "https://gamma.cs.unc.edu/ORCA/publications/ORCA.pdf"
+  - title: "RVO2 Library"
+    by: "University of North Carolina at Chapel Hill"
+    url: "https://github.com/snape/RVO2"
+  - title: "Inner Workings of the Navigation System"
+    by: "Unity"
+    url: "https://docs.unity3d.com/Packages/com.unity.ai.navigation@2.0/manual/NavInnerWorkings.html"
+  - title: "Navigation System in Unreal Engine"
+    by: "Epic Games"
+    url: "https://dev.epicgames.com/documentation/en-us/unreal-engine/navigation-system-in-unreal-engine"
 ---
 
 ## ひとことで
 
-大勢のキャラクターが、相手も同じように避けてくれることを前提に、**互いにぶつからない速度を選ぶ**方法です。相手ごとに「この先数秒ぶつからない速度の範囲」を半平面（直線の片側）として求め、すべての半平面を満たす速度のうち、行きたい速度に最も近いものを選びます。避ける量を相手と半分ずつ分け合うので、両方が大きく避けすぎて左右に揺れる、ということが起きません。群衆シミュレーションやゲームの群れの移動で広く使われています（RVO2 ライブラリ、Unity の NavMesh の回避など）。
+大勢のキャラクターが、相手も同じ方法で避けることを前提に、**互いにぶつからない速度を 1 人ずつ選ぶ**方法です。相手ごとに、この先しばらくぶつからない速度の範囲を半平面（直線の片側）で表し、全部の半平面に入る速度のうち、行きたい速度に最も近いものを選びます。避ける量を相手と半分ずつ受け持つので、両方が大きく避けて、また戻る、という揺れが起こりにくくなります。
+
+## デモで試すこと
+
+1. 円に並んだ 20 人が、一斉に反対側へ向かいます。床の線は、通った跡です。「ORCA」では、だれとも重ならずに 9.8 秒で全員が着きます。
+2. 「避けない」にすると 6.4 秒で着きますが、174 組の体が重なります。「近い相手から離れる力」では、真ん中で押し合って 15 秒ほどかかり、重なる組も残ります。
+3. 図は、白い輪の付いた人が選べる速度です。中心が止まっている状態、円の縁が最高速度を表します。紫の線が相手ごとの半平面の境目、黄緑の面が選べる範囲です。別の人をクリックすると、その人の図に替わります。
+4. 「人数」を 2 にすると、境目が 1 本だけになります。灰色の行きたい速度が範囲の外にあり、黄緑の選んだ速度は、そこから最も近い境目の上に来ます。
+5. 「人数」を 20 に戻し、「先読みの時間（秒）」を 1 にすると、近づいてから避け始めるので、真ん中で向かい合ったまま全員が止まります。「行きたい向きを人ごとに少しずらす」を入れると釣り合いが崩れ、8.9 秒で着きます。
 
 ## ゲームでの使いどころ
 
-- **群衆・観客・通行人**：駅や広場を大勢が行き交う場面。ぶつからずにすれ違う。
-- **RTS のユニット**：大量のユニットを移動させるとき、経路は[ナビメッシュ](/keywords/world/navigation/navigation-mesh/)や[フローフィールド](/keywords/world/navigation/dijkstra-s-algorithm/)で、細かな回避は ORCA で決める。
-- **ゾンビや敵の群れ**：プレイヤーに向かう大量の敵が、互いに重ならず自然に取り囲む。
-- **ドローンや車の編隊**：2 次元でも 3 次元でも同じ考え方で使える。
+- **通行人や観客**：広場や通路で、すれ違う人どうしが体を重ねずに歩く。
+- **大勢のユニット**：目的地までの道筋は[ナビメッシュ](/keywords/world/navigation/navigation-mesh/)などの経路探索で決め、すれ違いだけを ORCA に任せる。
+- **敵の群れ**：プレイヤーへ集まる敵が、同じ場所に重なるのを防ぐ。
+- **エンジンの機能**：Unity のナビゲーションは、エージェントどうしの回避に、ORCA のもとになった reciprocal velocity obstacles（RVO）を使う。Unreal Engine は、RVO と、Detour Crowd Manager の 2 つを備える。
 
 ## しくみ
 
-**速度障害物**（VO）：自分 A と相手 B（半径の合計 $r$、相対位置 $\mathbf{p}$）について、「このまま $\tau$ 秒進むと B とぶつかる相対速度」の集合は、速度空間の中で、原点から B の方向へ開いた、先端が丸く切られた円錐になります。
+### ぶつかる速度の範囲
 
-**ORCA の半平面**：今の相対速度 $\mathbf{v}_A - \mathbf{v}_B$ が円錐の中にあるなら、円錐のふちまでの最短のずれ $\mathbf{u}$（と、ふちの外向きの法線 $\mathbf{n}$）を求めます。A は、そのずれの半分だけを受け持ち、
+2 人を円とみなし、自分から見た相手の位置を $\mathbf{p}$、半径の合計を $r$ とします。相手に対する速度 $\mathbf{v}$ のまま進んで、$\tau$ 秒のうちにぶつかる速度を集めると、相手の方向へ開く円錐になります。先端は、$\mathbf{p}/\tau$ を中心とする半径 $r/\tau$ の円で、丸く切り取られています。$\tau$ 秒より後にぶつかる遅い速度は、まだ選べるからです。
+
+### 半分ずつ受け持つ
+
+今の相対速度から、円錐のふちまでの最短のずれを $\mathbf{u}$、ふちの外向きの法線を $\mathbf{n}$ とします。2 人の速度の差が $\mathbf{u}$ だけ変われば、ぶつかりません。自分が半分を受け持ち、残りの半分は相手に任せます。
 
 $$
 \mathrm{ORCA}_{A|B} = \left\{ \mathbf{v} \;\middle|\; \left(\mathbf{v} - \left(\mathbf{v}_A + \tfrac{1}{2}\mathbf{u}\right)\right) \cdot \mathbf{n} \ge 0 \right\}
 $$
 
-という半平面の中から速度を選ぶことにします。B も同じく半分を受け持つので、2 人合わせてちょうどぶつからなくなります。
+これが、相手 1 人についての半平面です。相手も同じ計算をして反対側の半分を受け持つので、打ち合わせをしなくても、2 人の選んだ速度は両立します。
 
-**速度の選択**：周りの相手ごとの半平面と、最高速度の円をすべて満たす速度のうち、行きたい速度 $\mathbf{v}^{\text{pref}}$ に最も近いものを、2 次元の線形計画法で求めます。半平面を 1 つずつ加え、今の答えが外れたら、その直線の上で最適な点を探し直します（期待値で相手の数に比例する時間）。すべてを満たす速度がない（混みすぎ）ときは、はみ出しが最小の速度を選びます。
+### 速度を選ぶ
+
+全部の半平面と、最高速度の円の内側から、行きたい速度に最も近い点を選びます。範囲は凸なので、2 次元の線形計画法で解けます。半平面を 1 つずつ加え、今の答えが外れたときだけ、その境目の線の上で選び直します。加える順番を無作為にすると、計算量の期待値は、相手の数に比例します。
+
+混み合うと、全部を満たす速度がないこともあります。そのときは、境目からのはみ出しの最大値が、最も小さくなる速度を選びます。
 
 ## 実装のポイント
 
+相手 1 人についての半平面は、次のように求めます。2 人がまだ重なっていない場合の式です。
+
 ```ts
-for (const agent of agents) {
-  const lines = nearest(agent, 10).map((other) => orcaLine(agent, other, tau));
-  const { result, fail } = linearProgram2(lines, maxSpeed, agent.preferred);
-  agent.newVelocity =
-    fail < lines.length
-      ? linearProgram3(lines, fail, maxSpeed, result)
-      : result;
-}
-for (const agent of agents) {
-  agent.velocity = agent.newVelocity; // 全員の速度を決めてから一斉に動かす
-  agent.position += agent.velocity * dt;
+function orcaPlane(self: Agent, other: Agent, tau: number) {
+  const r = self.radius + other.radius;
+  const p = sub(other.position, self.position);
+  const v = sub(self.velocity, other.velocity);
+  const w = sub(v, scale(p, 1 / tau)); // 先端の円の中心から見た相対速度
+  const facing = dot(w, p);
+  let normal: Vec2; // 円錐から出る向き
+  let gap: number; // ふちまでの距離。円錐の外にいれば負
+  if (facing < 0 && facing ** 2 > r ** 2 * dot(w, w)) {
+    // 先端の丸い部分が近い
+    normal = scale(w, 1 / length(w));
+    gap = r / tau - length(w);
+  } else {
+    // 左右の側面のうち、近いほう
+    const side = cross(p, w) > 0 ? 1 : -1;
+    const leg = Math.sqrt(dot(p, p) - r ** 2);
+    const sideways = { x: -p.y, y: p.x };
+    const slope = sub(scale(sideways, leg * side), scale(p, r));
+    normal = scale(slope, 1 / dot(p, p));
+    gap = -dot(v, normal);
+  }
+  return { point: add(self.velocity, scale(normal, gap / 2)), normal };
 }
 ```
 
-- **近い相手だけ**：相手は近い順に 10 体程度に絞ります。近傍探しには[空間ハッシュ](/keywords/world/collision/spatial-hashing/)や kd 木を使います。
-- **先読みの時間 $\tau$**：長いほど早めに避け始めますが、混雑した所では動けなくなりやすくなります。人なら 1〜3 秒程度です。
-- **行きたい速度**：経路探索で決めた次の曲がり角の方向に、希望の速さを掛けたものです。ゴールの近くでは減速させます。
-- **壁**：静止した障害物は、相手が避けてくれないので、半分ではなく全部を自分で受け持つ半平面として加えます。
+全員の速度を決めてから、一斉に動かします。
+
+```ts
+const chosen = agents.map((agent) => {
+  const planes = nearest(agent, 10).map((other) => orcaPlane(agent, other, 2));
+  return chooseVelocity(planes, MAX_SPEED, agent.preferred); // 線形計画法
+});
+for (const [index, agent] of agents.entries()) {
+  agent.velocity = chosen[index];
+  agent.position = add(agent.position, scale(agent.velocity, dt));
+}
+```
+
+- **近い相手に絞る**：2 人の最高速度の和に $\tau$ を掛け、半径の和を足した距離より遠い相手とは、$\tau$ 秒のうちにはぶつかりません。[空間ハッシュ](/keywords/world/collision/spatial-hashing/)や kd 木で近くの人を探し、人数にも上限を付けます。デモは 4 m までの近い順に 10 人です。
+- **先読みの時間**：長くすると早くから避け始めますが、除く範囲が広がり、混んだ所で選べる速度が減ります。
+- **壁や柱**：動かない相手は避けてくれないので、$\mathbf{u}$ の全部を自分で受け持ちます。先読みの時間は、人に対するものより短くできます。
+- **行きたい速度**：経路探索で求めた、次の曲がり角へ向かう速度を渡します。着く手前で落としておくと、行き過ぎません。
 
 ## つまずきやすい点
 
-- **全員が同じ向きに避ける**：完全に対称な配置（円の入れ替わりなど）では、判断が決まらず止まることがあります。ほんの少しの乱れ（行きたい速度にわずかな雑音）を足すと解消します。
-- **相手が避けない**：プレイヤーや、ORCA を使わない物体は、半分を受け持ってくれません。それらに対しては、全部を自分で避ける半平面にします。
-- **速度だけで決める**：ORCA は速度を選ぶ方法で、加速度の上限を考えていません。急に向きが変わるのが気になる場合は、選んだ速度へ[なめらかに近づけます](/keywords/simulation/motion/exponential-damping/)。
-
-## デモで試すこと
-
-1. 「円の反対側へ入れ替わる」では、22 人が一斉に反対側へ向かい、真ん中でぶつからずにすれ違います。左下の「重なっている組」がほぼ 0 のままです。
-2. 「避けない」にすると、全員が真ん中で重なり（赤）、「近い相手から離れる力」では、押し合って渋滞し、揺れながら進みます。
-3. 白い 1 人には、相手ごとの半平面の境目（紫の線）と、行きたい速度（灰色）・選んだ速度（黄緑）の矢印が表示されます。混んでくると線が増え、選べる速度が狭まっていきます。
-4. 「先読みの時間 τ」を短くすると、ぎりぎりまで避けずに急に曲がり、長くすると早めに大回りします。「2 つの群れが十字に交差」も試してください。
+- **対称な配置で止まる**：真正面から向かい合うと、どちらへ避けても同じになり、にらみ合いになることがあります。行きたい速度を人ごとにわずかにずらします。デモのずれは、最大で 11 度ほどです。
+- **相手が避けない**：プレイヤーのように ORCA で動いていない相手には、半分ずつの前提が成り立ちません。壁と同じように、全部を自分で受け持つ半平面にします。
+- **速度が急に変わる**：選ぶ速度は毎回決め直すので、加速度に上限がありません。体の向きや足の動きは、選んだ速度に[なめらかに近づけます](/keywords/simulation/motion/exponential-damping/)。位置まで遅らせると、ぶつからない保証が弱くなります。
+- **回り道はできない**：決めるのは、この先数秒の速度だけです。壁に囲まれた所から抜け出す道筋は、経路探索で求めます。

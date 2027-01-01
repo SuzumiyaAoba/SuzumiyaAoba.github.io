@@ -52,8 +52,16 @@ export const demo: DemoModule = {
     { type: "toggle", key: "chart", label: "1 次元の波形", value: true },
   ],
   legend: [
-    { color: palette.sky, label: "第 1 オクターブ n(x)" },
-    { color: palette.amber, label: "重ねた値（fBm または Σ|n|）" },
+    {
+      color: palette.sky,
+      label: "第 1 オクターブ n(x)",
+      when: [{ key: "chart", is: [true] }],
+    },
+    {
+      color: palette.amber,
+      label: "重ねた値（fBm または Σ|n|）",
+      when: [{ key: "chart", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;

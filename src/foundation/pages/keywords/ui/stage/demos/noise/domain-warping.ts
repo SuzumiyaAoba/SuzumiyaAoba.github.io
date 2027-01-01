@@ -5,6 +5,28 @@ import { heightSurface } from "../../surface";
 import type { DemoModule } from "../../types";
 
 const patterns = { marble: 0, lava: 1, grid: 2 } as const;
+type Pattern = keyof typeof patterns;
+const isPattern = (value: unknown): value is Pattern =>
+  typeof value === "string" && Object.hasOwn(patterns, value);
+
+/** 歪ませないときの説明。 */
+const plainCaptions: Record<Pattern, string> = {
+  marble: "歪みなし。縞はまっすぐ並ぶ。",
+  lava: "歪みなし。fBm の濃淡がそのまま出る。",
+  grid: "歪みなし。格子は正方形のまま。",
+};
+
+/** 歪ませる回数ごとの式。 */
+const formulas = ["f(p)", "f(p + k·g(p))", "f(p + k·g(p + k·h(p)))"] as const;
+
+function describe(pattern: Pattern, levels: number) {
+  if (levels === 0) {
+    return plainCaptions[pattern];
+  }
+  return levels === 1
+    ? "模様の値ではなく「どこを参照するか」をノイズでずらす。元の模様がうねって曲がる。"
+    : "ずらした座標でもう一度ノイズを引き、ずらす量そのものも歪ませる。うねりの中にさらにうねりができる。";
+}
 
 export const demo: DemoModule = {
   alt: "ノイズで参照座標そのものを歪めるドメインワーピングのデモ。歪ませる強さと回数を上げると、単純な縞模様や格子が大理石や溶岩のように複雑にうねる。",
@@ -134,27 +156,15 @@ export const demo: DemoModule = {
         clock += dt * Number(params["speed"]);
         uniforms.uTime.value = clock;
         uniforms.uStrength.value = Number(params["strength"]);
-        uniforms.uLevels.value = Number(params["levels"]);
-        const pattern = String(params["pattern"]);
-        uniforms.uPattern.value =
-          pattern === "marble"
-            ? patterns.marble
-            : pattern === "lava"
-              ? patterns.lava
-              : patterns.grid;
         const levels = Number(params["levels"]);
-        context.readout(
-          "評価式",
-          levels === 0
-            ? "f(p)"
-            : levels === 1
-              ? "f(p + k·g(p))"
-              : "f(p + k·g(p + k·h(p)))"
-        );
+        uniforms.uLevels.value = levels;
+        const pattern = isPattern(params["pattern"])
+          ? params["pattern"]
+          : "marble";
+        uniforms.uPattern.value = patterns[pattern];
+        context.readout("評価式", formulas[levels] ?? formulas[0]);
         context.caption(
-          levels === 0 || Number(params["strength"]) === 0
-            ? "歪みなし：元の模様そのまま。縞はまっすぐ、格子は正方形のまま。"
-            : "模様の値ではなく『どこを参照するか』をノイズでずらす。ずらす量もノイズなので、うねりの中にさらにうねりが生まれる。"
+          describe(pattern, Number(params["strength"]) === 0 ? 0 : levels)
         );
       },
     };

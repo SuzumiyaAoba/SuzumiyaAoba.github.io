@@ -1,19 +1,21 @@
-import {
-  DataTexture,
-  Mesh,
-  MeshBasicMaterial,
-  NearestFilter,
-  PlaneGeometry,
-  RGBAFormat,
-  SRGBColorSpace,
-  Vector3,
-} from "three";
-import { palette, rng, segments } from "../../kit";
-import type { DemoModule } from "../../types";
+import { Mesh, MeshBasicMaterial, PlaneGeometry } from "three";
+import { flatStage, pixelPicture, stagePicture } from "../../flat-stage";
+import type { FlatStage } from "../../flat-stage";
+import { palette } from "../../kit";
+import type { DemoContext, DemoModule } from "../../types";
+import { HUD_FONT, hudCanvas } from "../../widgets";
 
-const W = 120;
-const H = 72;
+const COLUMNS = 80;
+const ROWS = 48;
+const TOTAL = COLUMNS * ROWS;
+const GAP = 64;
+/** これより速いと、読み書きの役割が切り替わる様子は目で追えない（世代/秒）。 */
+const READABLE_RATE = 6;
+const ALIVE = [166, 224, 82] as const;
+const EMPTY = [30, 28, 26] as const;
+const NAMES = ["A", "B"] as const;
 
+/** 右下へ進むグライダー。 */
 const GLIDER = [
   [1, 0],
   [2, 1],
@@ -22,19 +24,198 @@ const GLIDER = [
   [2, 2],
 ] as const;
 
-function makeTexture(pixels: Uint8Array) {
-  const texture = new DataTexture(pixels, W, H, RGBAFormat);
-  texture.magFilter = NearestFilter;
-  texture.minFilter = NearestFilter;
-  texture.colorSpace = SRGBColorSpace;
-  texture.needsUpdate = true;
-  return texture;
+type Cells = Uint8Array<ArrayBuffer>;
+
+/** 8 つの隣のマスを数えて、次の世代の値を決める。端は反対側へつながる。 */
+function nextState(cells: Cells, column: number, row: number) {
+  let alive = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx !== 0 || dy !== 0) {
+        const x = (column + dx + COLUMNS) % COLUMNS;
+        const y = (row + dy + ROWS) % ROWS;
+        alive += cells[y * COLUMNS + x] ?? 0;
+      }
+    }
+  }
+  const survives = alive === 2 && cells[row * COLUMNS + column] === 1;
+  return alive === 3 || survives ? 1 : 0;
+}
+
+function advance(source: Cells, target: Cells, from: number, to: number) {
+  for (let i = from; i < to; i++) {
+    target[i] = nextState(source, i % COLUMNS, Math.floor(i / COLUMNS));
+  }
+}
+
+function gliders() {
+  const cells: Cells = new Uint8Array(TOTAL);
+  for (let gy = 0; gy < 3; gy++) {
+    for (let gx = 0; gx < 6; gx++) {
+      for (const [dx, dy] of GLIDER) {
+        cells[(4 + gy * 16 + dy) * COLUMNS + 4 + gx * 13 + dx] = 1;
+      }
+    }
+  }
+  return cells;
+}
+
+/** 2 枚のバッファの置き場所。広い画面では横に、狭い画面では縦に並べる。 */
+function layoutOf({ width, height, isWide, crisp }: FlatStage) {
+  const ratio = ROWS / COLUMNS;
+  if (isWide) {
+    const size = crisp((width - GAP * 2) / 2, COLUMNS);
+    const left = (width - size * 2 - GAP) / 2;
+    const places = [left, left + size + GAP].map((x) => ({ left: x, top: 46 }));
+    return { size, tall: size * ratio, places };
+  }
+  const size = crisp((height / 2 - 8) / ratio, COLUMNS);
+  const tall = size * ratio;
+  const spare = (height - tall * 2) / 3;
+  const places = [spare, spare * 2 + tall].map((y) => ({
+    left: width - size - 10,
+    top: y,
+  }));
+  return { size, tall, places };
+}
+type Layout = ReturnType<typeof layoutOf>;
+
+type Role = { text: string; short: string; color: string };
+
+/** 2 枚の、今の役割。 */
+function rolesOf(inPlace: boolean, read: number, isFast: boolean): Role[] {
+  if (inPlace) {
+    return [
+      { text: "読みながら書く", short: "読み書き", color: palette.coral },
+      { text: "使わない", short: "使わない", color: palette.faint },
+    ];
+  }
+  if (isFast) {
+    const both = {
+      text: "読む・書くを交代",
+      short: "交代",
+      color: palette.muted,
+    };
+    return [both, both];
+  }
+  const reading = { text: "読む", short: "読む", color: palette.sky };
+  const writing = { text: "書く", short: "書く", color: palette.amber };
+  return read === 0 ? [reading, writing] : [writing, reading];
+}
+
+/** 読む側から書く側への矢印。2 枚のすき間に描く。 */
+function drawArrow(
+  paint: CanvasRenderingContext2D,
+  { size, tall, places }: Layout,
+  toRight: boolean
+) {
+  const [first] = places;
+  if (!first) {
+    return;
+  }
+  const center = first.left + size + GAP / 2;
+  const y = first.top + tall / 2;
+  const sign = toRight ? 1 : -1;
+  paint.strokeStyle = palette.ink;
+  paint.fillStyle = palette.ink;
+  paint.lineWidth = 2;
+  paint.beginPath();
+  paint.moveTo(center - sign * 20, y);
+  paint.lineTo(center + sign * 12, y);
+  paint.stroke();
+  paint.beginPath();
+  paint.moveTo(center + sign * 22, y);
+  paint.lineTo(center + sign * 11, y - 6);
+  paint.lineTo(center + sign * 11, y + 6);
+  paint.fill();
+}
+
+function drawFrames(
+  paint: CanvasRenderingContext2D,
+  stage: FlatStage,
+  roles: readonly Role[]
+) {
+  const layout = layoutOf(stage);
+  paint.textBaseline = "alphabetic";
+  for (const [index, { left, top }] of layout.places.entries()) {
+    const role = roles[index];
+    if (!role) {
+      continue;
+    }
+    paint.strokeStyle = role.color;
+    paint.lineWidth = 3;
+    paint.strokeRect(left - 3, top - 3, layout.size + 6, layout.tall + 6);
+    if (stage.isWide) {
+      paint.font = `15px ${HUD_FONT}`;
+      paint.textAlign = "left";
+      paint.fillStyle = palette.ink;
+      const name = `バッファ ${NAMES[index]}`;
+      paint.fillText(name, left - 3, top - 14);
+      paint.fillStyle = role.color;
+      const offset = paint.measureText(name).width + 12;
+      paint.fillText(role.text, left - 3 + offset, top - 14);
+    } else {
+      paint.font = `12px ${HUD_FONT}`;
+      paint.textAlign = "right";
+      paint.fillStyle = palette.ink;
+      paint.fillText(`バッファ ${NAMES[index]}`, left - 14, top + 14);
+      paint.fillStyle = role.color;
+      paint.fillText(role.short, left - 14, top + 32);
+    }
+  }
+}
+
+/** 1 マスを計算するときに読む 8 マスが、どの世代の値かを示す図。 */
+function neighborPanel(context: DemoContext) {
+  const { canvas, paint } = hudCanvas(context, {
+    title: "計算中のマスが読む、周りの 8 マス",
+    height: 200,
+  });
+  const cell = 58;
+  return (inPlace: boolean) => {
+    if (!paint) {
+      return;
+    }
+    paint.clearRect(0, 0, canvas.width, canvas.height);
+    for (let i = 0; i < 9; i++) {
+      const isCenter = i === 4;
+      const isStale = inPlace && i < 4;
+      const x = 6 + (i % 3) * (cell + 4);
+      const y = 8 + Math.floor(i / 3) * (cell + 4);
+      paint.globalAlpha = isCenter ? 1 : 0.85;
+      paint.fillStyle = isStale ? palette.coral : palette.sky;
+      if (isCenter) {
+        paint.strokeStyle = palette.amber;
+        paint.lineWidth = 4;
+        paint.strokeRect(x + 2, y + 2, cell - 4, cell - 4);
+      } else {
+        paint.fillRect(x, y, cell, cell);
+      }
+    }
+    paint.globalAlpha = 1;
+    paint.textBaseline = "middle";
+    paint.textAlign = "left";
+    paint.font = `21px ${HUD_FONT}`;
+    const lines = inPlace
+      ? [
+          { text: "今の世代の値", color: palette.sky, count: 4 },
+          { text: "次の世代の値", color: palette.coral, count: 4 },
+        ]
+      : [{ text: "今の世代の値", color: palette.sky, count: 8 }];
+    for (const [row, line] of lines.entries()) {
+      const y = 40 + row * 64;
+      paint.fillStyle = line.color;
+      paint.fillText(line.text, 214, y);
+      paint.fillStyle = palette.ink;
+      paint.fillText(`${line.count} マス`, 214, y + 28);
+    }
+  };
 }
 
 export const demo: DemoModule = {
-  alt: "前の状態を読みながら次の状態を書く計算で、読み元と書き先の 2 枚のバッファを毎回入れ替えるピンポンバッファのデモ。ライフゲームでは、各セルの次の状態を、周りの 8 つのセルの今の状態から決める。2 枚のバッファを使えば、全部のセルが同じ「今の状態」を読めるので、グライダー（斜めに進む形）が正しく進む。1 枚をその場で書き換えると、先に更新した隣のセルの「次の状態」を読んでしまい、形が崩れていく。右の 2 枚の小さな図で、どちらを読み（青）、どちらに書いているか（黄）がわかる。",
-  camera: { position: [0, 0, 11.5], target: [0, 0, 0], fov: 42, orbit: false },
-  studio: { floor: false, fog: false, background: "#131211" },
+  alt: "前の状態を読みながら次の状態を書く計算で、2 枚のバッファを交互に使うピンポンバッファのデモ。バッファ A と B を並べ、ライフゲームの世代ごとに、読む側と書く側を入れ替える。どのマスも同じ世代の値を読むので、グライダーという形が崩れずに斜めへ進む。1 枚をその場で書き換えると、上と左の隣がもう次の世代の値になっていて、グライダーが崩れる。",
+  camera: { position: [0, 0, 10], target: [0, 0, 0], fov: 40, orbit: false },
+  studio: { floor: false, fog: false, shadows: false },
   controls: [
     {
       type: "select",
@@ -53,199 +234,157 @@ export const demo: DemoModule = {
       min: 1,
       max: 30,
       step: 1,
-      value: 10,
+      value: 3,
     },
-    { type: "button", key: "reset", label: "最初から" },
   ],
   legend: [
-    { color: palette.lime, label: "生きているセル" },
-    { color: palette.sky, label: "今読んでいるバッファ" },
-    { color: palette.amber, label: "今書いているバッファ" },
+    { color: palette.lime, label: "生きているマス" },
+    { color: palette.sky, label: "読むバッファ" },
+    { color: palette.amber, label: "書くバッファと、計算中の行" },
   ],
   setup(context) {
     const { scene, params } = context;
-    const cells = [new Uint8Array(W * H), new Uint8Array(W * H)];
-    const pixels = [new Uint8Array(W * H * 4), new Uint8Array(W * H * 4)];
-    const textures = pixels.map((p) => context.track(makeTexture(p)));
-    const big = new Mesh(
-      new PlaneGeometry(8.4, (8.4 * H) / W),
-      new MeshBasicMaterial({ map: textures[0] ?? null })
+    const pictures = NAMES.map(() => pixelPicture(context, COLUMNS, ROWS));
+    // 計算中の行に重ねる帯
+    const sweep = new Mesh(
+      new PlaneGeometry(1, 1).translate(0.5, 0.5, 0),
+      new MeshBasicMaterial({
+        color: palette.amber,
+        transparent: true,
+        opacity: 0.75,
+        depthTest: false,
+        toneMapped: false,
+      })
     );
-    big.position.x = -1.5;
-    scene.add(big);
-    const thumbs = textures.map((texture, i) => {
-      const mesh = new Mesh(
-        new PlaneGeometry(2.4, (2.4 * H) / W),
-        new MeshBasicMaterial({ map: texture })
-      );
-      mesh.position.set(4.6, 1.1 - i * 2.2, 0);
-      scene.add(mesh);
-      const label = context.label(`バッファ ${i === 0 ? "A" : "B"}`, {
-        tone: "strong",
-      });
-      label.position.set(4.6, 1.1 - i * 2.2 + 0.95, 0);
-      scene.add(label);
-      return { mesh, label };
-    });
-    const readFrame = segments([], palette.sky, { width: 4 });
-    const writeFrame = segments([], palette.amber, { width: 4 });
-    scene.add(readFrame, writeFrame);
-    const arrowLabel = context.label("", { tone: "muted" });
-    arrowLabel.position.set(4.6, -2.25, 0.1);
-    scene.add(arrowLabel);
+    sweep.renderOrder = 1;
+    scene.add(...pictures.map(({ mesh }) => mesh), sweep);
+    const showNeighbors = neighborPanel(context);
 
+    let inPlace = params["mode"] === "inplace";
+    let buffers: [Cells, Cells] = [gliders(), gliders()];
+    let truth = gliders();
     let read = 0;
     let generation = 0;
-    let budget = 0;
-    const seed = () => {
-      const random = rng(9);
-      for (const c of cells) {
-        c.fill(0);
+    let wrong = 0;
+    /** この世代を、どこまで計算したか（0〜1）と、計算し終えたマスの数。 */
+    let progress = 0;
+    let done = 0;
+    let stage: FlatStage | null = null;
+    let drawnRoles = "";
+
+    const isFast = () => Number(params["rate"]) > READABLE_RATE;
+    const frames = stagePicture(context, (paint, size) => {
+      drawFrames(paint, size, rolesOf(inPlace, read, isFast()));
+      if (size.isWide && !inPlace && !isFast()) {
+        drawArrow(paint, layoutOf(size), read === 0);
       }
-      const [first] = cells;
-      if (!first) {
-        return;
-      }
-      // 右下へ進むグライダーを並べる
-      for (let gy = 0; gy < 5; gy++) {
-        for (let gx = 0; gx < 7; gx++) {
-          const ox = 4 + gx * 12;
-          const oy = 4 + gy * 11;
-          for (const [dx, dy] of GLIDER) {
-            first[(oy + dy) * W + ox + dx] = 1;
-          }
+    });
+    flatStage(context, (next) => {
+      stage = next;
+      const { size, tall, places } = layoutOf(next);
+      for (const [index, { mesh }] of pictures.entries()) {
+        const place = places[index];
+        if (place) {
+          next.put(mesh, { ...place, width: size, height: tall });
         }
       }
-      // 右端にでたらめな領域
-      for (let y = 10; y < 60; y++) {
-        for (let x = 92; x < 115; x++) {
-          first[y * W + x] = random() < 0.35 ? 1 : 0;
-        }
-      }
+    });
+
+    const restart = () => {
+      buffers = [gliders(), gliders()];
+      truth = gliders();
       read = 0;
       generation = 0;
+      wrong = 0;
+      progress = 0;
+      done = 0;
+      showNeighbors(inPlace);
     };
-    seed();
-    const frame = (mesh: Mesh) => {
-      const c = mesh.position;
-      const w = 1.25;
-      const h = (2.4 * H) / W / 2 + 0.05;
-      return [
-        new Vector3(c.x - w, c.y - h, 0.02),
-        new Vector3(c.x + w, c.y - h, 0.02),
-        new Vector3(c.x + w, c.y - h, 0.02),
-        new Vector3(c.x + w, c.y + h, 0.02),
-        new Vector3(c.x + w, c.y + h, 0.02),
-        new Vector3(c.x - w, c.y + h, 0.02),
-        new Vector3(c.x - w, c.y + h, 0.02),
-        new Vector3(c.x - w, c.y - h, 0.02),
-      ];
+    restart();
+
+    const target = () => (inPlace ? read : 1 - read);
+    const compute = (goal: number) => {
+      const source = buffers[read];
+      const destination = buffers[target()];
+      if (source && destination) {
+        advance(source, destination, done, goal);
+      }
+      done = goal;
     };
-    const paint = (index: number) => {
-      const c = cells[index];
-      const p = pixels[index];
-      if (!c || !p) {
-        return;
-      }
-      for (let i = 0; i < W * H; i++) {
-        const alive = c[i] === 1;
-        p.set(alive ? [166, 224, 82, 255] : [20, 28, 40, 255], i * 4);
-      }
-      const texture = textures[index];
-      if (texture) {
-        texture.needsUpdate = true;
-      }
-    };
-    const step = (inPlace: boolean) => {
-      const source = cells[read];
-      const target = inPlace ? source : cells[1 - read];
-      if (!source || !target) {
-        return;
-      }
-      for (let y = 0; y < H; y++) {
-        advanceCellRow(source, y, target);
-      }
-      if (!inPlace) {
-        read = 1 - read;
-      }
+    const finish = () => {
+      compute(TOTAL);
+      done = 0;
+      read = target();
       generation++;
+      const next: Cells = new Uint8Array(TOTAL);
+      advance(truth, next, 0, TOTAL);
+      truth = next;
+      wrong = truth.reduce(
+        (count, value, i) => count + (value === buffers[read]?.[i] ? 0 : 1),
+        0
+      );
+    };
+
+    const paintBuffers = () => {
+      for (const [index, { mesh, setPixel, commit }] of pictures.entries()) {
+        const cells = buffers[index];
+        for (let i = 0; i < TOTAL; i++) {
+          const [r, g, b] = cells?.[i] === 1 ? ALIVE : EMPTY;
+          setPixel(i % COLUMNS, Math.floor(i / COLUMNS), r, g, b);
+        }
+        commit();
+        // その場で書き換えるときは、2 枚目を使わない
+        mesh.visible = !(inPlace && index === 1);
+      }
+    };
+    const placeSweep = () => {
+      const place = stage && layoutOf(stage).places[target()];
+      sweep.visible = !isFast() && done > 0;
+      if (!(stage && place)) {
+        return;
+      }
+      const { size, tall } = layoutOf(stage);
+      const row = Math.floor(done / COLUMNS);
+      stage.put(sweep, {
+        left: place.left,
+        top: place.top + (row / ROWS) * tall,
+        width: size,
+        height: tall / ROWS,
+      });
     };
 
     return {
       update({ dt }) {
-        const inPlace = params["mode"] === "inplace";
-        budget += dt * Number(params["rate"]);
-        while (budget >= 1) {
-          budget -= 1;
-          step(inPlace);
+        const nextInPlace = params["mode"] === "inplace";
+        if (nextInPlace !== inPlace) {
+          inPlace = nextInPlace;
+          restart();
         }
-        paint(0);
-        paint(1);
-        const { material } = big;
-        material.map = textures[read] ?? null;
-        const readThumb = thumbs[read];
-        const writeThumb = inPlace ? readThumb : thumbs[1 - read];
-        if (readThumb && writeThumb) {
-          readFrame.setPoints(frame(readThumb.mesh));
-          writeFrame.setPoints(
-            frame(writeThumb.mesh).map((p) => p.clone().setZ(0.03))
-          );
+        progress += dt * Number(params["rate"]);
+        while (progress >= 1) {
+          progress -= 1;
+          finish();
         }
-        for (const [i, thumb] of thumbs.entries()) {
-          thumb.mesh.material.opacity = inPlace && i !== read ? 0.25 : 1;
-          thumb.mesh.material.transparent = true;
+        compute(Math.max(done, Math.floor(progress * TOTAL)));
+        paintBuffers();
+        placeSweep();
+        const roles = `${inPlace}|${read}|${isFast()}`;
+        if (roles !== drawnRoles) {
+          drawnRoles = roles;
+          frames.repaint();
         }
-        arrowLabel.setText(
-          inPlace
-            ? "同じ 1 枚を読みながら書く"
-            : read === 0
-              ? "A を読み → B に書く"
-              : "B を読み → A に書く"
-        );
         context.readout("世代", `${generation}`);
-        updateBufferReadout(inPlace);
+        context.readout(
+          "読む → 書く",
+          inPlace ? "A → A" : `${NAMES[read]} → ${NAMES[1 - read]}`
+        );
+        context.readout("正しい結果と違うマス", `${wrong} / ${TOTAL}`);
         context.caption(
           inPlace
-            ? "1 枚のバッファをその場で書き換えると、左上から順に更新するうちに、すでに次の世代になった隣のセルを「今の状態」として読んでしまう。規則が崩れ、グライダーが壊れて広がっていく。"
-            : "読み元のバッファから今の状態を読み、別のバッファに次の状態を書く。書き終えたら 2 枚の役割を入れ替える（ピンポン）。全部のセルが同じ世代を読むので、グライダーが形を保って斜めに進む。GPU では、テクスチャを読みながら同じテクスチャに書くことはできないので、この方法が必須になる。"
+            ? "左上のマスから順に書き換えるので、上と左の隣は、もう次の世代の値になっている。2 つの世代が混ざり、グライダーが崩れる。"
+            : "読む側の値から次の世代を計算し、もう 1 枚に書く。書き終えたら役割を入れ替える。どのマスも同じ世代を読むので、形が崩れない。"
         );
       },
-      action(key) {
-        if (key === "reset") {
-          seed();
-        }
-      },
     };
-
-    function updateBufferReadout(inPlace: boolean) {
-      context.readout(
-        "読むバッファ / 書くバッファ",
-        inPlace
-          ? `${read === 0 ? "A" : "B"} / 同じ`
-          : read === 0
-            ? "A / B"
-            : "B / A"
-      );
-    }
-
-    function advanceCellRow(
-      source: Uint8Array<ArrayBuffer>,
-      y: number,
-      target: Uint8Array<ArrayBuffer>
-    ) {
-      for (let x = 0; x < W; x++) {
-        let n = 0;
-        for (let dy = -1; dy <= 1; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            if (dx !== 0 || dy !== 0) {
-              // その場で書き換える場合、source はすでに一部が次の世代になっている
-              n += source[((y + dy + H) % H) * W + ((x + dx + W) % W)] ?? 0;
-            }
-          }
-        }
-        const alive = source[y * W + x] === 1;
-        target[y * W + x] = n === 3 || (alive && n === 2) ? 1 : 0;
-      }
-    }
   },
 };

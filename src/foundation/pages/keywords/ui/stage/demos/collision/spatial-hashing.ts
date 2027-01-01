@@ -1,36 +1,168 @@
 import { Color, Vector3 } from "three";
-import { TAU, palette, pointCloud, polyline, rng, segments } from "../../kit";
-import type { DemoModule } from "../../types";
+import {
+  clamp,
+  floorRect,
+  palette,
+  pointCloud,
+  polyline,
+  rng,
+  segments,
+  TAU,
+} from "../../kit";
+import type { DemoContext, DemoModule } from "../../types";
+import { hudCanvas } from "../../widgets";
 
-const COUNT = 1200;
-const WIDTH = 12;
-const DEPTH = 7;
-const RADIUS = 0.6;
+const COUNT = 1000;
+const WIDTH = 11;
+const DEPTH = 5.5;
+const RADIUS = 0.55;
+const SPREAD = Array.from({ length: COUNT }, (_, index) => index);
 
-/** セルの座標（整数）を表の番号へ写すハッシュ関数（大きな素数を掛けて混ぜる）。 */
-const hashCell = (cx: number, cy: number, size: number) => {
-  const h = Math.imul(cx, 73_856_093) ^ Math.imul(cy, 19_349_663);
-  return ((h % size) + size) % size;
+/** セルの座標を 0 以上にずらす量。負のままだと、(i, j) と (-i, -j) が同じ値になりやすい。 */
+const SHIFT = 64;
+
+/** セルの座標を、入れ物の番号へ写す。大きな素数を掛けて混ぜる。 */
+const hashCell = (cellX: number, cellY: number, size: number) => {
+  const mixed =
+    Math.imul(cellX + SHIFT, 73_856_093) ^ Math.imul(cellY + SHIFT, 19_349_663);
+  // 32 ビットの計算で負になることがあるので、正の番号に直す
+  return ((mixed % size) + size) % size;
 };
 
+/** 入れ物ごとに粒子の番号を並べた表。数え上げソートで、毎フレーム作り直す。 */
+function hashTable() {
+  const cellX = new Int32Array(COUNT);
+  const cellY = new Int32Array(COUNT);
+  const items = new Int32Array(COUNT);
+  let start = new Int32Array(1);
+  let size = 0;
+  return {
+    cellX,
+    cellY,
+    build(x: Float32Array, y: Float32Array, cell: number, wanted: number) {
+      if (wanted !== size) {
+        size = wanted;
+        start = new Int32Array(size + 1);
+      }
+      const bucketOf = SPREAD.map((index) => {
+        cellX[index] = Math.floor((x[index] ?? 0) / cell);
+        cellY[index] = Math.floor((y[index] ?? 0) / cell);
+        return hashCell(cellX[index] ?? 0, cellY[index] ?? 0, size);
+      });
+      // 1. 入れ物ごとに数える
+      start.fill(0);
+      for (const bucket of bucketOf) {
+        start[bucket + 1] = (start[bucket + 1] ?? 0) + 1;
+      }
+      // 2. 累積和で、入れ物ごとの開始位置を決める
+      for (let bucket = 0; bucket < size; bucket++) {
+        start[bucket + 1] = (start[bucket + 1] ?? 0) + (start[bucket] ?? 0);
+      }
+      // 3. 開始位置から順に、粒子の番号を並べる
+      const next = start.slice(0, size);
+      for (const [index, bucket] of bucketOf.entries()) {
+        items[next[bucket] ?? 0] = index;
+        next[bucket] = (next[bucket] ?? 0) + 1;
+      }
+    },
+    /** 入れ物の中の、粒子の番号。 */
+    inside: (bucket: number) =>
+      items.subarray(start[bucket] ?? 0, start[bucket + 1] ?? 0),
+  };
+}
+
+type Table = ReturnType<typeof hashTable>;
+
+/** 入れ物を 1 マスとして並べた図。粒子が多いほど明るく、別のセルどうしが入ると赤にする。 */
+function tableView(context: DemoContext) {
+  const { canvas, paint } = hudCanvas(context, {
+    title: "ハッシュ表（明るいほど粒子が多い）",
+    height: 200,
+  });
+  const single = [new Color("#244264"), new Color(palette.sky)] as const;
+  const shared = [new Color("#66332f"), new Color(palette.coral)] as const;
+  const color = new Color();
+  return (table: Table, bits: number, visited: ReadonlySet<number>) => {
+    if (!paint) {
+      return;
+    }
+    const columns = 2 ** Math.ceil((bits + 1) / 2);
+    const rows = 2 ** bits / columns;
+    const width = canvas.width / columns;
+    const height = canvas.height / rows;
+    const gap = width > 5 ? 1 : 0;
+    const corner = (bucket: number) =>
+      [
+        (bucket % columns) * width,
+        Math.floor(bucket / columns) * height,
+      ] as const;
+    paint.fillStyle = "#1a2029";
+    paint.fillRect(0, 0, canvas.width, canvas.height);
+    for (let bucket = 0; bucket < 2 ** bits; bucket++) {
+      const members = table.inside(bucket);
+      const [first = 0] = members;
+      if (members.length === 0) {
+        continue;
+      }
+      const isShared = members.some(
+        (index) =>
+          table.cellX[index] !== table.cellX[first] ||
+          table.cellY[index] !== table.cellY[first]
+      );
+      const [dark, light] = isShared ? shared : single;
+      color.lerpColors(dark, light, Math.min(1, members.length / 10));
+      paint.fillStyle = `#${color.getHexString()}`;
+      const [left, top] = corner(bucket);
+      paint.fillRect(left, top, width - gap, height - gap);
+    }
+    paint.strokeStyle = palette.amber;
+    paint.lineWidth = 3;
+    for (const bucket of visited) {
+      const [left, top] = corner(bucket);
+      paint.strokeRect(left - 1, top - 1, width + 1, height + 1);
+    }
+  };
+}
+
+const CELL_SCALES: Record<string, number> = { half: 0.5, same: 1, double: 2 };
+const CAPTIONS: Record<string, string> = {
+  half: "セルを小さくすると、円からはみ出す部分が減り、距離を比べる粒子も減る。代わりに、見る入れ物が 25 個に増える。",
+  same: "円に触れる 9 つのセル（黄）の入れ物だけを見て、中の粒子と距離を比べる。ほかの場所の粒子には触れない。",
+  double:
+    "セルを大きくすると、見る入れ物は 4 個で済む。代わりに、円から遠い粒子まで距離を比べることになる。",
+};
+const COLLISION_CAPTION =
+  "入れ物が足りず、離れたセルの粒子が同じ入れ物に混ざっている（赤）。答えは変わらないが、比べる粒子が増える。";
+
 export const demo: DemoModule = {
-  alt: "大量の粒子の近くにいる粒子を、空間ハッシュで素早く探すデモ。平面を、探す半径と同じ大きさのセルに分け、各粒子を、いるセルの座標から計算したハッシュ値の番号の入れ物に入れておく。ある点の周りを探すときは、その点のセルと周りの 8 つのセルの入れ物だけを見ればよいので、1200 個全部と距離を比べずに済む。表を小さくすると、離れたセルが同じ入れ物に入る「衝突」が起き、余計な候補が混ざる。",
+  alt: "ある点の近くにいる粒子を、空間ハッシュで探すデモ。平面をセルに分け、1000 個の粒子を、いるセルの座標から計算した番号の入れ物に分けておく。点の周りを探すときは、円に触れるセルの入れ物だけを見て、中の粒子と距離を比べる。入れ物の中身は、ハッシュ表の図に表示する。セルの大きさを変えると、見る入れ物の数と比べる粒子の数が変わる。表を小さくすると、離れたセルの粒子が同じ入れ物に混ざる。",
   camera: {
-    position: [0, 10, 5.5],
-    target: [0, 0, 0.3],
-    fov: 42,
+    position: [0, 9.5, 3.6],
+    target: [0, 0, 1.15],
+    fov: 40,
     orbit: false,
   },
   controls: [
     {
+      type: "select",
+      key: "cell",
+      label: "セルの一辺",
+      value: "same",
+      options: [
+        { value: "half", label: "探す半径の半分" },
+        { value: "same", label: "探す半径と同じ" },
+        { value: "double", label: "探す半径の 2 倍" },
+      ],
+    },
+    {
       type: "range",
       key: "table",
-      label: "ハッシュ表の大きさ",
+      label: "入れ物の数（ハッシュ表の大きさ）",
       min: 4,
       max: 12,
       step: 1,
       value: 11,
-      format: (value) => `${2 ** value}`,
+      format: (value) => `${(2 ** value).toLocaleString("ja-JP")} 個`,
     },
     {
       type: "range",
@@ -39,247 +171,197 @@ export const demo: DemoModule = {
       min: 0,
       max: 2,
       step: 0.1,
-      value: 0.6,
+      value: 0.4,
+      format: (value) => `${value.toFixed(1)} m/s`,
     },
     { type: "toggle", key: "grid", label: "セルの線を表示", value: true },
   ],
   legend: [
-    { color: palette.amber, label: "調べる 9 つのセル" },
-    { color: palette.lime, label: "半径の中にいた粒子（答え）" },
-    { color: palette.sky, label: "候補として距離を比べた粒子" },
-    { color: palette.coral, label: "ハッシュの衝突で混ざった、別のセルの粒子" },
+    { color: palette.amber, label: "見るセルと、その入れ物" },
+    { color: palette.lime, label: "半径の中の粒子（答え）" },
+    { color: palette.sky, label: "距離を比べたが、半径の外" },
+    { color: palette.coral, label: "離れたセルから混ざった粒子" },
   ],
-  hint: "カーソルの周りを探します（カーソルがないときは自動で動きます）",
+  hint: "カーソルを置いた所の周りを探します。",
   setup(context) {
     const { scene, params } = context;
     const random = rng(2);
-    const x = new Float32Array(COUNT);
-    const y = new Float32Array(COUNT);
-    const vx = new Float32Array(COUNT);
-    const vy = new Float32Array(COUNT);
-    for (let i = 0; i < COUNT; i++) {
-      x[i] = (random() - 0.5) * WIDTH;
-      y[i] = (random() - 0.5) * DEPTH;
-      const angle = random() * TAU;
-      vx[i] = Math.cos(angle);
-      vy[i] = Math.sin(angle);
-    }
-    const dots = pointCloud(COUNT, { size: 18 });
-    scene.add(dots);
-    const gridLines: Vector3[] = [];
-    for (
-      let gx = -Math.ceil(WIDTH / 2 / RADIUS);
-      gx <= Math.ceil(WIDTH / 2 / RADIUS);
-      gx++
-    ) {
-      gridLines.push(
-        new Vector3(gx * RADIUS, 0.01, -DEPTH / 2),
-        new Vector3(gx * RADIUS, 0.01, DEPTH / 2)
-      );
-    }
-    for (
-      let gy = -Math.ceil(DEPTH / 2 / RADIUS);
-      gy <= Math.ceil(DEPTH / 2 / RADIUS);
-      gy++
-    ) {
-      gridLines.push(
-        new Vector3(-WIDTH / 2, 0.01, gy * RADIUS),
-        new Vector3(WIDTH / 2, 0.01, gy * RADIUS)
-      );
-    }
-    const grid = segments(gridLines, palette.faint, { width: 1 });
-    scene.add(grid);
-    const cellsLine = segments([], palette.amber, { width: 2.5 });
-    const circle = polyline([], palette.lime, { width: 2.5 });
-    scene.add(cellsLine, circle);
+    const x = Float32Array.from(SPREAD, () => (random() - 0.5) * WIDTH);
+    const y = Float32Array.from(SPREAD, () => (random() - 0.5) * DEPTH);
+    const heading = Float32Array.from(SPREAD, () => random() * TAU);
+    const dots = pointCloud(COUNT, { size: 17 });
+    const grid = segments([], palette.muted, { width: 1, opacity: 0.4 });
+    const cells = segments([], palette.amber, { width: 2.5 });
+    const circle = polyline([], palette.lime, { width: 3 });
+    scene.add(dots, grid, cells, circle);
+    const table = hashTable();
+    const drawTable = tableView(context);
+    const colors = {
+      idle: new Color("#5d6b80"),
+      found: new Color(palette.lime),
+      far: new Color(palette.sky),
+      foreign: new Color(palette.coral),
+    };
+    let query = { x: 0, y: 0 };
+    let pointed = false;
+    let gridCell = 0;
 
-    const base = new Color("#5d6b80");
-    const lime = new Color(palette.lime);
-    const sky = new Color(palette.sky);
-    const coral = new Color(palette.coral);
-    let bucketStart = new Int32Array(0);
-    let bucketItems = new Int32Array(COUNT);
-    const cellX = new Int32Array(COUNT);
-    const cellY = new Int32Array(COUNT);
+    /** 粒子をまっすぐ進め、端で跳ね返す。 */
+    const advance = (distance: number) => {
+      for (const index of SPREAD) {
+        const angle = heading[index] ?? 0;
+        const nextX = (x[index] ?? 0) + Math.cos(angle) * distance;
+        const nextY = (y[index] ?? 0) + Math.sin(angle) * distance;
+        if (Math.abs(nextX) > WIDTH / 2) {
+          heading[index] = Math.PI - angle;
+        } else if (Math.abs(nextY) > DEPTH / 2) {
+          heading[index] = -angle;
+        }
+        x[index] = clamp(nextX, -WIDTH / 2, WIDTH / 2);
+        y[index] = clamp(nextY, -DEPTH / 2, DEPTH / 2);
+      }
+    };
+
+    const moveQuery = (time: number) => {
+      const pointer = context.pointerOnPlane();
+      const isOnField =
+        pointer !== null &&
+        Math.abs(pointer.x) < WIDTH / 2 &&
+        Math.abs(pointer.z) < DEPTH / 2;
+      if (isOnField) {
+        pointed = true;
+        query = { x: pointer.x, y: pointer.z };
+      } else if (!pointed) {
+        query = {
+          x: 3.9 * Math.sin(time * 0.21 + 0.4),
+          y: 1.7 * Math.sin(time * 0.33 + 0.9),
+        };
+      }
+    };
+
+    const drawGrid = (cell: number) => {
+      if (cell === gridCell) {
+        return;
+      }
+      gridCell = cell;
+      const steps = (length: number) =>
+        Array.from(
+          { length: Math.round(length / cell) + 1 },
+          (_, index) => index * cell - length / 2
+        );
+      grid.setPoints([
+        ...steps(WIDTH).flatMap((at) => [
+          new Vector3(at, 0.01, -DEPTH / 2),
+          new Vector3(at, 0.01, DEPTH / 2),
+        ]),
+        ...steps(DEPTH).flatMap((at) => [
+          new Vector3(-WIDTH / 2, 0.01, at),
+          new Vector3(WIDTH / 2, 0.01, at),
+        ]),
+      ]);
+    };
+
+    /** 円を囲む正方形に触れるセル。 */
+    const cellsAround = (cell: number) => {
+      const span = (center: number) => {
+        const first = Math.floor((center - RADIUS) / cell);
+        const last = Math.floor((center + RADIUS) / cell);
+        return Array.from(
+          { length: last - first + 1 },
+          (_, index) => first + index
+        );
+      };
+      const rows = span(query.y);
+      return span(query.x).flatMap((cellX) =>
+        rows.map((cellY) => ({ cellX, cellY }))
+      );
+    };
 
     return {
       update({ dt, time }) {
-        const speed = Number(params["speed"]);
-        advanceHashParticles(dt, speed);
-        // 表を作る：数える → 累積和で置き場所を決める → 入れる（数え上げソート）
-        const size = 2 ** Number(params["table"]);
-        if (bucketStart.length !== size + 1) {
-          bucketStart = new Int32Array(size + 1);
-        }
-        bucketStart.fill(0);
-        const bucketOf = new Int32Array(COUNT);
-        for (let i = 0; i < COUNT; i++) {
-          cellX[i] = Math.floor((x[i] ?? 0) / RADIUS);
-          cellY[i] = Math.floor((y[i] ?? 0) / RADIUS);
-          const bucket = hashCell(cellX[i] ?? 0, cellY[i] ?? 0, size);
-          bucketOf[i] = bucket;
-          bucketStart[bucket + 1] = (bucketStart[bucket + 1] ?? 0) + 1;
-        }
-        for (let b = 0; b < size; b++) {
-          bucketStart[b + 1] =
-            (bucketStart[b + 1] ?? 0) + (bucketStart[b] ?? 0);
-        }
-        const fill = bucketStart.slice(0, size);
-        if (bucketItems.length !== COUNT) {
-          bucketItems = new Int32Array(COUNT);
-        }
-        for (let i = 0; i < COUNT; i++) {
-          const bucket = bucketOf[i] ?? 0;
-          bucketItems[fill[bucket] ?? 0] = i;
-          fill[bucket] = (fill[bucket] ?? 0) + 1;
-        }
+        advance(dt * Number(params["speed"]));
+        moveQuery(time);
+        const scale = String(params["cell"]);
+        const cell = RADIUS * (CELL_SCALES[scale] ?? 1);
+        const bits = Number(params["table"]);
+        const size = 2 ** bits;
+        table.build(x, y, cell, size);
+        drawGrid(cell);
+        grid.visible = params["grid"] === true;
 
-        const pointer = context.pointerOnPlane();
-        const query =
-          pointer &&
-          Math.abs(pointer.x) < WIDTH / 2 &&
-          Math.abs(pointer.z) < DEPTH / 2
-            ? { x: pointer.x, y: pointer.z }
-            : { x: Math.sin(time * 0.3) * 4.5, y: Math.sin(time * 0.47) * 2.4 };
-        const qx = Math.floor(query.x / RADIUS);
-        const qy = Math.floor(query.y / RADIUS);
-        const colors: Color[] = Array.from({ length: COUNT }, () => base);
-        let candidates = 0;
-        let foreign = 0;
-        let found = 0;
-        const visited = new Set<number>();
-        const cellLines: Vector3[] = [];
-        for (let dy = -1; dy <= 1; dy++) {
-          ({ candidates, foreign, found } = collectQueryNeighbors(
-            qx,
-            qy,
-            dy,
-            cellLines,
-            size,
-            visited,
-            candidates,
-            foreign,
-            colors,
-            query,
-            found
-          ));
+        const around = cellsAround(cell);
+        const wanted = new Set(
+          around.map(({ cellX, cellY }) => `${cellX},${cellY}`)
+        );
+        // 別々のセルが同じ入れ物になることがあるので、入れ物ごとに 1 回だけ見る
+        const visited = new Set(
+          around.map(({ cellX, cellY }) => hashCell(cellX, cellY, size))
+        );
+        const count = { found: 0, far: 0, foreign: 0 };
+        const kinds = new Map<number, keyof typeof count>();
+        for (const bucket of visited) {
+          for (const index of table.inside(bucket)) {
+            const distance = Math.hypot(
+              (x[index] ?? 0) - query.x,
+              (y[index] ?? 0) - query.y
+            );
+            const isNear = wanted.has(
+              `${table.cellX[index]},${table.cellY[index]}`
+            );
+            const own = distance < RADIUS ? "found" : "far";
+            const kind = isNear ? own : "foreign";
+            count[kind]++;
+            kinds.set(index, kind);
+          }
         }
-        for (let i = 0; i < COUNT; i++) {
-          dots.positions.set([x[i] ?? 0, 0.05, y[i] ?? 0], i * 3);
-          const color = colors[i] ?? base;
-          dots.colors.set([color.r, color.g, color.b], i * 3);
+        for (const index of SPREAD) {
+          const kind = kinds.get(index);
+          dots.positions.set([x[index] ?? 0, 0.05, y[index] ?? 0], index * 3);
+          colors[kind ?? "idle"].toArray(dots.colors, index * 3);
+          dots.sizes[index] = kind ? 1.35 : 1;
         }
         dots.commit();
-        cellsLine.setPoints(cellLines);
-        const ring: Vector3[] = [];
-        for (let s = 0; s <= 48; s++) {
-          const a = (s / 48) * TAU;
-          ring.push(
-            new Vector3(
-              query.x + Math.cos(a) * RADIUS,
-              0.03,
-              query.y + Math.sin(a) * RADIUS
+        cells.setPoints(
+          around.flatMap(({ cellX, cellY }) =>
+            floorRect(
+              {
+                left: cellX * cell,
+                right: (cellX + 1) * cell,
+                back: cellY * cell,
+                front: (cellY + 1) * cell,
+              },
+              0.02
             )
-          );
-        }
-        circle.setPoints(ring);
-        grid.visible = params["grid"] === true;
-        context.readout("総当たりなら", `${COUNT} 個と比べる`);
-        context.readout(
-          "空間ハッシュ",
-          `${candidates} 個の候補（うち衝突 ${foreign}）`
+          )
         );
-        context.readout("半径の中の粒子", `${found}`);
+        circle.setPoints(
+          Array.from({ length: 49 }, (_, index) => {
+            const angle = (index / 48) * TAU;
+            return new Vector3(
+              query.x + Math.cos(angle) * RADIUS,
+              0.03,
+              query.y + Math.sin(angle) * RADIUS
+            );
+          })
+        );
+        drawTable(table, bits, visited);
+
+        context.readout("粒子の総数", `${COUNT.toLocaleString("ja-JP")} 個`);
+        context.readout(
+          "見る入れ物",
+          `${visited.size} 個（セル ${around.length} 個分）`
+        );
+        context.readout(
+          "距離を比べた粒子",
+          `${count.found + count.far + count.foreign} 個`
+        );
+        context.readout("うち、離れたセルの粒子", `${count.foreign} 個`);
+        context.readout("半径の中の粒子", `${count.found} 個`);
+        const isCrowded = size <= 256;
         context.caption(
-          foreign > 0
-            ? `ハッシュ表が ${size} しかないので、離れたセルの粒子が同じ入れ物に入り（赤）、余計に比べている。表を大きくすると衝突が減る。実際には粒子の数の 2 倍程度の表を使うことが多い。`
-            : "探す点のセルと周りの 8 つのセル（黄色の枠）の入れ物だけを見て、中の粒子と距離を比べる。セルの大きさを探す半径と同じにしておけば、半径の中の粒子は必ずこの 9 セルのどれかにいる。"
+          isCrowded ? COLLISION_CAPTION : (CAPTIONS[scale] ?? "")
         );
       },
     };
-
-    function advanceHashParticles(dt: number, speed: number) {
-      for (let i = 0; i < COUNT; i++) {
-        x[i] = (x[i] ?? 0) + (vx[i] ?? 0) * dt * speed;
-        y[i] = (y[i] ?? 0) + (vy[i] ?? 0) * dt * speed;
-        if (Math.abs(x[i] ?? 0) > WIDTH / 2) {
-          vx[i] = -(vx[i] ?? 0);
-          x[i] = Math.sign(x[i] ?? 0) * (WIDTH / 2);
-        }
-        if (Math.abs(y[i] ?? 0) > DEPTH / 2) {
-          vy[i] = -(vy[i] ?? 0);
-          y[i] = Math.sign(y[i] ?? 0) * (DEPTH / 2);
-        }
-      }
-    }
-
-    function collectQueryNeighbors(
-      qx: number,
-      qy: number,
-      dy: number,
-      cellLines: Vector3[],
-      size: number,
-      visited: Set<number>,
-      initialCandidates: number,
-      initialForeign: number,
-      colors: Color[],
-      query: { x: number; y: number },
-      initialFound: number
-    ) {
-      let candidates = initialCandidates;
-      let foreign = initialForeign;
-      let found = initialFound;
-
-      for (let dx = -1; dx <= 1; dx++) {
-        const cx = qx + dx;
-        const cy = qy + dy;
-        const x0 = cx * RADIUS;
-        const y0 = cy * RADIUS;
-        cellLines.push(
-          new Vector3(x0, 0.02, y0),
-          new Vector3(x0 + RADIUS, 0.02, y0),
-          new Vector3(x0 + RADIUS, 0.02, y0),
-          new Vector3(x0 + RADIUS, 0.02, y0 + RADIUS),
-          new Vector3(x0 + RADIUS, 0.02, y0 + RADIUS),
-          new Vector3(x0, 0.02, y0 + RADIUS),
-          new Vector3(x0, 0.02, y0 + RADIUS),
-          new Vector3(x0, 0.02, y0)
-        );
-        const bucket = hashCell(cx, cy, size);
-        // 同じ入れ物を 2 回見ないようにする（衝突したセルどうし）
-        if (visited.has(bucket)) {
-          continue;
-        }
-        visited.add(bucket);
-        for (
-          let k = bucketStart[bucket] ?? 0;
-          k < (bucketStart[bucket + 1] ?? 0);
-          k++
-        ) {
-          const i = bucketItems[k] ?? 0;
-          candidates++;
-          const inNeighborhood =
-            Math.abs((cellX[i] ?? 0) - qx) <= 1 &&
-            Math.abs((cellY[i] ?? 0) - qy) <= 1;
-          if (!inNeighborhood) {
-            // 別の場所のセルが、たまたま同じ入れ物に入っていた
-            foreign++;
-            colors[i] = coral;
-            continue;
-          }
-          const distance = Math.hypot(
-            (x[i] ?? 0) - query.x,
-            (y[i] ?? 0) - query.y
-          );
-          if (distance < RADIUS) {
-            found++;
-            colors[i] = lime;
-          } else {
-            colors[i] = sky;
-          }
-        }
-      }
-      return { candidates, foreign, found };
-    }
   },
 };

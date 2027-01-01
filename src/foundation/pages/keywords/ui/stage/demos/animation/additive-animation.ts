@@ -1,85 +1,133 @@
-import { Euler, Quaternion, Vector3 } from "three";
+import { Quaternion, Vector3 } from "three";
 import type { Object3D } from "three";
-import { palette } from "../../kit";
-import { mannequin, walkPose } from "../../mannequin";
+import { cycleLength } from "../../gait";
+import { clamp, palette, polyline, smoothstep } from "../../kit";
+import { crouchLegs, mannequin, treadmill, walkPose } from "../../mannequin";
 import type { Mannequin } from "../../mannequin";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
 import { handle } from "../../widgets";
 
-type Delta = { bone: (man: Mannequin) => Object3D; rotation: Euler };
+/** 差分：基準の姿勢（立ち姿勢）から、どの骨がどの軸の周りにどれだけ回るか。 */
+type Delta = {
+  bone: (man: Mannequin) => Object3D;
+  /** 回転ベクトル（軸 × 角度、ラジアン）。 */
+  rotation: readonly [number, number, number];
+};
 
-/** 基本の動き（全身）。 */
-function basePose(man: Mannequin, kind: string, t: number) {
+const RECOIL: readonly Delta[] = [
+  { bone: (m) => m.spine, rotation: [-0.3, 0.22, 0] },
+  { bone: (m) => m.chest, rotation: [-0.28, 0.12, 0.1] },
+  { bone: (m) => m.head, rotation: [-0.42, 0, 0] },
+  { bone: (m) => m.upperArm.L, rotation: [-0.7, 0, 0.55] },
+  { bone: (m) => m.upperArm.R, rotation: [-0.7, 0, -0.55] },
+];
+const FATIGUE: readonly Delta[] = [
+  { bone: (m) => m.spine, rotation: [0.28, 0, 0] },
+  { bone: (m) => m.chest, rotation: [0.22, 0, 0] },
+  { bone: (m) => m.head, rotation: [0.3, 0, 0] },
+  { bone: (m) => m.shoulder.L, rotation: [0.1, 0, -0.12] },
+  { bone: (m) => m.shoulder.R, rotation: [0.1, 0, 0.12] },
+];
+
+function breathing(time: number): readonly Delta[] {
+  const breath = Math.sin(time * 2.2);
+  return [
+    { bone: (m) => m.chest, rotation: [-0.05 * breath, 0, 0] },
+    { bone: (m) => m.head, rotation: [0.04 * breath, 0, 0] },
+    { bone: (m) => m.shoulder.L, rotation: [0, 0, 0.06 * breath] },
+    { bone: (m) => m.shoulder.R, rotation: [0, 0, -0.06 * breath] },
+  ];
+}
+
+/** 狙う向き：正面との角度の差を、背骨・胸・頭に分ける。 */
+const aiming = (yaw: number, pitch: number): readonly Delta[] => [
+  { bone: (m) => m.spine, rotation: [pitch * 0.3, yaw * 0.35, 0] },
+  { bone: (m) => m.chest, rotation: [pitch * 0.3, yaw * 0.35, 0] },
+  { bone: (m) => m.head, rotation: [pitch * 0.4, yaw * 0.3, 0] },
+];
+
+const axis = new Vector3();
+const weighted = new Quaternion();
+
+/** 差分の角度に重みを掛け、今の姿勢の上に重ねる（骨の局所座標で、右から掛ける）。 */
+function applyAdditive(
+  man: Mannequin,
+  deltas: readonly Delta[],
+  weight: number
+) {
+  for (const { bone, rotation } of deltas) {
+    axis.fromArray(rotation);
+    const angle = axis.length();
+    if (angle > 1e-6) {
+      weighted.setFromAxisAngle(axis.divideScalar(angle), angle * weight);
+      bone(man).quaternion.multiply(weighted);
+    }
+  }
+}
+
+/** 被弾の重み：すぐに 1 まで上がり、ゆっくり 0 へ戻る。 */
+const hitWeight = (elapsed: number) =>
+  smoothstep(0, 0.07, elapsed) * (1 - smoothstep(0.1, 0.75, elapsed));
+
+const WALK_RATE = 0.85;
+
+function basePose(man: Mannequin, kind: string, time: number) {
+  man.rest();
   if (kind === "walk") {
-    walkPose(man, (t * 0.7) % 1, 1);
+    walkPose(man, (time * WALK_RATE) % 1);
   } else if (kind === "crouch") {
-    man.hips.position.y -= 0.32;
+    crouchLegs(man, 0.34);
+    man.spine.rotation.x = 0.35;
+    man.head.rotation.x = -0.25;
     for (const side of ["L", "R"] as const) {
-      man.upperLeg[side].rotation.x = -1.25;
-      man.lowerLeg[side].rotation.x = 1.9;
-      man.foot[side].rotation.x = -0.6;
-      man.upperArm[side].rotation.x = -0.4;
+      man.upperArm[side].rotation.x = -0.5;
       man.forearm[side].rotation.x = -0.9;
     }
-    man.spine.rotation.x = 0.35;
-  } else {
-    man.chest.rotation.y = Math.sin(t * 0.8) * 0.04;
   }
 }
 
-/** 加算アニメーションの差分：基準の姿勢（立ち姿勢）からの回転の差だけを持つ。 */
-function breathing(t: number): Delta[] {
-  const b = Math.sin(t * 2.2);
-  return [
-    { bone: (m) => m.chest, rotation: new Euler(-0.05 * b, 0, 0) },
-    { bone: (m) => m.shoulder.L, rotation: new Euler(0, 0, 0.06 * b) },
-    { bone: (m) => m.shoulder.R, rotation: new Euler(0, 0, -0.06 * b) },
-    { bone: (m) => m.head, rotation: new Euler(0.04 * b, 0, 0) },
-  ];
-}
-
-function recoil(k: number): Delta[] {
-  // 被弾：上体が後ろへのけぞり、頭がはねる（k は 1 から 0 へ減衰）
-  const s = Math.sin(k * Math.PI) * k;
-  return [
-    { bone: (m) => m.spine, rotation: new Euler(-0.35 * s, 0.2 * s, 0) },
-    { bone: (m) => m.chest, rotation: new Euler(-0.3 * s, 0, 0.1 * s) },
-    { bone: (m) => m.head, rotation: new Euler(-0.5 * s, 0, 0) },
-    { bone: (m) => m.upperArm.L, rotation: new Euler(-0.6 * s, 0, 0.5 * s) },
-    { bone: (m) => m.upperArm.R, rotation: new Euler(-0.6 * s, 0, -0.5 * s) },
-  ];
-}
-
-function fatigue(): Delta[] {
-  return [
-    { bone: (m) => m.spine, rotation: new Euler(0.25, 0, 0) },
-    { bone: (m) => m.chest, rotation: new Euler(0.2, 0, 0) },
-    { bone: (m) => m.head, rotation: new Euler(0.35, 0, 0) },
-    { bone: (m) => m.shoulder.L, rotation: new Euler(0, 0, -0.12) },
-    { bone: (m) => m.shoulder.R, rotation: new Euler(0, 0, 0.12) },
-  ];
-}
-
-const deltaQuaternion = new Quaternion();
-const identity = new Quaternion();
-
-/** 差分を、重みを掛けて今の姿勢の上に重ねる（局所回転に右から掛ける）。 */
-function applyAdditive(man: Mannequin, deltas: Delta[], weight: number) {
-  if (weight <= 0) {
-    return;
+function describe(params: DemoParams, isHit: boolean) {
+  if (isHit) {
+    return "被弾の差分を、重みを 1 から 0 へ下げながら重ねている。脚は基本の動きのまま動き続ける。";
   }
-  for (const delta of deltas) {
-    deltaQuaternion.setFromEuler(delta.rotation);
-    const weighted = identity
-      .clone()
-      .slerp(deltaQuaternion, Math.min(1, weight));
-    delta.bone(man).quaternion.multiply(weighted);
+  if (Number(params["breath"]) > 1.5) {
+    return "重みを 1 より大きくすると、差分の回転が作ったときより大きくなる。ここでは息切れのように見える。";
   }
+  if (Number(params["fatigue"]) > 0.3) {
+    return "疲れの差分は、背中を丸めて頭を下げるだけの動かない姿勢。歩きにも、しゃがみにも重ねられる。";
+  }
+  return "差分は「立ち姿勢から各骨がどれだけ回るか」だけを持つ。基本の動きが変わっても、同じ差分を重ねられる。";
 }
+
+const COLUMNS = [
+  { x: -1.35, title: "基本の動き", short: "基本", accent: "#7f776c" },
+  {
+    x: 0,
+    title: "差分（立ち姿勢に重ねた形）",
+    short: "差分",
+    accent: "#c58b2f",
+  },
+  { x: 1.35, title: "重ねた結果", short: "結果", accent: "#2fa597" },
+] as const;
+
+/** 目の位置と、顔の向き。 */
+function gazeOf(man: Mannequin) {
+  man.root.updateMatrixWorld(true);
+  const rotation = man.head.getWorldQuaternion(new Quaternion());
+  return {
+    eye: man.head
+      .getWorldPosition(new Vector3())
+      .add(new Vector3(0, 0.13, 0.12).applyQuaternion(rotation)),
+    forward: new Vector3(0, 0, 1).applyQuaternion(rotation),
+  };
+}
+
+const heading = ({ x, z }: Vector3) => Math.atan2(x, z);
+const elevation = ({ x, y, z }: Vector3) => Math.atan2(y, Math.hypot(x, z));
 
 export const demo: DemoModule = {
-  alt: "基本の動き（歩く・立つ・しゃがむ）の上に、呼吸・被弾の反動・疲れ・狙う向きといった「差分だけの動き」を重ねる加算アニメーションのデモ。左は基本の動きだけ、右は差分を重ねたもの。差分は立ち姿勢からの回転の差として作ってあるので、どの基本の動きにも同じように重ねられ、重みで強さを変えられる。",
-  camera: { position: [0.6, 1.5, 4.6], target: [0, 1, 0] },
+  alt: "基本の動きに差分だけの動きを重ねる、加算アニメーションのデモ。3 体のマネキンが並ぶ。1 体目は歩く・立つ・しゃがむといった基本の動き、2 体目は呼吸・被弾の反動・疲れ・狙う向きの差分だけを立ち姿勢に重ねたもの、3 体目は基本の動きに差分を重ねた結果。どの基本の動きにも同じ差分が重なり、重みで強さが変わる。",
+  camera: { position: [0, 1.55, 5], target: [0, 0.98, 0], fov: 34 },
   controls: [
     {
       type: "select",
@@ -100,7 +148,7 @@ export const demo: DemoModule = {
       min: 0,
       max: 3,
       step: 0.05,
-      value: 1.5,
+      value: 1,
     },
     {
       type: "range",
@@ -121,102 +169,120 @@ export const demo: DemoModule = {
       value: 1,
     },
   ],
-  legend: [
-    { color: palette.muted, label: "基本の動きだけ" },
-    { color: palette.cyan, label: "差分を重ねた動き" },
-    { color: palette.amber, label: "狙う目標（ドラッグ）" },
-  ],
-  hint: "黄色の球をドラッグすると、右の人物が上体と頭をひねってそちらを狙います。",
+  legend: [{ color: palette.amber, label: "狙う目標と、顔の向き" }],
+  hint: "黄色の球をドラッグすると、狙う向きが変わります。",
   setup(context) {
     const { scene, params } = context;
-    const plain = mannequin({ accent: "#7c8595" });
-    plain.root.position.x = -0.9;
-    const layered = mannequin({ accent: "#3fd6c6" });
-    layered.root.position.x = 0.9;
-    scene.add(plain.root, layered.root);
-    for (const [man, text] of [
-      [plain, "基本の動きだけ"],
-      [layered, "差分を重ねた動き"],
+    const [plain, delta, result] = COLUMNS.map(
+      ({ x, title, short, accent }) => {
+        const man = mannequin({ accent });
+        man.root.position.x = x;
+        const belt = treadmill();
+        belt.position.x = x;
+        context.track(belt);
+        const label = context.label(title, { size: "md", short });
+        label.position.set(x, 2.05, 0);
+        const gaze = polyline([], palette.amber, { width: 2, opacity: 0.75 });
+        scene.add(man.root, belt, label, gaze);
+        return { man, belt, gaze };
+      }
+    );
+    for (const [x, sign] of [
+      [-0.675, "＋"],
+      [0.675, "＝"],
     ] as const) {
-      const label = context.label(text, { tone: "strong" });
-      label.position.set(man.root.position.x, 2.15, 0);
+      const label = context.label(sign, { size: "md", tone: "strong" });
+      label.position.set(x, 1.1, 0);
       scene.add(label);
     }
-    const aimTarget = handle(palette.amber, 0.08);
-    aimTarget.position.set(2.2, 1.5, 1.4);
-    scene.add(aimTarget);
-    context.draggable(aimTarget, { normal: [0, 0, 1], origin: [0, 0, 1.4] });
+    const target = handle(palette.amber, 0.06);
+    target.position.set(1.95, 1.5, 1.2);
+    scene.add(target);
+    context.draggable(target, {
+      normal: [0, 0, 1],
+      origin: [0, 0, 1.2],
+      clamp: (p) => p.set(clamp(p.x, -0.4, 2.4), clamp(p.y, 0.35, 1.95), p.z),
+    });
 
     let time = 0;
-    let hitTimer = 0;
-    const chestWorld = new Vector3();
+    let hitTime = Number.POSITIVE_INFINITY;
+
+    // 狙う向きを求めるためだけに使う、画面に出さない骨格
+    const scratch = mannequin();
+    scratch.root.position.x = COLUMNS[2].x;
+    /** 基本の動きに重ねたときに顔が目標を向く、左右と上下の角度。重ねてはずれを測り、数回で合わせる。 */
+    const solveAim = (base: string) => {
+      let yaw = 0;
+      let pitch = 0;
+      for (let i = 0; i < 4; i++) {
+        basePose(scratch, base, time);
+        applyAdditive(scratch, aiming(yaw, pitch), 1);
+        const { eye, forward } = gazeOf(scratch);
+        const to = target.position.clone().sub(eye);
+        yaw = clamp(yaw + heading(to) - heading(forward), -1.3, 1.3);
+        pitch = clamp(pitch + elevation(forward) - elevation(to), -0.8, 0.8);
+      }
+      return { yaw, pitch };
+    };
+    /** 顔の向きを線で示す。長さを省くと、目標までの距離だけ伸ばす。 */
+    const drawGaze = (item: typeof plain, weight: number, length?: number) => {
+      if (!item) {
+        return;
+      }
+      item.gaze.visible = weight > 0;
+      const { eye, forward } = gazeOf(item.man);
+      const reach = length ?? eye.distanceTo(target.position);
+      item.gaze.setPoints([eye, eye.clone().addScaledVector(forward, reach)]);
+    };
+
     return {
       action(key) {
         if (key === "hit") {
-          hitTimer = 1;
+          hitTime = 0;
         }
       },
       update({ dt }) {
+        if (!plain || !delta || !result) {
+          return;
+        }
         time += dt;
-        hitTimer = Math.max(0, hitTimer - dt * 1.8);
+        hitTime += dt;
         const base = String(params["base"]);
-        for (const man of [plain, layered]) {
-          man.rest();
-          basePose(man, base, time);
+        basePose(plain.man, base, time);
+        delta.man.rest();
+        basePose(result.man, base, time);
+        for (const { belt } of [plain, result]) {
+          belt.advance(base === "walk" ? dt * WALK_RATE * cycleLength() : 0);
         }
-        // 右の人物にだけ差分を重ねる
-        applyAdditive(layered, breathing(time), Number(params["breath"]));
-        applyAdditive(layered, fatigue(), Number(params["fatigue"]));
-        if (hitTimer > 0) {
-          applyAdditive(layered, recoil(hitTimer), 1);
+        const { yaw, pitch } = solveAim(base);
+        const hit = hitWeight(hitTime);
+        const layers = [
+          {
+            name: "呼吸",
+            deltas: breathing(time),
+            weight: Number(params["breath"]),
+          },
+          { name: "疲れ", deltas: FATIGUE, weight: Number(params["fatigue"]) },
+          {
+            name: "狙う向き",
+            deltas: aiming(yaw, pitch),
+            weight: Number(params["aim"]),
+          },
+          { name: "被弾", deltas: RECOIL, weight: hit },
+        ];
+        for (const { deltas, weight } of layers) {
+          applyAdditive(delta.man, deltas, weight);
+          applyAdditive(result.man, deltas, weight);
         }
-        // 狙う向き：目標の方向と正面との角度の差を、上体と頭に分けて重ねる
-        layered.root.updateMatrixWorld(true);
-        layered.chest.getWorldPosition(chestWorld);
-        const toTarget = aimTarget.position.clone().sub(chestWorld);
-        const yaw = Math.max(
-          -1.3,
-          Math.min(1.3, Math.atan2(toTarget.x, toTarget.z))
-        );
-        const pitch = Math.max(
-          -0.8,
-          Math.min(
-            0.8,
-            -Math.atan2(toTarget.y, Math.hypot(toTarget.x, toTarget.z))
-          )
-        );
-        applyAdditive(
-          layered,
-          [
-            {
-              bone: (m) => m.spine,
-              rotation: new Euler(pitch * 0.3, yaw * 0.35, 0),
-            },
-            {
-              bone: (m) => m.chest,
-              rotation: new Euler(pitch * 0.3, yaw * 0.35, 0),
-            },
-            {
-              bone: (m) => m.head,
-              rotation: new Euler(pitch * 0.4, yaw * 0.3, 0),
-            },
-          ],
-          Number(params["aim"])
-        );
+        const aim = Number(params["aim"]);
+        drawGaze(delta, aim, 0.6);
+        drawGaze(result, aim);
+        const active = layers.filter(({ weight }) => weight > 0.01);
         context.readout(
           "重ねている差分",
-          [
-            "呼吸",
-            Number(params["fatigue"]) > 0 ? "疲れ" : "",
-            hitTimer > 0 ? "被弾" : "",
-            Number(params["aim"]) > 0 ? "狙う向き" : "",
-          ]
-            .filter(Boolean)
-            .join("・")
+          active.map(({ name }) => name).join("・") || "なし"
         );
-        context.caption(
-          "差分は「基準の姿勢から、どの骨がどれだけ回るか」だけを持つ。基本の動きの各骨の回転に、この差分を重みを掛けて掛け合わせると、歩いていても、しゃがんでいても、同じ呼吸や被弾の反動をそのまま重ねられる。1 つの反動アニメーションを全部の基本の動きのために作り分ける必要がない。"
-        );
+        context.caption(describe(params, hit > 0.02));
       },
     };
   },

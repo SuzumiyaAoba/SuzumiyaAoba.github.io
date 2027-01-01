@@ -10,10 +10,12 @@ import {
   ShaderMaterial,
   SRGBColorSpace,
   Vector3,
+  Vector4,
 } from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { clamp, fract, hash2, palette, perlin2 } from "../../kit";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
+import { shiftScene } from "../../widgets";
 
 const SIZE = 256;
 
@@ -39,17 +41,41 @@ function buildTextures() {
   return { packed: make(packed), albedo: albedoTexture };
 }
 
-const channelNames = [
-  "R：AO（隙間の暗さ）",
-  "G：粗さ",
-  "B：金属度",
-  "A：発光",
+const channels = [
+  { key: "ao", name: "R：AO（隙間の暗さ）", short: "R：AO" },
+  { key: "roughness", name: "G：粗さ", short: "G：粗さ" },
+  { key: "metalness", name: "B：金属度", short: "B：金属" },
+  { key: "emissive", name: "A：発光", short: "A：発光" },
 ] as const;
 
+const withoutChannel: Record<(typeof channels)[number]["key"], string> = {
+  ao: "R を使わないと、板の継ぎ目の溝が暗くならず、段差が読み取りにくくなる。",
+  roughness:
+    "G を使わないと、粗さが全面 0.5 になる。金属の鋭い映り込みも、塗装のつや消しも失われる。",
+  metalness:
+    "B を使わないと、金属度が全面 0 になる。金属の板が、灰色に塗った板と同じ質感になる。",
+  emissive:
+    "A を使わないと、灯りの帯が光らない。ほかの 3 つのチャンネルはそのまま効いている。",
+};
+
+/** 使っていないチャンネルに合わせた説明文。 */
+function describe(params: DemoParams) {
+  const unused = channels.filter(({ key }) => params[key] !== true);
+  const [first] = unused;
+  if (!first) {
+    return "白黒のマスクは 1 チャンネルで足りる。4 種類を RGBA に詰めれば、1 枚のテクスチャを 1 回読むだけで材質が決まる。";
+  }
+  if (unused.length === 1) {
+    return withoutChannel[first.key];
+  }
+  const letters = unused.map(({ name }) => name.slice(0, 1)).join("・");
+  return `${letters} を使わず、全面を同じ値にしている。板ごとの材質の違いが、その分だけ減っている。`;
+}
+
 export const demo: DemoModule = {
-  alt: "SF 風の金属パネルのデモ。1 枚のテクスチャの R・G・B・A の 4 チャンネルに、隙間の暗さ・表面の粗さ・金属かどうか・発光する場所という別々のマスクを詰め込み、1 回の読み込みで材質全体を制御する。右のパネルは各チャンネルを白黒で表示したもの。",
+  alt: "SF 風の金属パネルのデモ。1 枚のテクスチャの R・G・B・A の 4 チャンネルに、隙間の暗さ・粗さ・金属度・発光する場所という別々のマスクを入れ、シェーダーで 1 回読むだけで材質全体を決める。右の 4 枚は、各チャンネルを白黒で表示したもの。",
   camera: { position: [0.6, 1.8, 5.6], target: [0.6, 1.4, 0] },
-  bloom: { strength: 0.7, radius: 0.4, threshold: 0.85 },
+  bloom: { strength: 0.35, radius: 0.4, threshold: 0.9 },
   controls: [
     { type: "toggle", key: "ao", label: "R を AO に使う", value: true },
     { type: "toggle", key: "roughness", label: "G を粗さに使う", value: true },
@@ -61,34 +87,57 @@ export const demo: DemoModule = {
     },
     { type: "toggle", key: "emissive", label: "A を発光に使う", value: true },
   ],
-  legend: [{ color: palette.cyan, label: "発光マスク（A）の部分" }],
-  hint: "視点を回して、金属部分だけが周囲を映り込ませ、塗装部分はつや消しになっていることを確かめてください。",
+  legend: [
+    {
+      color: palette.cyan,
+      label: "発光マスク（A）の部分",
+      when: [{ key: "emissive", is: [true] }],
+    },
+  ],
+  hint: "視点を回すと、金属の板だけが周囲を映し、塗装の板はつや消しのままです。",
   setup(context) {
     const { scene, params } = context;
+    shiftScene(context, {
+      wide: { right: 0, down: 0 },
+      narrow: { right: 0.02, down: 0, zoom: 1.32 },
+    });
     const { packed, albedo } = buildTextures();
     context.track(packed);
     context.track(albedo);
-    const uniforms = { uEmissive: { value: 1 } };
-    const material = new MeshStandardMaterial({
-      map: albedo,
-      aoMap: packed,
-      aoMapIntensity: 1,
-      roughnessMap: packed,
-      metalnessMap: packed,
-      roughness: 1,
-      metalness: 1,
-    });
+    const uniforms = {
+      uPacked: { value: packed },
+      // 各チャンネルを使うかどうか（1 = 使う）
+      uUse: { value: new Vector4(1, 1, 1, 1) },
+    };
+    const material = new MeshStandardMaterial({ map: albedo });
+    // aoMap・roughnessMap・metalnessMap に同じテクスチャを渡すと 3 回読まれるので、
+    // 1 回だけ読んで 4 つの値を使い回すように差し替える
     material.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, uniforms, { uPacked: { value: packed } });
+      Object.assign(shader.uniforms, uniforms);
       shader.fragmentShader = shader.fragmentShader
         .replace(
           "#include <common>",
-          "#include <common>\nuniform sampler2D uPacked;\nuniform float uEmissive;"
+          "#include <common>\nuniform sampler2D uPacked;\nuniform vec4 uUse;"
+        )
+        .replace(
+          "#include <roughnessmap_fragment>",
+          `vec4 masks = texture2D(uPacked, vMapUv);
+          float roughnessFactor = mix(0.5, masks.g, uUse.g);`
+        )
+        .replace(
+          "#include <metalnessmap_fragment>",
+          "float metalnessFactor = masks.b * uUse.b;"
         )
         .replace(
           "#include <emissivemap_fragment>",
-          `#include <emissivemap_fragment>
-          totalEmissiveRadiance += vec3(0.2, 1.4, 1.3) * texture2D(uPacked, vMapUv).a * uEmissive;`
+          "totalEmissiveRadiance += vec3(0.12, 1.0, 0.92) * masks.a * uUse.a;"
+        )
+        .replace(
+          "#include <aomap_fragment>",
+          `float ambientOcclusion = mix(1.0, masks.r, uUse.r);
+          reflectedLight.indirectDiffuse *= ambientOcclusion;
+          reflectedLight.indirectSpecular *= computeSpecularOcclusion(
+            saturate(dot(geometryNormal, geometryViewDir)), ambientOcclusion, material.roughness);`
         );
     };
     material.customProgramCacheKey = () => "channel-packing";
@@ -100,7 +149,7 @@ export const demo: DemoModule = {
     panel.castShadow = true;
     scene.add(panel);
 
-    const previews = channelNames.map((name, channel) => {
+    const previews = channels.map(({ name, short }, channel) => {
       const preview = new Mesh(
         new PlaneGeometry(0.85, 0.85),
         new ShaderMaterial({
@@ -121,38 +170,26 @@ export const demo: DemoModule = {
       const column = channel % 2;
       const row = Math.floor(channel / 2);
       preview.position.set(1.35 + column * 1.05, 2.05 - row * 1.25, 0);
-      const label = context.label(name, { tone: "muted", size: "sm" });
+      const label = context.label(name, { tone: "muted", size: "sm", short });
       label.position.copy(preview.position).add(new Vector3(0, -0.56, 0));
       scene.add(preview, label);
       return preview;
     });
 
-    const apply = () => {
-      material.aoMap = params["ao"] === true ? packed : null;
-      material.roughnessMap = params["roughness"] === true ? packed : null;
-      material.metalnessMap = params["metalness"] === true ? packed : null;
-      material.roughness = params["roughness"] === true ? 1 : 0.5;
-      material.metalness = params["metalness"] === true ? 1 : 0;
-      material.needsUpdate = true;
-      uniforms.uEmissive.value = params["emissive"] === true ? 1 : 0;
-      for (const [index, preview] of previews.entries()) {
-        const key = ["ao", "roughness", "metalness", "emissive"][index] ?? "ao";
-        preview.scale.setScalar(params[key] === true ? 1 : 0.8);
-      }
-    };
-    apply();
-
     return {
-      change() {
-        apply();
-      },
       update({ time }) {
         panel.rotation.y = Math.sin(time * 0.3) * 0.6;
-        context.readout("テクスチャ", `1 枚（${SIZE}×${SIZE}、4 チャンネル）`);
-        context.readout("サンプリング", "1 回で 4 つのマスク");
-        context.caption(
-          "白黒のマスクは 1 チャンネルで足りる。RGBA の 4 チャンネルに別々のマスクを詰めれば、テクスチャの枚数・メモリ・読み込み回数をまとめて減らせる。"
+        for (const [index, { key }] of channels.entries()) {
+          const used = params[key] === true;
+          uniforms.uUse.value.setComponent(index, used ? 1 : 0);
+          previews[index]?.scale.setScalar(used ? 1 : 0.8);
+        }
+        context.readout(
+          "マスクのテクスチャ",
+          `1 枚（${SIZE}×${SIZE}、4 チャンネル）`
         );
+        context.readout("読み込み", "1 回で 4 つのマスク");
+        context.caption(describe(params));
       },
     };
   },
@@ -178,10 +215,10 @@ function paintMaterialRow(
     const scratch = clamp(perlin2(u * 60, v * 8) * 3 - 0.9);
     const light =
       !painted && Math.abs(fy - 0.5) < 0.05 && fx > 0.2 && fx < 0.8 ? 1 : 0;
-    const ao = 0.35 + 0.65 * groove;
+    const ao = 0.1 + 0.9 * groove;
     const roughness = painted
       ? 0.7 - scratch * 0.4
-      : 0.25 + perlin2(u * 30, v * 30) * 0.15;
+      : 0.27 + perlin2(u * 30, v * 30) * 0.08;
     const metal = painted ? scratch : 1;
     const index = (y * SIZE + x) * 4;
     packed[index] = ao * 255;
@@ -199,9 +236,10 @@ function paintMaterialRow(
 }
 
 function calculateBaseColor(stripe: boolean, painted: boolean, seed: number) {
-  return stripe
-    ? [230, 180, 40]
-    : painted
-      ? [60 + seed * 60, 90 + seed * 40, 110 + seed * 30]
-      : [170, 175, 185];
+  if (stripe) {
+    return [230, 180, 40];
+  }
+  return painted
+    ? [60 + seed * 60, 90 + seed * 40, 110 + seed * 30]
+    : [170, 175, 185];
 }

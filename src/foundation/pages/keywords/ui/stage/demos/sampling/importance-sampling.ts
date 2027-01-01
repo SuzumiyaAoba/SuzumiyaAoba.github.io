@@ -1,112 +1,246 @@
-import { Mesh, MeshBasicMaterial, PlaneGeometry, Vector3 } from "three";
-import { palette, pointCloud, polyline, rng, segments } from "../../kit";
-import type { DemoModule } from "../../types";
-import { historyGraph } from "../../widgets";
+import { Group } from "three";
+import { convergenceChart } from "../../charts";
+import type { Curve } from "../../charts";
+import { flatStage, pixelPicture } from "../../flat-stage";
+import type { FlatStage } from "../../flat-stage";
+import { clamp, palette, pointCloud, rng } from "../../kit";
+import {
+  SKY_COLUMNS,
+  SKY_ROWS,
+  ballScene,
+  brightnessPicker,
+  elsewherePicker,
+  errorOfOneRay,
+  evenPicker,
+  shadeBySky,
+  skyTexel,
+} from "../../sky-light";
+import type { SkyPicker, Surface } from "../../sky-light";
+import { ROW_ANSWER, drawFromRow, rowError, skyRow } from "../../sky-row";
+import type { RowPlan } from "../../sky-row";
+import type { DemoContext, DemoModule } from "../../types";
+import { historyGraph, isHudOverStage } from "../../widgets";
 
-const WIDTH = 8;
-const X0 = -WIDTH / 2;
-const TOP_BASE = 0.3;
-const TOP_HEIGHT = 2.5;
-const BOTTOM_BASE = -3;
-const BOTTOM_HEIGHT = 2.6;
-const BINS = 128;
-const HIST = 32;
-const TICKS = 240;
-const PATHS = 5;
+/** 1 回の見積もりに使う標本の数。 */
 const BATCH = 16;
+const ESTIMATE_SECONDS = 0.12;
+/** 1 フレームに飛ばす光線のおよその数と、正解とみなす絵の 1 画素の光線の数。 */
+const RAYS_PER_FRAME = 36_000;
+const REFERENCE_RAYS = 160;
+const EXPOSURE = 0.62;
 
-/** 地平線に沿った空の明るさ：なだらかな空と、明るく細い太陽。 */
-const sky = (x: number) =>
-  0.12 +
-  0.25 * Math.exp(-(((x - 0.45) / 0.25) ** 2)) +
-  Math.exp(-(((x - 0.72) / 0.025) ** 2));
-const decoy = (x: number) => 0.12 + Math.exp(-(((x - 0.28) / 0.06) ** 2));
+type Rgb = readonly [number, number, number];
+/** 光の量を、画面に出す 0〜255 の値に直す。 */
+const encode = (light: number) => 255 * clamp(light * EXPOSURE) ** (1 / 2.2);
 
-type Proposal = "uniform" | "matched" | "mismatched";
+const isPlan = (value: unknown): value is RowPlan =>
+  value === "uniform" || value === "matched" || value === "mismatched";
 
-/** 区分定数の分布表（環境マップの重要度サンプリングと同じ作り）。 */
-function table(weight: (x: number) => number) {
-  const pdf = new Float64Array(BINS);
-  const cdf = new Float64Array(BINS + 1);
-  let total = 0;
-  for (let i = 0; i < BINS; i++) {
-    pdf[i] = weight((i + 0.5) / BINS);
-    total += pdf[i] ?? 0;
+const BALLS: readonly {
+  name: string;
+  short: string;
+  color: string;
+  picker: SkyPicker;
+}[] = [
+  {
+    name: "一様",
+    short: "一様",
+    color: palette.coral,
+    picker: evenPicker,
+  },
+  {
+    name: "明るさと同じ形",
+    short: "同じ形",
+    color: palette.lime,
+    picker: brightnessPicker,
+  },
+  {
+    name: "形が合わない分布",
+    short: "合わない",
+    color: palette.violet,
+    picker: elsewherePicker,
+  },
+];
+
+/** 空の光で照らした球の絵と、空のどこから光を集めたかを示す図。 */
+function litBall(
+  context: DemoContext,
+  size: number,
+  scene: readonly (Surface | null)[],
+  picker: SkyPicker
+) {
+  const picture = pixelPicture(context, size);
+  const sky = pixelPicture(context, SKY_COLUMNS, SKY_ROWS);
+  for (let texel = 0; texel < SKY_COLUMNS * SKY_ROWS; texel++) {
+    const [red, green, blue] = skyTexel(texel);
+    sky.setPixel(
+      texel % SKY_COLUMNS,
+      SKY_ROWS - 1 - Math.floor(texel / SKY_COLUMNS),
+      encode(red),
+      encode(green),
+      encode(blue)
+    );
   }
-  for (let i = 0; i < BINS; i++) {
-    const w = (pdf[i] ?? 0) / total;
-    cdf[i + 1] = (cdf[i] ?? 0) + w;
-    // 確率密度（区間の幅 1/BINS で割る）
-    pdf[i] = w * BINS;
-  }
-  cdf[BINS] = 1;
-  /** 逆 CDF：u が入る区間を二分探索し、区間の中は直線で補間する。 */
-  const sample = (u: number) => {
-    let low = 0;
-    let high = BINS;
-    while (high - low > 1) {
-      const middle = (low + high) >> 1;
-      if ((cdf[middle] ?? 0) <= u) {
-        low = middle;
-      } else {
-        high = middle;
-      }
+  sky.commit();
+  const dots = pointCloud(64, { size: 15, color: palette.coral });
+  dots.position.z = 0.02;
+  sky.mesh.add(dots);
+  const group = new Group();
+  group.add(picture.mesh, sky.mesh);
+
+  let random = rng(5);
+  let next = 0;
+  /** 上の行から順に、budget 本までの光線で画素を塗る。塗り終えたら true。 */
+  const paint = (rays: number, budget: number) => {
+    const until = Math.min(
+      scene.length,
+      next + Math.max(size, Math.floor(budget / rays))
+    );
+    for (; next < until; next++) {
+      const surface = scene[next];
+      const [red, green, blue]: Rgb = surface
+        ? shadeBySky(surface, picker, rays, random)
+        : [0.62, 0.7, 0.78];
+      picture.setPixel(
+        next % size,
+        Math.floor(next / size),
+        encode(red),
+        encode(green),
+        encode(blue)
+      );
     }
-    const start = cdf[low] ?? 0;
-    const width = (cdf[low + 1] ?? 1) - start;
-    const x = (low + (width > 0 ? (u - start) / width : 0.5)) / BINS;
-    return Math.min(1 - 1e-6, Math.max(0, x));
+    picture.commit();
+    return next === scene.length;
   };
-  const density = (x: number) =>
-    pdf[Math.min(BINS - 1, Math.floor(x * BINS))] ?? 0;
-  const cumulative = (x: number) => {
-    const position = x * BINS;
-    const index = Math.min(BINS - 1, Math.floor(position));
-    const start = cdf[index] ?? 0;
-    return start + ((cdf[index + 1] ?? 1) - start) * (position - index);
+  const restart = (rays: number) => {
+    random = rng(5);
+    next = 0;
+    for (let index = 0; index < rays; index++) {
+      const { azimuth, height } = picker.pick(random);
+      dots.positions.set([azimuth, height, 0], index * 3);
+    }
+    dots.geometry.setDrawRange(0, rays);
+    dots.commit();
   };
-  return { sample, density, cumulative };
+  return { group, picture, sky, dots, paint, restart };
 }
 
-const TABLES: Record<Proposal, ReturnType<typeof table>> = {
-  uniform: table(() => 1),
-  matched: table(sky),
-  mismatched: table(decoy),
-};
-
-const truth = (() => {
-  let sum = 0;
-  const steps = 20_000;
-  for (let i = 0; i < steps; i++) {
-    sum += sky((i + 0.5) / steps);
+/** 3 つの選び方で照らした球を並べる。 */
+function ballComparison(context: DemoContext) {
+  const isWide = isHudOverStage();
+  // 広い画面では正解の絵も並べ、1 画素を 2 × 2 の大きさで描く
+  const columns = isWide ? 4 : 3;
+  const gap = isWide ? 16 : 10;
+  const room = (context.canvas.clientWidth - gap * (columns + 1)) / columns;
+  const size = Math.max(64, Math.floor(isWide ? room / 2 : room));
+  const surfaces = ballScene(size);
+  const panels = BALLS.map(({ name, short, color, picker }) => ({
+    ...litBall(context, size, surfaces, picker),
+    label: context.label(name, { color, short }),
+  }));
+  const answer = litBall(context, size, surfaces, brightnessPicker);
+  answer.dots.visible = false;
+  const answerLabel = context.label("正解（光線を十分に増やした絵）", {
+    tone: "muted",
+    short: "",
+  });
+  const group = new Group();
+  group.add(...panels.flatMap((panel) => [panel.group, panel.label]));
+  if (isWide) {
+    group.add(answer.group, answerLabel);
   }
-  return sum / steps;
-})();
 
-const sx = (x: number) => X0 + x * WIDTH;
+  const place = ({ width, height, at, put, crisp }: FlatStage) => {
+    const text = isWide ? 28 : 24;
+    const side = crisp((width - gap * (columns + 1)) / columns, size);
+    const left = (width - side * columns - gap * (columns - 1)) / 2;
+    const total = side * 1.25 + 6 + text;
+    const top = isWide ? gap : (height - total) / 2;
+    for (const [index, panel] of [...panels, answer].entries()) {
+      const x = left + index * (side + gap);
+      put(panel.picture.mesh, { left: x, top, width: side });
+      put(panel.sky.mesh, {
+        left: x,
+        top: top + side + 6,
+        width: side,
+        height: side / 4,
+      });
+      const label = index < panels.length ? panels[index]?.label : answerLabel;
+      label?.position.copy(at(x + side / 2, top + total - text * 0.36));
+    }
+  };
 
-const CAPTIONS: Record<Proposal, string> = {
+  /** 画素を間引いて光線 1 本あたりの誤差を求め、光線の数との関係を直線で返す。 */
+  const measure = () => {
+    const errors = errorOfOneRay(
+      surfaces
+        .filter((_, index) => index % 199 === 0)
+        .filter((surface) => surface !== null),
+      BALLS.map(({ picker }) => picker)
+    );
+    return BALLS.map(({ color }, index): Curve => {
+      const error = errors[index] ?? 0;
+      return {
+        color,
+        points: [
+          [1, error],
+          [256, error / Math.sqrt(256)],
+        ],
+      };
+    });
+  };
+  let curves: Curve[] | null = null;
+  const curvesOf = () => {
+    curves ??= measure();
+    return curves;
+  };
+
+  let isAnswered = !isWide;
+  answer.restart(0);
+  const restart = (rays: number) => {
+    for (const panel of panels) {
+      panel.restart(rays);
+    }
+  };
+  /** 絵の続きを描く。3 枚がそろったら、正解の絵を描き進める。 */
+  const paint = (rays: number) => {
+    const isPainted = panels
+      .map((panel) => panel.paint(rays, RAYS_PER_FRAME / panels.length))
+      .every(Boolean);
+    if (isPainted && !isAnswered) {
+      isAnswered = answer.paint(REFERENCE_RAYS, RAYS_PER_FRAME);
+    }
+  };
+  return { group, place, restart, paint, curvesOf };
+}
+
+const ROW_NOTES: Record<RowPlan, string> = {
   uniform:
-    "一様に選ぶと、CDF は斜めの直線になり、u がそのまま x になる。明るい太陽に当たるのはごくまれで、当たった回だけ見積もりが跳ね上がるので、ノイズが大きい。",
+    "どこも同じ確率で選ぶ。太陽に当たる標本は少なく、当たった数しだいで、見積もりが大きく上下する。",
   matched:
-    "明るさと同じ形の分布を選ぶと、CDF は太陽の所で急に立ち上がる。縦軸の u を一様に選んで横へ読むと、太陽の付近に多くの x が集まる。寄与を確率密度で割る（f/p）ので、どの標本もほぼ同じ値になり、ばらつきが小さい。",
+    "明るい所ほど多く選び、その分だけ軽く数える。f ÷ p がどの標本でもほぼ同じ値になり、見積もりがほとんどぶれない。",
   mismatched:
-    "明るさと違う形の分布（的外れな所を重視）を選ぶと、太陽に当たる確率がかえって下がる。まれに当たると f/p が非常に大きくなり、一様より悪くなる。重要度サンプリングは、分布の選び方しだいで効果が逆転する。",
+    "太陽ではない所を多く選んだ。まれに太陽に当たると f ÷ p が大きく跳ね、一様に選ぶよりぶれる。",
 };
 
 export const demo: DemoModule = {
-  alt: "地平線に沿った空の明るさ（細く明るい太陽を含む）の合計を、少ない標本で見積もるデモ。上のグラフが明るさ f と、標本を選ぶ確率密度 p（黄緑の点線）と、実際に選ばれた標本のヒストグラム。下のグラフが累積分布関数（CDF）で、縦軸の一様な乱数 u を横に読んで x を得る（逆 CDF 法）。明るさと同じ形の分布で選ぶと、太陽の付近に標本が集まり、見積もりのばらつきが小さくなる。形が合わない分布を選ぶと、かえって悪くなる。",
-  camera: {
-    position: [0, -0.2, 11.5],
-    target: [0, -0.2, 0],
-    orbit: false,
-    fov: 42,
-  },
-  studio: { floor: false, fog: false, background: "#1f1d1b" },
+  alt: "細く明るい太陽のある空の明るさを、少ない標本で見積もるデモ。1 行の空から標本を選ぶ図では、上に空の明るさと標本のヒストグラム、下に累積分布の曲線があり、縦軸の一様な乱数から横へ読んだ所が標本の場所になる。明るさと同じ形の分布で選ぶと太陽に標本が集まり、見積もりがぶれない。空の光で球を照らす絵では、一様に選ぶと、太陽に当たった画素だけが白く飛んだざらざらの絵になり、明るさに合わせて選ぶと、同じ光線の数でも影までなめらかに出る。",
+  camera: { position: [0, 0, 10], target: [0, 0, 0], orbit: false, fov: 40 },
+  studio: { floor: false, fog: false, shadows: false },
   controls: [
     {
       type: "select",
-      key: "proposal",
+      key: "view",
+      label: "見るもの",
+      value: "row",
+      options: [
+        { value: "row", label: "1 行の空から標本を選ぶ" },
+        { value: "ball", label: "空の光で球を照らす" },
+      ],
+    },
+    {
+      type: "select",
+      key: "plan",
       label: "標本を選ぶ分布 p",
       value: "matched",
       options: [
@@ -114,261 +248,182 @@ export const demo: DemoModule = {
         { value: "matched", label: "明るさと同じ形（重要度）" },
         { value: "mismatched", label: "形が合わない分布" },
       ],
+      when: { key: "view", is: ["row"] },
     },
     {
       type: "range",
       key: "speed",
       label: "1 秒に選ぶ標本の数",
       min: 1,
-      max: 60,
+      max: 100,
       step: 1,
-      value: 20,
+      value: 16,
+      when: { key: "view", is: ["row"] },
     },
-    { type: "button", key: "clear", label: "ヒストグラムを消す" },
+    {
+      type: "range",
+      key: "rays",
+      label: "1 画素に使う光線の数",
+      min: 0,
+      max: 6,
+      step: 1,
+      value: 4,
+      format: (value) => String(2 ** value),
+      when: { key: "view", is: ["ball"] },
+    },
   ],
   legend: [
-    { color: palette.amber, label: "明るさ f（太陽は右の細い山）" },
-    { color: palette.lime, label: "確率密度 p（高さは f とそろえて表示）" },
-    { color: palette.sky, label: "選ばれた標本のヒストグラム" },
-    { color: palette.violet, label: "CDF と、u → x の読み取り" },
+    {
+      color: palette.amber,
+      label: "明るさ f（面積を 1 にそろえた形）",
+      when: [{ key: "view", is: ["row"] }],
+    },
+    {
+      color: palette.lime,
+      label: "標本を選ぶ確率密度 p",
+      when: [{ key: "view", is: ["row"] }],
+    },
+    {
+      color: palette.sky,
+      label: "選んだ標本のヒストグラム",
+      when: [{ key: "view", is: ["row"] }],
+    },
+    {
+      color: palette.violet,
+      label: "累積分布（CDF）",
+      when: [{ key: "view", is: ["row"] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
-    const axes = segments(
-      [
-        new Vector3(X0, TOP_BASE, 0),
-        new Vector3(X0 + WIDTH, TOP_BASE, 0),
-        new Vector3(X0, BOTTOM_BASE, 0),
-        new Vector3(X0 + WIDTH, BOTTOM_BASE, 0),
-        new Vector3(X0, BOTTOM_BASE, 0),
-        new Vector3(X0, BOTTOM_BASE + BOTTOM_HEIGHT, 0),
-        new Vector3(X0 - 0.08, BOTTOM_BASE + BOTTOM_HEIGHT, 0),
-        new Vector3(X0 + WIDTH, BOTTOM_BASE + BOTTOM_HEIGHT, 0),
-      ],
-      palette.muted,
-      { width: 1.2, opacity: 0.8 }
-    );
-    scene.add(axes);
-    const labels: [string, number, number][] = [
-      ["明るさ f と確率密度 p", X0 + 1.3, TOP_BASE + TOP_HEIGHT + 0.35],
-      ["累積分布 CDF（縦軸 u = 0〜1）", 0, BOTTOM_BASE + BOTTOM_HEIGHT + 0.3],
-      ["u", X0 - 0.35, BOTTOM_BASE + BOTTOM_HEIGHT / 2],
-      ["x", X0 + WIDTH + 0.3, BOTTOM_BASE],
-    ];
-    for (const [text, x, y] of labels) {
-      const label = context.label(text, { tone: "muted" });
-      label.position.set(x, y, 0);
-      scene.add(label);
-    }
-
-    let fMax = 0;
-    for (let i = 0; i <= 400; i++) {
-      fMax = Math.max(fMax, sky(i / 400));
-    }
-    const curve = (fn: (x: number) => number, base: number, scale: number) =>
-      Array.from(
-        { length: 401 },
-        (_, i) => new Vector3(sx(i / 400), base + fn(i / 400) * scale, 0.02)
-      );
-    scene.add(
-      polyline(curve(sky, TOP_BASE, TOP_HEIGHT / fMax), palette.amber, {
-        width: 3,
-      })
-    );
-    const pdfLine = polyline([], palette.lime, {
-      width: 2,
-      dashed: true,
-      dashSize: 0.1,
-      gapSize: 0.07,
+    const row = skyRow(context);
+    const balls = ballComparison(context);
+    scene.add(row.group, balls.group);
+    flatStage(context, (stage) => {
+      row.place(stage);
+      balls.place(stage);
     });
-    const cdfLine = polyline([], palette.violet, { width: 3 });
-    scene.add(pdfLine, cdfLine);
-
-    const barGeometry = new PlaneGeometry(1, 1);
-    barGeometry.translate(0, 0.5, 0);
-    const barMaterial = new MeshBasicMaterial({
-      color: palette.sky,
-      transparent: true,
-      opacity: 0.45,
-      depthWrite: false,
-    });
-    const bars = Array.from({ length: HIST }, (_, i) => {
-      const bar = new Mesh(barGeometry, barMaterial);
-      bar.position.set(sx((i + 0.5) / HIST), TOP_BASE, 0.01);
-      bar.scale.set((WIDTH / HIST) * 0.9, 1e-3, 1);
-      scene.add(bar);
-      return bar;
-    });
-    const ticks = pointCloud(TICKS, { size: 7, color: palette.sky });
-    ticks.position.z = 0.04;
-    scene.add(ticks);
-    const reads = Array.from({ length: PATHS }, (_, index) => {
-      const line = polyline([], palette.violet, {
-        width: 1.6,
-        opacity: 1 - index * 0.17,
-        dashed: true,
-        dashSize: 0.08,
-        gapSize: 0.06,
-      });
-      scene.add(line);
-      return line;
-    });
-    const graph = historyGraph(context, {
-      title: `${BATCH} 標本での見積もり（点線が正解）`,
+    const history = historyGraph(context, {
+      title: `標本 ${BATCH} 個での見積もり`,
       min: 0,
-      max: truth * 2.5,
+      max: Number((ROW_ANSWER * 3).toFixed(1)),
       length: 90,
       series: [
         { color: palette.coral, label: "一様" },
         { color: palette.lime, label: "選んだ分布" },
-        { color: palette.ink, dashed: true },
+        { color: palette.ink, label: "正解", dashed: true },
       ],
     });
+    const chart = convergenceChart(context, {
+      title: "光線の数と、画素の誤差",
+      xMax: 256,
+      yMin: 0.03,
+      yMax: 60,
+    });
 
-    const random = rng(21);
-    const histogram = new Float64Array(HIST);
-    const recent: number[] = [];
-    const paths: { u: number; x: number }[] = [];
-    const estimates: Record<"uniform" | "chosen", number[]> = {
-      uniform: [],
-      chosen: [],
-    };
-    let proposal: Proposal | null = null;
-    let sampled = 0;
+    let settings = "";
     let budget = 0;
     let timer = 0;
+    let ratio = 0;
+    let random = rng(8);
 
-    const resetHistogram = () => {
-      histogram.fill(0);
-      sampled = 0;
-      recent.length = 0;
-      paths.length = 0;
-    };
-    const estimate = (chosen: Proposal) => {
-      const { sample, density } = TABLES[chosen];
+    const estimate = (plan: RowPlan) => {
       let sum = 0;
-      for (let k = 0; k < BATCH; k++) {
-        const x = sample(random());
-        sum += sky(x) / density(x);
+      for (let index = 0; index < BATCH; index++) {
+        sum += drawFromRow(plan, random()).ratio;
       }
       return sum / BATCH;
     };
-    const spread = (values: readonly number[]) => {
-      if (values.length < 2) {
-        return 0;
+    const beginRow = (plan: RowPlan) => {
+      row.restart(plan);
+      history.clear();
+      budget = 0;
+      timer = 0;
+      ratio = 0;
+      random = rng(8);
+      for (let index = 0; index < 40; index++) {
+        ratio = row.add(plan);
       }
-      let mean = 0;
-      for (const value of values) {
-        mean += value / values.length;
+      for (let index = 0; index < 60; index++) {
+        history.push([estimate("uniform"), estimate(plan), ROW_ANSWER]);
       }
-      let squares = 0;
-      for (const value of values) {
-        squares += (value - mean) ** 2;
+      row.commit();
+    };
+    const runRow = (plan: RowPlan, dt: number) => {
+      budget += dt * Number(params["speed"]);
+      if (budget >= 1) {
+        while (budget >= 1) {
+          budget -= 1;
+          ratio = row.add(plan);
+        }
+        row.commit();
       }
-      return Math.sqrt(squares / (values.length - 1)) / truth;
+      timer += dt;
+      if (timer >= ESTIMATE_SECONDS) {
+        timer = 0;
+        history.push([estimate("uniform"), estimate(plan), ROW_ANSWER]);
+      }
+      context.readout("正解（明るさの平均）", ROW_ANSWER.toFixed(2));
+      context.readout("直前の標本の f ÷ p", ratio.toFixed(2));
+      context.readout(
+        `標本 ${BATCH} 個の誤差（一様 / 選んだ分布）`,
+        [rowError("uniform", BATCH), rowError(plan, BATCH)]
+          .map((error) => `${(error * 100).toFixed(0)}%`)
+          .join(" / ")
+      );
+    };
+
+    const begin = (isRow: boolean, plan: RowPlan, rays: number) => {
+      row.group.visible = isRow;
+      balls.group.visible = !isRow;
+      history.setVisible(isRow);
+      chart.setVisible(!isRow);
+      if (isRow) {
+        context.readout("画素の誤差（一様 / 同じ形 / 合わない）", "");
+        beginRow(plan);
+        return;
+      }
+      for (const name of [
+        "正解（明るさの平均）",
+        "直前の標本の f ÷ p",
+        `標本 ${BATCH} 個の誤差（一様 / 選んだ分布）`,
+      ]) {
+        context.readout(name, "");
+      }
+      balls.restart(rays);
+      const curves = balls.curvesOf();
+      chart.draw(curves, rays);
+      context.readout(
+        "画素の誤差（一様 / 同じ形 / 合わない）",
+        curves
+          .map((curve) => `${(chart.valueAt(curve, rays) * 100).toFixed(0)}%`)
+          .join(" / ")
+      );
     };
 
     return {
       update({ dt }) {
-        const next = params["proposal"];
-        const chosen: Proposal =
-          next === "uniform" || next === "mismatched" ? next : "matched";
-        const { sample, density, cumulative } = TABLES[chosen];
-        let pMax = 0;
-        for (let i = 0; i < BINS; i++) {
-          pMax = Math.max(pMax, density((i + 0.5) / BINS));
+        const { plan } = params;
+        if (!isPlan(plan)) {
+          return;
         }
-        const pScale = TOP_HEIGHT / Math.max(pMax, 1.2);
-        if (chosen !== proposal) {
-          proposal = chosen;
-          resetHistogram();
-          estimates.uniform.length = 0;
-          estimates.chosen.length = 0;
-          pdfLine.setPoints(curve(density, TOP_BASE, pScale));
-          cdfLine.setPoints(curve(cumulative, BOTTOM_BASE, BOTTOM_HEIGHT));
+        const isRow = params["view"] === "row";
+        const rays = 2 ** Number(params["rays"]);
+        const now = isRow ? `row|${plan}` : `ball|${rays}`;
+        if (now !== settings) {
+          settings = now;
+          begin(isRow, plan, rays);
         }
-
-        budget += dt * Number(params["speed"]);
-        while (budget >= 1) {
-          budget -= 1;
-          const u = random();
-          const x = sample(u);
-          histogram[Math.min(HIST - 1, Math.floor(x * HIST))] =
-            (histogram[Math.min(HIST - 1, Math.floor(x * HIST))] ?? 0) + 1;
-          sampled++;
-          recent.push(x);
-          if (recent.length > TICKS) {
-            recent.shift();
-          }
-          paths.unshift({ u, x });
-          if (paths.length > PATHS) {
-            paths.pop();
-          }
+        if (isRow) {
+          runRow(plan, dt);
+          context.caption(ROW_NOTES[plan]);
+          return;
         }
-        for (const [i, bar] of bars.entries()) {
-          // ヒストグラムを確率密度の単位にそろえる
-          const value =
-            sampled > 0 ? ((histogram[i] ?? 0) / sampled) * HIST : 0;
-          bar.scale.y = Math.min(
-            TOP_HEIGHT * 1.1,
-            Math.max(1e-3, value * pScale)
-          );
-        }
-        for (const [i, x] of recent.entries()) {
-          ticks.positions.set([sx(x), TOP_BASE - 0.12, 0], i * 3);
-        }
-        ticks.geometry.setDrawRange(0, recent.length);
-        ticks.commit();
-        for (const [i, line] of reads.entries()) {
-          const path = paths[i];
-          line.visible = path !== undefined;
-          if (path) {
-            const y = BOTTOM_BASE + path.u * BOTTOM_HEIGHT;
-            line.setPoints([
-              new Vector3(X0, y, 0.03),
-              new Vector3(sx(path.x), y, 0.03),
-              new Vector3(sx(path.x), BOTTOM_BASE, 0.03),
-              new Vector3(sx(path.x), TOP_BASE - 0.12, 0.03),
-            ]);
-          }
-        }
-
-        timer -= dt;
-        updateEstimates(chosen);
-        context.readout("選んだ標本の数", `${sampled}`);
-        context.readout(
-          "ばらつき（正解に対する割合：一様 / 選んだ分布）",
-          `${(spread(estimates.uniform) * 100).toFixed(0)}% / ${(spread(estimates.chosen) * 100).toFixed(0)}%`
+        balls.paint(rays);
+        context.caption(
+          `1 画素につき ${rays} 本で、空から届く光を見積もった。一様に選ぶと、太陽に当たった画素だけが白く飛ぶ。`
         );
-        context.caption(CAPTIONS[chosen]);
-      },
-      action(key) {
-        if (key === "clear") {
-          resetHistogram();
-        }
-      },
-      dispose() {
-        barGeometry.dispose();
-        barMaterial.dispose();
       },
     };
-
-    function updateEstimates(chosen: Proposal) {
-      if (timer <= 0) {
-        timer = 0.12;
-        estimates.uniform.push(estimate("uniform"));
-        estimates.chosen.push(estimate(chosen));
-        for (const list of [estimates.uniform, estimates.chosen]) {
-          if (list.length > 90) {
-            list.shift();
-          }
-        }
-        graph.push([
-          estimates.uniform.at(-1) ?? 0,
-          estimates.chosen.at(-1) ?? 0,
-          truth,
-        ]);
-      }
-    }
   },
 };

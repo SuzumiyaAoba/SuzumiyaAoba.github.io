@@ -1,41 +1,426 @@
 import {
   BufferAttribute,
   BufferGeometry,
-  CircleGeometry,
   Color,
+  DoubleSide,
   Group,
+  IcosahedronGeometry,
   InstancedMesh,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
-  PlaneGeometry,
+  MeshStandardMaterial,
+  Quaternion,
   RingGeometry,
   Vector2,
   Vector3,
 } from "three";
-import { fbm2, palette, pointCloud, segments } from "../../kit";
+import type { Object3D } from "three";
+import {
+  clamp,
+  fbm2,
+  fixedStep,
+  palette,
+  pointCloud,
+  segments,
+  smoothstep,
+  standard,
+} from "../../kit";
 import { marchSquares, SQUARE_CORNERS, SQUARE_SEGMENTS } from "../../marching";
 import type { DemoModule } from "../../types";
+import { HUD_CODE_FONT, HUD_FONT, hudCanvas } from "../../widgets";
 
 const WIDTH = 17;
-const HEIGHT = 9.4;
-const ORIGIN: [number, number] = [-WIDTH / 2, -HEIGHT / 2];
-const BALLS = 18;
-const BALL_RADIUS = 0.16;
-const MAX_POINTS = 97 * 60;
+const HEIGHT = 9;
+const LEFT = -WIDTH / 2;
+const BOTTOM = -4.3;
+/** 地形を見る高さ。上から見下ろして、草の生えた面が見えるようにする。 */
+const VIEW_HEIGHT = 3;
+/** 地形の奥行き。 */
+const DEPTH = 2.2;
+/** 掘っても残る、底の岩盤の厚さ。 */
+const BEDROCK = 0.45;
+/** 掘った結果を覚えておく、細かい格子の横のマスの数。 */
+const FINE = 192;
+const MAX_CELLS = 96;
+const MAX_POINTS = (MAX_CELLS + 1) * 60;
 
-type Stroke = { x: number; y: number; radius: number; sign: number };
+const BALLS = 26;
+const RADIUS = 0.22;
+const BALL_DEPTH = -0.55;
+const GRAVITY = 12;
+const STEP = 1 / 120;
+/** これだけの間ほとんど動かなければ、上から落とし直す。 */
+const IDLE = 5;
 
-/** 地形の値：地面より下ほど大きく、ノイズで洞窟や浮島を作る。 */
+/** 最初に掘っておく穴（位置と半径）。 */
+const CRATERS = [
+  [-3.1, 1.3, 1.25],
+  [2.3, -0.6, 1.1],
+  [3.4, -1.3, 0.9],
+] as const;
+
+/** 等間隔の格子に並べた値。 */
+type Field = {
+  nx: number;
+  ny: number;
+  spacing: number;
+  values: Float32Array;
+};
+
+function makeField(cells: number): Field {
+  const spacing = WIDTH / cells;
+  const nx = cells + 1;
+  const ny = Math.floor(HEIGHT / spacing) + 1;
+  return { nx, ny, spacing, values: new Float32Array(nx * ny) };
+}
+
+/** 格子の間の値を、まわりの 4 点から読む。 */
+function sampleField({ nx, ny, spacing, values }: Field, x: number, y: number) {
+  const fx = clamp((x - LEFT) / spacing, 0, nx - 1.001);
+  const fy = clamp((y - BOTTOM) / spacing, 0, ny - 1.001);
+  const i = Math.floor(fx);
+  const j = Math.floor(fy);
+  const tx = fx - i;
+  const ty = fy - j;
+  const at = (column: number, row: number) => values[column + nx * row] ?? 0;
+  return (
+    (at(i, j) * (1 - tx) + at(i + 1, j) * tx) * (1 - ty) +
+    (at(i, j + 1) * (1 - tx) + at(i + 1, j + 1) * tx) * ty
+  );
+}
+
+/** 値が減っていく向き（土から外へ向かう向き）。長さは、値の変わり方の急さ。 */
+function outward(field: Field, x: number, y: number, out: Vector2) {
+  const e = field.spacing * 0.5;
+  return out
+    .set(
+      sampleField(field, x - e, y) - sampleField(field, x + e, y),
+      sampleField(field, x, y - e) - sampleField(field, x, y + e)
+    )
+    .divideScalar(2 * e);
+}
+
+/** 各格子点に、fn の値を入れる。 */
+function fillField(field: Field, fn: (x: number, y: number) => number) {
+  const { nx, ny, spacing, values } = field;
+  for (let j = 0; j < ny; j++) {
+    for (let i = 0; i < nx; i++) {
+      values[i + nx * j] = fn(LEFT + i * spacing, BOTTOM + j * spacing);
+    }
+  }
+}
+
+/** 地形の値。地面より下ほど大きく、ノイズで洞窟や張り出しを作る。 */
 function terrain(x: number, y: number) {
-  const ground = -0.1 + Math.sin(x * 0.35) * 1.2 + Math.sin(x * 0.9 + 1) * 0.35;
-  return (ground - y) * 0.7 + fbm2(x * 0.22 + 4, y * 0.22 + 9, 4) * 2.6;
+  const ground = 0.9 + Math.sin(x * 0.35) * 1.1 + Math.sin(x * 0.9 + 1) * 0.35;
+  const caves = fbm2(x * 0.24 + 4, y * 0.26 + 9, 4) * 2.4;
+  const bedrock = (BOTTOM + 1.6 - y) * 1.5;
+  return Math.max((ground - y) * 0.7 + caves, bedrock);
+}
+
+/** 円の形に掘る（sign が負）か、盛る。円までの距離を値にするので、ふちがなめらかになる。 */
+function brush(
+  field: Field,
+  x: number,
+  y: number,
+  radius: number,
+  sign: number
+) {
+  const { nx, ny, spacing, values } = field;
+  const reach = radius * 1.6;
+  const from = (at: number, start: number) =>
+    Math.max(0, Math.floor((at - reach - start) / spacing));
+  const to = (at: number, start: number, count: number) =>
+    Math.min(count - 1, Math.ceil((at + reach - start) / spacing));
+  for (let j = from(y, BOTTOM); j <= to(y, BOTTOM, ny); j++) {
+    const py = BOTTOM + j * spacing;
+    if (py < BOTTOM + BEDROCK) {
+      continue;
+    }
+    for (let i = from(x, LEFT); i <= to(x, LEFT, nx); i++) {
+      const gap = Math.hypot(LEFT + i * spacing - x, py - y);
+      const inside = (radius - gap) * 1.2;
+      const index = i + nx * j;
+      const value = values[index] ?? 0;
+      values[index] =
+        sign < 0 ? Math.min(value, -inside) : Math.max(value, inside);
+    }
+  }
+}
+
+type Line = { a: Vector2; b: Vector2 };
+
+const GRASS = new Color("#7da457");
+const SOIL = new Color("#94704f");
+const DEEP = new Color("#49372b");
+
+/** 輪郭と塗りから、奥行きのある土の塊を作る。 */
+function soilBlock() {
+  const face = new Mesh(
+    new BufferGeometry(),
+    new MeshBasicMaterial({ vertexColors: true })
+  );
+  const walls = new Mesh(
+    new BufferGeometry(),
+    new MeshStandardMaterial({
+      vertexColors: true,
+      roughness: 0.9,
+      side: DoubleSide,
+    })
+  );
+  walls.receiveShadow = true;
+  const color = new Color();
+  const normal = new Vector2();
+
+  /** 手前の切り口。深い所ほど暗くする。 */
+  const drawFace = (field: Field, fill: readonly number[]) => {
+    const count = fill.length / 2;
+    const positions = new Float32Array(count * 3);
+    const colors = new Float32Array(count * 3);
+    for (let index = 0; index < count; index++) {
+      const x = fill[index * 2] ?? 0;
+      const y = fill[index * 2 + 1] ?? 0;
+      positions.set([x, y, 0], index * 3);
+      const depth = smoothstep(0, 1.6, sampleField(field, x, y));
+      color.lerpColors(SOIL, DEEP, depth).toArray(colors, index * 3);
+    }
+    face.geometry.dispose();
+    face.geometry = new BufferGeometry();
+    face.geometry.setAttribute("position", new BufferAttribute(positions, 3));
+    face.geometry.setAttribute("color", new BufferAttribute(colors, 3));
+  };
+
+  /** 輪郭の線分を奥へ伸ばした面。上を向いた所を草の色にする。 */
+  const drawWalls = (field: Field, lines: readonly Line[]) => {
+    const positions = new Float32Array(lines.length * 18);
+    const normals = new Float32Array(lines.length * 18);
+    const colors = new Float32Array(lines.length * 18);
+    let at = 0;
+    const write = ({ x, y }: Vector2, z: number) => {
+      outward(field, x, y, normal).normalize();
+      positions.set([x, y, z], at);
+      normals.set([normal.x, normal.y, 0], at);
+      color
+        .lerpColors(SOIL, GRASS, smoothstep(0.35, 0.7, normal.y))
+        .toArray(colors, at);
+      at += 3;
+    };
+    for (const { a, b } of lines) {
+      write(a, 0);
+      write(b, 0);
+      write(a, -DEPTH);
+      write(b, 0);
+      write(b, -DEPTH);
+      write(a, -DEPTH);
+    }
+    walls.geometry.dispose();
+    walls.geometry = new BufferGeometry();
+    for (const [name, data] of [
+      ["position", positions],
+      ["normal", normals],
+      ["color", colors],
+    ] as const) {
+      walls.geometry.setAttribute(name, new BufferAttribute(data, 3));
+    }
+  };
+  return { face, walls, drawFace, drawWalls };
+}
+
+type Ball = {
+  position: Vector2;
+  velocity: Vector2;
+  /** 転がった角度。 */
+  angle: number;
+  /** ほとんど動かずにいた時間。 */
+  idle: number;
+};
+
+const push = new Vector2();
+const nearest = new Vector2();
+
+/** ボールの中心から、線分のいちばん近い点。 */
+function closestOn({ a, b }: Line, point: Vector2, out: Vector2) {
+  out.subVectors(b, a);
+  const length = out.lengthSq() || 1;
+  const t = clamp(((point.x - a.x) * out.x + (point.y - a.y) * out.y) / length);
+  return out.multiplyScalar(t).add(a);
+}
+
+/** めり込んだ分だけ押し戻し、ぶつかる向きの速さを減らす。 */
+function bounce(ball: Ball, normal: Vector2, depth: number) {
+  ball.position.addScaledVector(normal, depth);
+  const into = ball.velocity.dot(normal);
+  if (into < 0) {
+    ball.velocity.addScaledVector(normal, into < -1 ? -into * 1.25 : -into);
+  }
+  // 面に沿って進んだ分だけ転がす
+  const along = ball.velocity.x * normal.y - ball.velocity.y * normal.x;
+  ball.angle -= (along / RADIUS) * STEP;
+  ball.velocity.multiplyScalar(0.997);
+}
+
+/** 輪郭の線分と当てる。土の中に埋まったときは、値が減る向きへ押し出す。 */
+function hitGround(ball: Ball, field: Field, lines: readonly Line[]) {
+  const { position } = ball;
+  const value = sampleField(field, position.x, position.y);
+  if (value > 0) {
+    outward(field, position.x, position.y, push);
+    const slope = Math.max(push.length(), 0.2);
+    bounce(ball, push.divideScalar(slope), value / slope + RADIUS * 0.5);
+    return;
+  }
+  for (const line of lines) {
+    // 遠い線分は調べない
+    if (
+      Math.abs(line.a.x - position.x) > 2.4 ||
+      Math.abs(line.a.y - position.y) > 2.4
+    ) {
+      continue;
+    }
+    push.subVectors(position, closestOn(line, position, nearest));
+    const gap = push.length();
+    if (gap < RADIUS && gap > 1e-5) {
+      bounce(ball, push.divideScalar(gap), RADIUS - gap);
+    }
+  }
+}
+
+/** ボールどうしを引き離す。 */
+function separate(balls: readonly Ball[]) {
+  for (const [index, ball] of balls.entries()) {
+    for (const other of balls.slice(index + 1)) {
+      push.subVectors(ball.position, other.position);
+      const gap = push.length();
+      if (gap >= RADIUS * 2 || gap < 1e-5) {
+        continue;
+      }
+      push.divideScalar(gap);
+      const share = (RADIUS * 2 - gap) / 2;
+      ball.position.addScaledVector(push, share);
+      other.position.addScaledVector(push, -share);
+      const closing = ball.velocity.dot(push) - other.velocity.dot(push);
+      if (closing < 0) {
+        ball.velocity.addScaledVector(push, -closing * 0.55);
+        other.velocity.addScaledVector(push, closing * 0.55);
+      }
+    }
+  }
+}
+
+/** 図の面より少し手前の点。 */
+const flatPoint = (x: number, y: number) => new Vector3(x, y, 0.02);
+
+/**
+ * あいまいなケースで、4 本の辺の中点を、実線とは違う組み合わせで結ぶ線分。
+ * ほかのケースなら空。
+ */
+function otherPairing(
+  index: number,
+  [x, y]: readonly [number, number],
+  tile: number
+) {
+  if ((SQUARE_SEGMENTS[index]?.length ?? 0) < 2) {
+    return [];
+  }
+  const middles = [
+    flatPoint(x + tile / 2, y),
+    flatPoint(x + tile, y + tile / 2),
+    flatPoint(x + tile / 2, y + tile),
+    flatPoint(x, y + tile / 2),
+  ];
+  const order = index === 5 ? [3, 0, 1, 2] : [0, 1, 2, 3];
+  return order.flatMap((slot) => middles[slot] ?? []);
+}
+
+/** 16 通りのケースの一覧。 */
+function caseTable(addLabel: (text: string, x: number, y: number) => void) {
+  const group = new Group();
+  const tile = 1.5;
+  const gapX = 0.72;
+  const gapY = 1.5;
+  const lines: Vector3[] = [];
+  const others: Vector3[] = [];
+  const frame: Vector3[] = [];
+  const fill: number[] = [];
+  const dots = pointCloud(16 * 4, { size: 30 });
+  const inside = new Color(palette.amber);
+  const outside = new Color("#6a655e");
+  for (let index = 0; index < 16; index++) {
+    const x0 = ((index % 8) - 3.5) * (tile + gapX) - tile / 2;
+    const y0 = (0.5 - Math.floor(index / 8)) * (tile + gapY) - tile / 2 + 0.2;
+    const cell = new Float32Array(4);
+    for (const [corner, [dx, dy]] of SQUARE_CORNERS.entries()) {
+      const isInside = (index & (1 << corner)) !== 0;
+      cell[dx + 2 * dy] = isInside ? 1 : -1;
+      const slot = index * 4 + corner;
+      flatPoint(x0 + dx * tile, y0 + dy * tile).toArray(
+        dots.positions,
+        slot * 3
+      );
+      (isInside ? inside : outside).toArray(dots.colors, slot * 3);
+      const [nx, ny] = SQUARE_CORNERS[(corner + 1) % 4] ?? [0, 0];
+      frame.push(
+        flatPoint(x0 + dx * tile, y0 + dy * tile),
+        flatPoint(x0 + nx * tile, y0 + ny * tile)
+      );
+    }
+    const contour = marchSquares(cell, 2, 2, [x0, y0], tile, 0, true);
+    fill.push(...contour.fill);
+    for (const { a, b } of toLines(contour.lines)) {
+      lines.push(flatPoint(a.x, a.y), flatPoint(b.x, b.y));
+    }
+    const other = otherPairing(index, [x0, y0], tile);
+    others.push(...other);
+    addLabel(
+      other.length > 0 ? `${index}（あいまい）` : String(index),
+      x0 + tile / 2,
+      y0 - 0.42
+    );
+  }
+  dots.commit();
+  const positions = new Float32Array((fill.length / 2) * 3);
+  for (let index = 0; index < fill.length / 2; index++) {
+    positions.set([fill[index * 2] ?? 0, fill[index * 2 + 1] ?? 0], index * 3);
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new BufferAttribute(positions, 3));
+  group.add(
+    new Mesh(geometry, new MeshBasicMaterial({ color: "#7a5a40" })),
+    segments(frame, palette.muted, { width: 1.5, opacity: 0.6 }),
+    segments(others, palette.ink, {
+      width: 2,
+      dashed: true,
+      dashSize: 0.1,
+      gapSize: 0.08,
+    }),
+    segments(lines, palette.lime, { width: 3.5 }),
+    dots
+  );
+  return group;
+}
+
+/** marchSquares の線分（x0, y0, x1, y1 の並び）を、端点の組にする。 */
+function toLines(list: readonly number[]) {
+  const lines: Line[] = [];
+  for (let at = 0; at < list.length; at += 4) {
+    lines.push({
+      a: new Vector2(list[at], list[at + 1]),
+      b: new Vector2(list[at + 2], list[at + 3]),
+    });
+  }
+  return lines;
 }
 
 export const demo: DemoModule = {
-  alt: "2 次元の格子の各点に数値を持たせ、数値がしきい値を超える領域の輪郭線を取り出すマーチングスクエアのデモ。格子の四角形 1 つごとに、4 つの角が内側か外側かで 16 通りのケースに分け、どの辺からどの辺へ線を引くかを表で決める。地面をクリックやドラッグで掘ったり盛ったりでき、そのたびに輪郭と塗りが作り直される。輪郭はそのまま当たり判定にも使え、落ちてくるボールが新しい地形の上を転がる。『ワームス』のような壊せる 2D 地形の作り方。",
-  camera: { position: [0, 0, 15], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1f1d1b" },
+  alt: "格子の各点に数値を持たせ、数値がしきい値をまたぐ所を線でつないで輪郭を取り出すマーチングスクエアのデモ。土の断面をドラッグすると掘れて、緑の輪郭がすぐに引き直される。ボールは輪郭の線分と当たり、掘った穴へ転がり込む。指しているマスの 4 つの角が内側か外側かで決まるケース番号と、線の引き方を図で示す。16 通りのケースの一覧も見られる。",
+  camera: {
+    position: [0, VIEW_HEIGHT, 15.4],
+    target: [0, 0.05, 0],
+    orbit: false,
+    fov: 40,
+  },
+  studio: { floor: false, fog: false, shadows: true },
   controls: [
     {
       type: "select",
@@ -48,22 +433,6 @@ export const demo: DemoModule = {
       ],
     },
     {
-      type: "range",
-      key: "cells",
-      label: "格子の細かさ（横のマスの数）",
-      min: 8,
-      max: 96,
-      step: 1,
-      value: 40,
-    },
-    {
-      type: "toggle",
-      key: "interpolate",
-      label: "辺の上で位置を補間する",
-      value: true,
-    },
-    { type: "toggle", key: "grid", label: "格子点を表示", value: true },
-    {
       type: "select",
       key: "brush",
       label: "ドラッグしたとき",
@@ -72,444 +441,424 @@ export const demo: DemoModule = {
         { value: "dig", label: "掘る" },
         { value: "add", label: "盛る" },
       ],
+      when: { key: "mode", is: ["terrain"] },
     },
     {
       type: "range",
       key: "radius",
-      label: "ブラシの大きさ",
+      label: "掘る円の半径",
       min: 0.3,
       max: 2,
       step: 0.05,
       value: 0.8,
+      when: { key: "mode", is: ["terrain"] },
     },
-    { type: "button", key: "drop", label: "ボールを落とす" },
-    { type: "button", key: "reset", label: "地形を元に戻す" },
+    {
+      type: "range",
+      key: "cells",
+      label: "格子の細かさ（横のマスの数）",
+      min: 8,
+      max: MAX_CELLS,
+      step: 1,
+      value: 40,
+      when: { key: "mode", is: ["terrain"] },
+    },
+    {
+      type: "toggle",
+      key: "interpolate",
+      label: "辺の上の位置を補間する",
+      value: true,
+      when: { key: "mode", is: ["terrain"] },
+    },
+    {
+      type: "toggle",
+      key: "grid",
+      label: "格子点を表示",
+      value: true,
+      when: { key: "mode", is: ["terrain"] },
+    },
+    {
+      type: "button",
+      key: "drop",
+      label: "ボールを落とす",
+      when: { key: "mode", is: ["terrain"] },
+    },
+    {
+      type: "button",
+      key: "restore",
+      label: "地形を元に戻す",
+      when: { key: "mode", is: ["terrain"] },
+    },
   ],
   legend: [
-    { color: palette.amber, label: "しきい値より大きい格子点（内側）" },
-    { color: palette.lime, label: "取り出した輪郭線" },
+    {
+      color: palette.amber,
+      label: "しきい値より大きい格子点（内側）",
+      when: [
+        { key: "grid", is: [true] },
+        { key: "mode", is: ["cases"] },
+      ],
+    },
+    { color: palette.lime, label: "取り出した輪郭" },
   ],
-  hint: "地形をドラッグすると掘れます（「盛る」にすると土を足せます）。",
+  hint: "「壊せる地形」では、土をドラッグして掘ったり盛ったりできます。",
   setup(context) {
     const { scene, params, pointer } = context;
-    const terrainGroup = new Group();
-    scene.add(terrainGroup);
-    const casesGroup = new Group();
-    scene.add(casesGroup);
-
-    const sky = new Mesh(
-      new PlaneGeometry(WIDTH, HEIGHT),
-      new MeshBasicMaterial({ color: "#253449" })
-    );
-    sky.position.z = -0.05;
-    terrainGroup.add(sky);
-    const fillGeometry = new BufferGeometry();
-    const fill = new Mesh(
-      fillGeometry,
-      new MeshBasicMaterial({ color: "#7a5a40" })
-    );
-    terrainGroup.add(fill);
+    const ground = new Group();
+    scene.add(ground);
+    const block = soilBlock();
     const contour = segments([], palette.lime, { width: 3 });
-    contour.position.z = 0.02;
-    terrainGroup.add(contour);
-    const gridLines = segments([], palette.faint, { width: 1, opacity: 0.8 });
-    gridLines.position.z = 0.01;
-    terrainGroup.add(gridLines);
+    const gridLines = segments([], palette.ink, { width: 1, opacity: 0.13 });
     const samples = pointCloud(MAX_POINTS, { size: 20 });
-    samples.position.z = 0.03;
-    terrainGroup.add(samples);
     const cursor = new Mesh(
-      new RingGeometry(0.95, 1, 48),
-      new MeshBasicMaterial({
-        color: palette.ink,
-        transparent: true,
-        opacity: 0.8,
-      })
+      new RingGeometry(0.96, 1, 56),
+      new MeshBasicMaterial({ color: palette.ink, transparent: true })
     );
-    cursor.position.z = 0.05;
-    terrainGroup.add(cursor);
-
-    const balls = new InstancedMesh(
-      new CircleGeometry(BALL_RADIUS, 20),
-      new MeshBasicMaterial({ color: palette.sky }),
+    const cellFrame = segments([], palette.ink, { width: 2.5 });
+    const rocks = new InstancedMesh(
+      new IcosahedronGeometry(RADIUS, 1),
+      standard(palette.sky, { roughness: 0.6 }),
       BALLS
     );
-    balls.position.z = 0.04;
-    terrainGroup.add(balls);
-    const ballPositions = Array.from(
-      { length: BALLS },
-      () => new Vector2(0, 100)
+    rocks.material.flatShading = true;
+    rocks.castShadow = true;
+    rocks.frustumCulled = false;
+    for (const [layer, object] of [
+      contour,
+      gridLines,
+      samples,
+      cursor,
+      cellFrame,
+    ].entries()) {
+      object.position.z = 0.02 * (layer + 1);
+    }
+    ground.add(
+      block.face,
+      block.walls,
+      contour,
+      gridLines,
+      samples,
+      cursor,
+      cellFrame,
+      rocks
     );
-    const ballVelocities = Array.from({ length: BALLS }, () => new Vector2());
-    const matrix = new Matrix4();
+    const tableLabels: Object3D[] = [];
+    const table = caseTable((text, x, y) => {
+      const label = context.label(text, {
+        size: "sm",
+        short: text.replace("（あいまい）", ""),
+      });
+      label.position.set(x, y, 0);
+      tableLabels.push(label);
+    });
+    table.add(...tableLabels);
+    scene.add(table);
+    const plan = hudCanvas(context, { title: "指しているマス", height: 210 });
 
-    const strokes: Stroke[] = [];
-    let nx = 0;
-    let ny = 0;
-    let spacing = 1;
-    let values = new Float32Array(0);
-    let dirty = true;
-    let built = "";
+    /** 掘った結果を覚えておく細かい場と、輪郭を取り出すための格子。 */
+    const fine = makeField(FINE);
+    let field = makeField(Number(params["cells"]));
+    let lines: Line[] = [];
+    let cases: Uint8Array = new Uint8Array(0);
+    let drawn = "";
+    let edits = 0;
+    /** 指した場所。最初は、輪郭の上のマスを選んでおく。 */
+    let pointed = new Vector2(-1.5, 1);
 
-    const applyStroke = (stroke: Stroke) => {
-      for (let j = 0; j < ny; j++) {
-        for (let i = 0; i < nx; i++) {
-          const x = ORIGIN[0] + i * spacing;
-          const y = ORIGIN[1] + j * spacing;
-          const distance = Math.hypot(x - stroke.x, y - stroke.y);
-          if (distance > stroke.radius * 1.8) {
-            continue;
-          }
-          const index = i + nx * j;
-          const value = values[index] ?? 0;
-          // 掘る：円の内側ほど値を下げる。盛る：円の内側ほど値を上げる
-          const shaped = (stroke.radius - distance) * 1.2;
-          values[index] =
-            stroke.sign < 0
-              ? Math.min(value, -shaped)
-              : Math.max(value, shaped);
-        }
+    const restore = () => {
+      fillField(fine, terrain);
+      for (const [x, y, radius] of CRATERS) {
+        brush(fine, x, y, radius, -1);
       }
-      dirty = true;
+      edits++;
     };
+    restore();
 
-    const rebuildField = () => {
-      const cells = Number(params["cells"]);
-      spacing = WIDTH / cells;
-      nx = cells + 1;
-      ny = Math.floor(HEIGHT / spacing) + 1;
-      values = new Float32Array(nx * ny);
-      for (let j = 0; j < ny; j++) {
-        for (let i = 0; i < nx; i++) {
-          values[i + nx * j] = terrain(
-            ORIGIN[0] + i * spacing,
-            ORIGIN[1] + j * spacing
-          );
-        }
-      }
-      for (const stroke of strokes) {
-        applyStroke(stroke);
-      }
-      dirty = true;
-    };
-
-    /** 格子の値を双一次補間で読む（ボールの当たり判定用）。 */
-    const sample = (x: number, y: number) => {
-      const fx = Math.min(nx - 1.001, Math.max(0, (x - ORIGIN[0]) / spacing));
-      const fy = Math.min(ny - 1.001, Math.max(0, (y - ORIGIN[1]) / spacing));
-      const i = Math.floor(fx);
-      const j = Math.floor(fy);
-      const tx = fx - i;
-      const ty = fy - j;
-      const v00 = values[i + nx * j] ?? 0;
-      const v10 = values[i + 1 + nx * j] ?? 0;
-      const v01 = values[i + nx * (j + 1)] ?? 0;
-      const v11 = values[i + 1 + nx * (j + 1)] ?? 0;
-      return (
-        (v00 * (1 - tx) + v10 * tx) * (1 - ty) +
-        (v01 * (1 - tx) + v11 * tx) * ty
-      );
-    };
-
-    const dropBalls = () => {
-      for (const [index, position] of ballPositions.entries()) {
-        position.set(
-          ORIGIN[0] + 1 + ((index * 0.618) % 1) * (WIDTH - 2),
-          HEIGHT / 2 + 0.5 + (index % 5) * 0.6
-        );
-        ballVelocities[index]?.set(0, 0);
-      }
-    };
-    dropBalls();
-
-    const rebuildMesh = () => {
-      const interpolate = params["interpolate"] === true;
-      const result = marchSquares(
-        values,
-        nx,
-        ny,
-        ORIGIN,
-        spacing,
-        0,
-        interpolate
-      );
-      const positions = new Float32Array((result.fill.length / 2) * 3);
-      for (let index = 0; index < result.fill.length / 2; index++) {
-        positions[index * 3] = result.fill[index * 2] ?? 0;
-        positions[index * 3 + 1] = result.fill[index * 2 + 1] ?? 0;
-      }
-      fillGeometry.setAttribute("position", new BufferAttribute(positions, 3));
-      fillGeometry.computeBoundingSphere();
-      const linePoints: Vector3[] = [];
-      for (let index = 0; index < result.lines.length; index += 4) {
-        linePoints.push(
-          new Vector3(result.lines[index], result.lines[index + 1], 0),
-          new Vector3(result.lines[index + 2], result.lines[index + 3], 0)
-        );
-      }
-      contour.setPoints(linePoints);
-      const showGrid = params["grid"] === true;
-      gridLines.visible = showGrid;
-      samples.visible = showGrid;
-      if (showGrid) {
-        const lines: Vector3[] = [];
-        for (let i = 0; i < nx; i++) {
-          const x = ORIGIN[0] + i * spacing;
-          lines.push(
-            new Vector3(x, ORIGIN[1], 0),
-            new Vector3(x, ORIGIN[1] + (ny - 1) * spacing, 0)
-          );
-        }
-        for (let j = 0; j < ny; j++) {
-          const y = ORIGIN[1] + j * spacing;
-          lines.push(
-            new Vector3(ORIGIN[0], y, 0),
-            new Vector3(ORIGIN[0] + (nx - 1) * spacing, y, 0)
-          );
-        }
-        gridLines.setPoints(lines);
-        const inside = new Color(palette.amber);
-        const outside = new Color(palette.faint);
-        let count = 0;
-        count = updateGridHeight(count, inside, outside);
-        samples.geometry.setDrawRange(0, count);
-        samples.commit();
-      }
-      context.readout(
-        "格子点",
-        `${nx} × ${ny} = ${(nx * ny).toLocaleString()}`
-      );
-      context.readout("輪郭の線分", (result.lines.length / 4).toLocaleString());
-    };
-
-    // 16 通りのケースの一覧（4 × 4 のタイル）
-    const buildCases = () => {
-      const tile = 2;
-      const gap = 0.35;
-      const lines: Vector3[] = [];
-      const frame: Vector3[] = [];
-      const fills: number[] = [];
-      const cornerDots: { position: Vector3; inside: boolean }[] = [];
-      renderSquareCases(tile, gap, cornerDots, fills, lines, frame);
-      const positions = new Float32Array((fills.length / 2) * 3);
-      for (let n = 0; n < fills.length / 2; n++) {
-        positions[n * 3] = fills[n * 2] ?? 0;
-        positions[n * 3 + 1] = fills[n * 2 + 1] ?? 0;
-      }
-      const geometry = new BufferGeometry();
-      geometry.setAttribute("position", new BufferAttribute(positions, 3));
-      casesGroup.add(
-        new Mesh(geometry, new MeshBasicMaterial({ color: "#7a5a40" }))
-      );
-      casesGroup.add(segments(frame, palette.muted, { width: 1.5 }));
-      casesGroup.add(segments(lines, palette.lime, { width: 3 }));
-      const dots = pointCloud(cornerDots.length, { size: 30 });
+    /** 格子点と格子線。点が細かすぎる所では小さくする。 */
+    const drawGrid = () => {
+      const { nx, ny, spacing, values } = field;
       const inside = new Color(palette.amber);
-      const outside = new Color("#56627a");
-      for (const [n, dot] of cornerDots.entries()) {
-        dots.positions.set(
-          [dot.position.x, dot.position.y, dot.position.z],
-          n * 3
-        );
-        const color = dot.inside ? inside : outside;
-        dots.colors.set([color.r, color.g, color.b], n * 3);
+      const outside = new Color("#6a655e");
+      const grid: Vector3[] = [];
+      const right = LEFT + (nx - 1) * spacing;
+      const top = BOTTOM + (ny - 1) * spacing;
+      for (let i = 0; i < nx; i++) {
+        const x = LEFT + i * spacing;
+        grid.push(new Vector3(x, BOTTOM, 0), new Vector3(x, top, 0));
       }
-      dots.commit();
-      casesGroup.add(dots);
+      for (let j = 0; j < ny; j++) {
+        const y = BOTTOM + j * spacing;
+        grid.push(new Vector3(LEFT, y, 0), new Vector3(right, y, 0));
+      }
+      gridLines.setPoints(grid);
+      const count = Math.min(MAX_POINTS, nx * ny);
+      const size = Math.min(1, 11 / nx + 0.24);
+      for (let index = 0; index < count; index++) {
+        samples.positions.set(
+          [
+            LEFT + (index % nx) * spacing,
+            BOTTOM + Math.floor(index / nx) * spacing,
+            0,
+          ],
+          index * 3
+        );
+        const color = (values[index] ?? 0) > 0 ? inside : outside;
+        color.toArray(samples.colors, index * 3);
+        samples.sizes[index] = size;
+      }
+      samples.geometry.setDrawRange(0, count);
+      samples.commit();
     };
-    buildCases();
 
-    rebuildField();
-    const brushPoint = new Vector3();
+    /** 細かい場から格子の値を取り直し、輪郭と塗りを作る。 */
+    const rebuild = () => {
+      const key = [params["cells"], params["interpolate"], edits].join("|");
+      if (key === drawn) {
+        return;
+      }
+      drawn = key;
+      field = makeField(Number(params["cells"]));
+      fillField(field, (x, y) => sampleField(fine, x, y));
+      const result = marchSquares(
+        field.values,
+        field.nx,
+        field.ny,
+        [LEFT, BOTTOM],
+        field.spacing,
+        0,
+        params["interpolate"] === true
+      );
+      lines = toLines(result.lines);
+      ({ cases } = result);
+      block.drawFace(field, result.fill);
+      block.drawWalls(field, lines);
+      contour.setPoints(
+        lines.flatMap(({ a, b }) => [
+          new Vector3(a.x, a.y, 0),
+          new Vector3(b.x, b.y, 0),
+        ])
+      );
+      drawGrid();
+      context.readout("格子点", `${field.nx} × ${field.ny}`);
+      context.readout("輪郭の線分", `${lines.length} 本`);
+    };
+
+    /** 指しているマスの角の値と、線の引き方を図にする。 */
+    const drawCell = () => {
+      const { nx, ny, spacing, values } = field;
+      const i = clamp(Math.floor((pointed.x - LEFT) / spacing), 0, nx - 2);
+      const j = clamp(Math.floor((pointed.y - BOTTOM) / spacing), 0, ny - 2);
+      const x0 = LEFT + i * spacing;
+      const y0 = BOTTOM + j * spacing;
+      const corners = SQUARE_CORNERS.map(
+        ([dx, dy]) => new Vector3(x0 + dx * spacing, y0 + dy * spacing, 0)
+      );
+      cellFrame.setPoints(
+        corners.flatMap((corner, n) => [corner, corners[(n + 1) % 4] ?? corner])
+      );
+      const { paint, canvas } = plan;
+      if (!paint) {
+        return;
+      }
+      const side = 120;
+      const place = (dx: number, dy: number): [number, number] => [
+        84 + dx * side,
+        168 - dy * side,
+      ];
+      const index = cases[i + (nx - 1) * j] ?? 0;
+      const corner = SQUARE_CORNERS.map(
+        ([dx, dy]) => values[i + dx + nx * (j + dy)] ?? 0
+      );
+      paint.clearRect(0, 0, canvas.width, canvas.height);
+      paint.strokeStyle = "#6a655e";
+      paint.lineWidth = 2;
+      paint.strokeRect(...place(0, 1), side, side);
+      paint.strokeStyle = palette.lime;
+      paint.lineWidth = 6;
+      for (const pair of SQUARE_SEGMENTS[index] ?? []) {
+        paint.beginPath();
+        for (const edge of pair) {
+          const [ax, ay] = SQUARE_CORNERS[edge] ?? [0, 0];
+          const [bx, by] = SQUARE_CORNERS[(edge + 1) % 4] ?? [0, 0];
+          const va = corner[edge] ?? 0;
+          const vb = corner[(edge + 1) % 4] ?? 0;
+          const t = params["interpolate"] === true ? va / (va - vb) : 0.5;
+          paint.lineTo(...place(ax + (bx - ax) * t, ay + (by - ay) * t));
+        }
+        paint.stroke();
+      }
+      paint.font = `20px ${HUD_CODE_FONT}`;
+      for (const [n, [dx, dy]] of SQUARE_CORNERS.entries()) {
+        const value = corner[n] ?? 0;
+        const [x, y] = place(dx, dy);
+        paint.fillStyle = value > 0 ? palette.amber : "#8b857c";
+        paint.beginPath();
+        paint.arc(x, y, 9, 0, Math.PI * 2);
+        paint.fill();
+        paint.textAlign = dx === 0 ? "right" : "left";
+        paint.fillText(value.toFixed(2), x + (dx === 0 ? -14 : 14), y + 7);
+      }
+      paint.textAlign = "left";
+      paint.fillStyle = palette.ink;
+      paint.font = `24px ${HUD_FONT}`;
+      paint.fillText(`ケース ${index}`, 296, 86);
+      paint.fillStyle = palette.muted;
+      paint.font = `20px ${HUD_CODE_FONT}`;
+      paint.fillText(`2 進 ${index.toString(2).padStart(4, "0")}`, 296, 122);
+    };
+
+    const balls: Ball[] = Array.from({ length: BALLS }, () => ({
+      position: new Vector2(),
+      velocity: new Vector2(),
+      angle: 0,
+      idle: 0,
+    }));
+    let dropped = 0;
+    const drop = (ball: Ball, height: number) => {
+      dropped++;
+      ball.position.set(
+        LEFT + 1 + ((dropped * 0.618) % 1) * (WIDTH - 2),
+        BOTTOM + HEIGHT + height
+      );
+      ball.velocity.set(0, 0);
+      ball.idle = 0;
+    };
+    const dropAll = () => {
+      for (const [index, ball] of balls.entries()) {
+        drop(ball, (index % 7) * 0.9);
+      }
+    };
+
+    const advance = () => {
+      for (const ball of balls) {
+        ball.velocity.y -= GRAVITY * STEP;
+        ball.position.addScaledVector(ball.velocity, STEP);
+        hitGround(ball, field, lines);
+        // 左右の端では跳ね返す
+        const side = WIDTH / 2 - RADIUS;
+        if (Math.abs(ball.position.x) > side) {
+          ball.position.x = clamp(ball.position.x, -side, side);
+          ball.velocity.x *= -0.4;
+        }
+        ball.idle = ball.velocity.lengthSq() < 0.12 ? ball.idle + STEP : 0;
+        if (ball.idle > IDLE) {
+          drop(ball, 0.5);
+        }
+      }
+      separate(balls);
+    };
+
+    const matrix = new Matrix4();
+    const turn = new Quaternion();
+    const axis = new Vector3(0, 0, 1);
+    const place = new Vector3();
+    const one = new Vector3(1, 1, 1);
+    const drawBalls = () => {
+      for (const [index, ball] of balls.entries()) {
+        place.set(ball.position.x, ball.position.y, BALL_DEPTH);
+        turn.setFromAxisAngle(axis, ball.angle);
+        rocks.setMatrixAt(index, matrix.compose(place, turn, one));
+      }
+      rocks.instanceMatrix.needsUpdate = true;
+    };
+
+    const hit = new Vector3();
+    /** 指した場所を覚え、押している間はそこを掘る（または盛る）。 */
+    const applyBrush = () => {
+      const radius = Number(params["radius"]);
+      const point = context.pointerOnPlane({ normal: [0, 0, 1] }, hit);
+      cursor.visible = point !== null;
+      if (!point) {
+        return;
+      }
+      cursor.position.set(point.x, point.y, cursor.position.z);
+      cursor.scale.setScalar(radius);
+      pointed = new Vector2(point.x, point.y);
+      if (pointer.down) {
+        brush(
+          fine,
+          point.x,
+          point.y,
+          radius,
+          params["brush"] === "dig" ? -1 : 1
+        );
+        edits++;
+      }
+    };
+
+    const step = fixedStep(STEP, 8);
+    rebuild();
+    const [closest] = lines
+      .map(({ a, b }) => a.clone().add(b).multiplyScalar(0.5))
+      .toSorted((a, b) => a.distanceTo(pointed) - b.distanceTo(pointed));
+    pointed = closest ?? pointed;
+    dropAll();
+    // 開いた直後に、ボールが転がっているところから始める
+    for (let count = 0; count < 1.1 / STEP; count++) {
+      advance();
+    }
+
+    const describe = () => {
+      if (params["interpolate"] !== true) {
+        return "辺の真ん中に点を置くと、輪郭は縦・横・45° の線だけでできた、角ばった形になる。";
+      }
+      if (Number(params["cells"]) < 20) {
+        return "格子が粗いと、マスより細い洞窟や出っ張りは、角の値に表れず、輪郭から消える。";
+      }
+      return "4 つの角がしきい値より大きいかでケース番号を決め、表のとおりに辺と辺を結ぶと、緑の輪郭になる。";
+    };
+
+    let shownMode = "terrain";
+    /** 地形は少し上から、ケースの一覧は正面から見る。 */
+    const matchView = () => {
+      const mode = String(params["mode"]);
+      if (mode === shownMode) {
+        return;
+      }
+      shownMode = mode;
+      const height = mode === "terrain" ? VIEW_HEIGHT : 0;
+      context.setView(
+        [0, height, mode === "terrain" ? 15.4 : 14],
+        [0, 0.05, 0]
+      );
+    };
+
+    const showCases = () => {
+      for (const name of ["格子点", "輪郭の線分"]) {
+        context.readout(name, "");
+      }
+      drawn = "";
+      context.caption(
+        "4 つの角が内側（黄）か外側（灰）かで 16 通りに分かれる。5 と 10 は、白い点線のようにも結べる。"
+      );
+    };
+
     return {
       action(key) {
-        if (key === "reset") {
-          strokes.length = 0;
-          rebuildField();
-          dropBalls();
-        } else if (key === "drop") {
-          dropBalls();
+        if (key === "restore") {
+          restore();
         }
+        dropAll();
       },
       update({ dt }) {
-        const mode = String(params["mode"]);
-        terrainGroup.visible = mode === "terrain";
-        casesGroup.visible = mode === "cases";
-        if (mode === "cases") {
-          context.readout("格子点", "");
-          context.readout("輪郭の線分", "");
-          built = "";
-          context.caption(
-            "4 つの角が内側（黄）か外側（灰）かで 2⁴ = 16 通りに分かれる。内側と外側の角を結ぶ辺の上に点を置き、表のとおりに線でつなぐ。5 と 10 は、対角の角だけが内側になる「あいまいな」ケースで、線のつなぎ方が 2 通りある（ここでは内側をつなぐ方を選んでいる）。"
-          );
+        matchView();
+        const showsTerrain = params["mode"] === "terrain";
+        ground.visible = showsTerrain;
+        table.visible = !showsTerrain;
+        plan.setVisible(showsTerrain);
+        if (!showsTerrain) {
+          showCases();
           return;
         }
-        const key = `${params["cells"]}`;
-        if (key !== built) {
-          built = key;
-          rebuildField();
-        }
-        // ブラシ：押している間、ポインターの位置を掘る（または盛る）
-        const radius = Number(params["radius"]);
-        const hit = context.pointerOnPlane({ normal: [0, 0, 1] }, brushPoint);
-        cursor.visible = hit !== null;
-        if (hit) {
-          cursor.position.set(hit.x, hit.y, 0.05);
-          cursor.scale.setScalar(radius);
-          if (pointer.down) {
-            const stroke = {
-              x: hit.x,
-              y: hit.y,
-              radius,
-              sign: params["brush"] === "dig" ? -1 : 1,
-            };
-            strokes.push(stroke);
-            applyStroke(stroke);
-          }
-        }
-        const interpolateKey = `${params["interpolate"]}|${params["grid"]}`;
-        if (dirty || interpolateKey !== built.split("#")[1]) {
-          built = `${key}#${interpolateKey}`;
-          dirty = false;
-          rebuildMesh();
-        }
-
-        // ボール：場の値が 0 を超えた（地面にめり込んだ）ら、値が下がる向きへ押し出す
-        const h = Math.min(Math.max(dt, 0), 1 / 30);
-        const steps = 3;
-        for (let step = 0; step < steps; step++) {
-          const sub = h / steps;
-          advanceMetaballs(sub);
-        }
-        for (const [index, position] of ballPositions.entries()) {
-          matrix.makeTranslation(position.x, position.y, 0);
-          balls.setMatrixAt(index, matrix);
-        }
-        balls.instanceMatrix.needsUpdate = true;
-        context.caption(
-          "格子の四角形ごとに、4 つの角の値がしきい値より大きいか（黄）で 16 通りのケースに分け、表のとおりに辺と辺を線で結ぶと輪郭（緑）ができる。値を書き換えた場所の周りだけを作り直せばよいので、掘ったり盛ったりしてもすぐに形が変わる。ボールは同じ値の場を当たり判定に使っている。"
-        );
+        applyBrush();
+        rebuild();
+        gridLines.visible = params["grid"] === true;
+        samples.visible = params["grid"] === true;
+        drawCell();
+        step(dt, advance);
+        drawBalls();
+        context.caption(describe());
       },
     };
-
-    function advanceMetaballs(sub: number) {
-      for (const [index, position] of ballPositions.entries()) {
-        const velocity = ballVelocities[index];
-        if (!velocity) {
-          continue;
-        }
-        velocity.y -= 14 * sub;
-        position.addScaledVector(velocity, sub);
-        const eps = spacing * 0.5;
-        const value = sample(position.x, position.y);
-        const gx =
-          (sample(position.x + eps, position.y) -
-            sample(position.x - eps, position.y)) /
-          (2 * eps);
-        const gy =
-          (sample(position.x, position.y + eps) -
-            sample(position.x, position.y - eps)) /
-          (2 * eps);
-        const gradient = Math.hypot(gx, gy);
-        const depth =
-          (value + BALL_RADIUS * gradient) / Math.max(gradient, 1e-3);
-        if (depth > 0 && gradient > 1e-3) {
-          const normal = new Vector2(-gx / gradient, -gy / gradient);
-          position.addScaledVector(normal, depth);
-          const into = velocity.dot(normal);
-          if (into < 0) {
-            velocity.addScaledVector(normal, -into * 1.25);
-            velocity.multiplyScalar(0.995);
-          }
-        }
-        if (
-          position.y < ORIGIN[1] - 1 ||
-          Math.abs(position.x) > WIDTH / 2 + 1
-        ) {
-          position.set(
-            ORIGIN[0] + 1 + Math.random() * (WIDTH - 2),
-            HEIGHT / 2 + 0.5
-          );
-          velocity.set(0, 0);
-        }
-      }
-    }
-
-    function renderSquareCases(
-      tile: number,
-      gap: number,
-      cornerDots: { position: Vector3; inside: boolean }[],
-      fills: number[],
-      lines: Vector3[],
-      frame: Vector3[]
-    ) {
-      for (let index = 0; index < 16; index++) {
-        const column = index % 8;
-        const row = Math.floor(index / 8);
-        const x0 = (column - 4) * (tile + gap) + gap / 2;
-        const y0 = (0.5 - row) * (tile + gap + 1.1) - tile / 2 + 0.3;
-        const cell = new Float32Array(4);
-        for (const [c, [dx, dy]] of SQUARE_CORNERS.entries()) {
-          cell[dx + 2 * dy] = (index & (1 << c)) === 0 ? -1 : 1;
-          cornerDots.push({
-            position: new Vector3(x0 + dx * tile, y0 + dy * tile, 0.03),
-            inside: (index & (1 << c)) !== 0,
-          });
-        }
-        const result = marchSquares(cell, 2, 2, [x0, y0], tile, 0, true);
-        fills.push(...result.fill);
-        for (let n = 0; n < result.lines.length; n += 4) {
-          lines.push(
-            new Vector3(result.lines[n], result.lines[n + 1], 0.02),
-            new Vector3(result.lines[n + 2], result.lines[n + 3], 0.02)
-          );
-        }
-        const corners = [
-          [x0, y0],
-          [x0 + tile, y0],
-          [x0 + tile, y0 + tile],
-          [x0, y0 + tile],
-        ] as const;
-        for (let c = 0; c < 4; c++) {
-          const [ax, ay] = corners[c] ?? corners[0];
-          const [bx, by] = corners[(c + 1) % 4] ?? corners[0];
-          frame.push(new Vector3(ax, ay, 0.01), new Vector3(bx, by, 0.01));
-        }
-        const label = context.label(
-          `${index}${(SQUARE_SEGMENTS[index]?.length ?? 0) > 1 ? "（あいまい）" : ""}`,
-          { size: "sm" }
-        );
-        label.position.set(x0 + tile / 2, y0 - 0.45, 0);
-        casesGroup.add(label);
-      }
-    }
-
-    function updateGridHeight(
-      initialCount: number,
-      inside: Color,
-      outside: Color
-    ) {
-      let count = initialCount;
-
-      for (let j = 0; j < ny; j++) {
-        for (let i = 0; i < nx; i++) {
-          if (count >= MAX_POINTS) {
-            break;
-          }
-          const color = (values[i + nx * j] ?? 0) > 0 ? inside : outside;
-          samples.positions.set(
-            [ORIGIN[0] + i * spacing, ORIGIN[1] + j * spacing, 0],
-            count * 3
-          );
-          samples.colors.set([color.r, color.g, color.b], count * 3);
-          samples.sizes[count] = Math.min(
-            1,
-            12 / Number(params["cells"]) + 0.25
-          );
-          count++;
-        }
-      }
-      return count;
-    }
   },
 };

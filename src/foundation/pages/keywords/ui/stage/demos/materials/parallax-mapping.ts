@@ -10,6 +10,19 @@ import { palette, standard } from "../../kit";
 import type { DemoModule } from "../../types";
 
 const modes = { flat: 0, normal: 1, offset: 2, occlusion: 3 } as const;
+type Mode = keyof typeof modes;
+const isMode = (value: unknown): value is Mode =>
+  typeof value === "string" && Object.hasOwn(modes, value);
+
+const captions: Record<Mode, string> = {
+  flat: "凹凸の情報を使わない。光を動かしても、レンガと目地の明るさは一様に変わる。",
+  normal:
+    "法線マップだけを使う。陰影は凹凸らしくなるが、レンガの側面は見えず、目地も隠れない。",
+  offset:
+    "高さを 1 回だけ読み、視線の角度に応じて UV をずらす。軽い計算だが、深い凹凸では模様が崩れる。",
+  occlusion:
+    "視線に沿って高さマップを少しずつたどり、表面に当たった位置の色を使う。レンガが奥の目地を隠す。",
+};
 
 export const demo: DemoModule = {
   alt: "平らな板に貼ったレンガの壁。法線マップだけでは陰影はつくが斜めから見ると平面のまま。パララックスマッピングでは視線の角度に応じて参照位置をずらし、視差遮蔽マッピングでは高さを段階的にたどることで、レンガが手前に飛び出し目地が奥にへこんで見える。",
@@ -39,7 +52,7 @@ export const demo: DemoModule = {
     { type: "toggle", key: "light", label: "光源を動かす", value: true },
   ],
   legend: [{ color: palette.amber, label: "点光源" }],
-  hint: "視点を横へ回して、壁を斜めから見たときの違いを比べてください。",
+  hint: "視点を横へ回すと、壁を斜めから見たときの違いが分かります。",
   setup(context) {
     const { scene, params } = context;
     const lightPosition = new Vector3(0, 2, 1.5);
@@ -87,16 +100,17 @@ export const demo: DemoModule = {
           vec3 albedoAt(vec2 uv) {
             vec2 p = brickCoord(uv);
             float tone = hash12(floor(p));
-            vec3 brick = mix(vec3(0.55, 0.22, 0.14), vec3(0.72, 0.36, 0.22), tone);
-            brick *= 0.85 + 0.25 * (perlin2(uv * 30.0) + 0.5);
-            vec3 mortar = vec3(0.55, 0.52, 0.48);
+            vec3 brick = mix(vec3(0.58, 0.31, 0.24), vec3(0.72, 0.46, 0.35), tone);
+            brick *= 0.88 + 0.2 * (perlin2(uv * 30.0) + 0.5);
+            vec3 mortar = vec3(0.6, 0.57, 0.53);
             return mix(mortar, brick, smoothstep(0.35, 0.6, heightAt(uv)));
           }
           void main() {
             // 板は xy 平面に置いているので、接空間 = (x, y, z) そのもの
             vec3 viewTS = normalize(cameraPosition - vWorld);
             vec2 uv = vUv;
-            float scale = uDepth / 4.0;
+            // 深さ（m）を UV の長さに直す。板は横 4 m、縦 3 m
+            vec2 scale = uDepth / vec2(4.0, 3.0);
             if (uMode > 1.5 && uMode < 2.5) {
               float h = heightAt(uv);
               uv -= viewTS.xy / max(viewTS.z, 0.2) * (1.0 - h) * scale;
@@ -125,15 +139,16 @@ export const demo: DemoModule = {
               float e = 0.0015;
               float hx = heightAt(uv + vec2(e, 0.0)) - heightAt(uv - vec2(e, 0.0));
               float hy = heightAt(uv + vec2(0.0, e)) - heightAt(uv - vec2(0.0, e));
-              normal = normalize(vec3(-hx, -hy, 8.0 * e / max(uDepth, 0.005)));
+              // 高さの差を、板の上での実際の長さ（m）で割って傾きにする
+              normal = normalize(vec3(-vec2(hx, hy) * uDepth / (2.0 * e * vec2(4.0, 3.0)), 1.0));
             }
             vec3 toLight = uLight - vWorld;
             float distance = length(toLight);
             vec3 l = toLight / distance;
             vec3 h = normalize(l + viewTS);
             float diffuse = max(dot(normal, l), 0.0);
-            float specular = pow(max(dot(normal, h), 0.0), 32.0) * 0.25;
-            float attenuation = 3.5 / (1.0 + distance * distance * 0.5);
+            float specular = pow(max(dot(normal, h), 0.0), 24.0) * 0.06;
+            float attenuation = 3.0 / (1.0 + distance * distance * 0.5);
             vec3 albedo = pow(albedoAt(uv), vec3(2.2));
             vec3 color = albedo * (0.12 + diffuse * attenuation * vec3(1.0, 0.85, 0.65)) + specular * attenuation;
             gl_FragColor = vec4(color, 1.0);
@@ -160,29 +175,14 @@ export const demo: DemoModule = {
         lightPosition.set(
           Math.sin(clock * 0.7) * 1.7,
           1.5 + Math.cos(clock * 0.9) * 0.9,
-          0.9
+          1.1
         );
         bulb.position.copy(lightPosition);
-        const mode = String(params["mode"]);
-        uniforms.uMode.value =
-          mode === "flat"
-            ? modes.flat
-            : mode === "normal"
-              ? modes.normal
-              : mode === "offset"
-                ? modes.offset
-                : modes.occlusion;
+        const mode = isMode(params["mode"]) ? params["mode"] : "occlusion";
+        uniforms.uMode.value = modes[mode];
         uniforms.uDepth.value = Number(params["depth"]);
         context.readout("ポリゴン", "板 1 枚（三角形 2 個）");
-        context.caption(
-          mode === "flat"
-            ? "凹凸の情報なし。ただの平らな絵。"
-            : mode === "normal"
-              ? "法線マップだけ：光の当たり方は凹凸らしくなるが、斜めから見ても輪郭や奥行きは平面のまま。"
-              : mode === "offset"
-                ? "パララックス：視線の角度と高さに応じて参照する UV をずらす。1 回の計算で奥行き感が出るが、急な角度では崩れやすい。"
-                : "視差遮蔽：視線に沿って高さマップを少しずつたどり、表面に当たった位置の色を使う。レンガが目地を隠す遮蔽まで表現できる。"
-        );
+        context.caption(captions[mode]);
       },
     };
   },

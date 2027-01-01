@@ -3,21 +3,29 @@ import {
   CylinderGeometry,
   DoubleSide,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
+  SphereGeometry,
   SRGBColorSpace,
   Vector3,
 } from "three";
-import { palette, segments } from "../../kit";
+import { clamp, fixedStep, marker, palette, segments } from "../../kit";
 import { clothGeometry, ParticleSystem } from "../../pbd";
-import type { DemoModule } from "../../types";
-import { handle } from "../../widgets";
+import type { DemoModule, DemoParams } from "../../types";
 
 const COLUMNS = 26;
 const ROWS = 22;
 const WIDTH = 4;
 const HEIGHT = 3.4;
 const TOP = 4.4;
-const BALL_RADIUS = 0.7;
+const BALL_RADIUS = 0.6;
+/** 球を動かす面の奥行き。布のすぐ後ろで、風がないときでも布に触れる近さにする。 */
+const BALL_Z = -0.2;
+/** 球の速さの上限（m/s）。急に動かしても、布が球の前から外れないようにする。 */
+const BALL_SPEED = 2.5;
+const STEP = 1 / 120;
+/** 1 ステップごとの速度の減衰。 */
+const DAMPING = 0.002;
 const STRETCH = 0;
 const SHEAR = 1;
 const BEND = 2;
@@ -54,9 +62,25 @@ function bannerTexture() {
   return texture;
 }
 
+function describe(params: DemoParams) {
+  if (Number(params["iterations"]) <= 3) {
+    return "反復が少ないと、補正が布の端まで伝わらず、布が重さでゴムのように伸びる。それでも、計算が発散することはない。";
+  }
+  if (Number(params["stiffness"]) < 0.4) {
+    return "1 回の補正で直す割合を下げると、同じ反復回数でも誤差が残り、柔らかく伸びる布になる。";
+  }
+  if (params["bend"] !== true) {
+    return "曲げの拘束を外すと、折れ曲がりを止めるものがなくなり、薄い布のように細かいしわができる。";
+  }
+  if (params["pins"] === "corners") {
+    return "固定する点を両端だけにすると、布の重さが 2 点に集まり、上の辺がたわんで垂れ下がる。";
+  }
+  return "重力と風で点を動かしたあと、隣との距離が元に戻るよう位置を直し、直した後の位置の変化から速度を求める。球も同じ補正で避ける。";
+}
+
 export const demo: DemoModule = {
-  alt: "竿から吊るした旗の布を、位置ベース物理（PBD）で動かすデモ。布は格子状に並んだ点で、隣同士の距離を保つ拘束でつながっている。毎ステップ、まず重力や風で点を動かしてから、拘束を満たすように点の位置を直接直し、直した位置の変化から速度を求める。球をドラッグして布に押し当てると、布がまとわりつき、押しのけられる。",
-  camera: { position: [4.2, 3.4, 7.5], target: [0, 2.6, 0] },
+  alt: "竿から吊るした旗の布を、位置ベース物理（PBD）で動かすデモ。布は格子状に並んだ点で、隣同士の距離を保つ拘束でつながっている。毎ステップ、まず重力や風で点を動かしてから、拘束を満たすように点の位置を直接直し、直した位置の変化から速度を求める。布の後ろの赤い球をドラッグすると、布が押されてふくらみ、球の形に沿う。",
+  camera: { position: [4, 3.2, 6.9], target: [0.05, 2.55, 0] },
   controls: [
     {
       type: "range",
@@ -92,11 +116,19 @@ export const demo: DemoModule = {
     { type: "toggle", key: "mesh", label: "点と拘束を表示", value: false },
   ],
   legend: [
-    { color: palette.amber, label: "伸びの拘束" },
-    { color: palette.sky, label: "せん断（斜め）の拘束" },
+    {
+      color: palette.amber,
+      label: "伸びの拘束",
+      when: [{ key: "mesh", is: [true] }],
+    },
+    {
+      color: palette.sky,
+      label: "せん断（斜め）の拘束",
+      when: [{ key: "mesh", is: [true] }],
+    },
     { color: palette.coral, label: "ドラッグできる球" },
   ],
-  hint: "赤い球をドラッグして布に押し当てられます。",
+  hint: "赤い球をドラッグすると、布を後ろから押せます。",
   setup(context) {
     const { scene, params } = context;
     const system = new ParticleSystem(COLUMNS * ROWS);
@@ -150,28 +182,79 @@ export const demo: DemoModule = {
     const shearLines = segments([], palette.sky, { width: 1, opacity: 0.6 });
     scene.add(stretchLines, shearLines);
 
-    const ball = handle(palette.coral, BALL_RADIUS);
-    ball.position.set(3, 1.4, 0.9);
-    scene.add(ball);
-    context.draggable(ball, {
+    const ball = marker(palette.coral, BALL_RADIUS);
+    // 布に触れない奥から近づけて始める
+    ball.position.set(0.7, 1.85, BALL_Z - 0.55);
+    // 布の後ろにあっても場所が分かるよう、輪郭の内側を薄く重ねる
+    const seenThrough = new Mesh(
+      ball.geometry,
+      new MeshBasicMaterial({
+        color: palette.coral,
+        transparent: true,
+        opacity: 0.3,
+        depthTest: false,
+        depthWrite: false,
+      })
+    );
+    ball.add(seenThrough);
+    // つかむのは見えない球。布を押す球は、それを限られた速さで追う
+    const grip = new Mesh(
+      new SphereGeometry(BALL_RADIUS),
+      new MeshBasicMaterial({ visible: false })
+    );
+    grip.position.set(0.7, 1.85, BALL_Z);
+    scene.add(ball, grip);
+    context.draggable(grip, {
       normal: [0, 0, 1],
-      origin: [0, 0, 0.9],
-      clamp: (p) =>
-        p.set(
-          Math.max(-4, Math.min(4, p.x)),
-          Math.max(BALL_RADIUS, Math.min(5, p.y)),
-          p.z
-        ),
+      origin: [0, 0, BALL_Z],
+      // 球が布の端からはみ出さない範囲だけを動かす
+      clamp: (p) => p.set(clamp(p.x, -1.3, 1.3), clamp(p.y, 1.65, 3.5), BALL_Z),
     });
+    const toGrip = new Vector3();
+    const followGrip = () => {
+      toGrip.subVectors(grip.position, ball.position);
+      ball.position.add(toGrip.clampLength(0, BALL_SPEED * STEP));
+    };
 
     let time = 0;
     const wind = (i: number, out: Vector3) => {
-      // 旗をはためかせる風：時間と場所で強さが揺れる
+      // 手前から吹く風：時間と場所で強さが揺れる
       const x = system.positions[i * 3] ?? 0;
       const gust =
         0.6 + 0.4 * Math.sin(time * 1.3 + x * 0.8) * Math.sin(time * 2.1);
-      out.set(1.2, 0, 5.5 * gust + Math.sin(time * 7 + i * 0.37) * 1.2);
+      out.set(0.8, 0, -3.5 * gust - Math.sin(time * 7 + i * 0.37) * 1.2);
     };
+
+    const advance = () => {
+      time += STEP;
+      followGrip();
+      const bend = params["bend"] === true;
+      // 1. 予測：力で速度を変え、仮の位置へ動かす
+      system.predict(
+        STEP,
+        9.81,
+        DAMPING,
+        params["wind"] === true ? wind : undefined
+      );
+      // 2. 補正：拘束（距離・衝突）を満たすよう位置を直接直す
+      for (let count = Number(params["iterations"]); count > 0; count--) {
+        system.solveDistances(
+          STEP,
+          "pbd",
+          Number(params["stiffness"]),
+          (constraint) => bend || constraint.kind !== BEND
+        );
+        system.collideSphere(ball.position, BALL_RADIUS + 0.04);
+        system.collideFloor(0.02);
+      }
+      // 3. 速度の更新：位置の変化 ÷ 時間
+      system.updateVelocities(STEP);
+    };
+    // 開いた時点で布が球に沿っているよう、先に進めておく
+    for (let lead = 0; lead < 1; lead += STEP) {
+      advance();
+    }
+    const run = fixedStep(STEP, 8);
 
     return {
       update({ dt }) {
@@ -180,19 +263,10 @@ export const demo: DemoModule = {
           pinMode = mode;
           pin(mode);
         }
-        const iterations = Number(params["iterations"]);
-        const stiffness = Number(params["stiffness"]);
-        const bend = params["bend"] === true;
-        const windOn = params["wind"] === true;
-        const substeps = 2;
-        simulateClothSubsteps(
-          dt,
-          substeps,
-          windOn,
-          iterations,
-          stiffness,
-          bend
-        );
+        if (!context.pointer.down) {
+          grip.position.copy(ball.position);
+        }
+        run(dt, advance);
         geometry.update(system.positions);
 
         const showMesh = params["mesh"] === true;
@@ -223,42 +297,9 @@ export const demo: DemoModule = {
           "最大の伸び",
           `${(system.maxStretch(STRETCH) * 100).toFixed(1)}%`
         );
-        context.caption(
-          "毎ステップ、①重力と風で点を仮の位置へ動かし、②隣との距離が元に戻るよう位置を直接直すことをくり返し、③直したあとの位置の変化から速度を求める。力ではなく位置を直すので、反復が少なくても発散せず、衝突もめり込みを押し戻すだけで済む。"
-        );
+        context.caption(describe(params));
       },
     };
-
-    function simulateClothSubsteps(
-      dt: number,
-      substeps: number,
-      windOn: boolean,
-      iterations: number,
-      stiffness: number,
-      bend: boolean
-    ) {
-      if (dt > 0) {
-        const h = dt / substeps;
-        for (let s = 0; s < substeps; s++) {
-          time += h;
-          // 1. 予測：力で速度を変え、仮の位置へ動かす
-          system.predict(h, 9.81, 0.002, windOn ? wind : undefined);
-          // 2. 補正：拘束（距離・衝突）を満たすよう位置を直接直す
-          for (let iteration = 0; iteration < iterations; iteration++) {
-            system.solveDistances(
-              h,
-              "pbd",
-              stiffness,
-              (constraint) => bend || constraint.kind !== BEND
-            );
-            system.collideSphere(ball.position, BALL_RADIUS + 0.04);
-            system.collideFloor(0.02);
-          }
-          // 3. 速度の更新：位置の変化 ÷ 時間
-          system.updateVelocities(h);
-        }
-      }
-    }
   },
 };
 

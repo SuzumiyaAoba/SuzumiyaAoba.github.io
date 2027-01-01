@@ -7,6 +7,7 @@ import {
 } from "three";
 import { palette, rng, segments } from "../../kit";
 import { explosionAtlas, particleSystem } from "../../particles";
+import { shiftScene } from "../../widgets";
 import type { DemoModule } from "../../types";
 
 const GRID = 4;
@@ -14,6 +15,15 @@ const FRAMES = GRID * GRID;
 const MAX = 12;
 const BOARD = 3;
 const BOARD_POSITION = new Vector3(-3.4, 2.1, -1.6);
+
+function describe(fps: number, blend: boolean) {
+  if (blend) {
+    return "前のコマと次のコマを、進み具合に応じて混ぜながら切り替える。少ないコマ数でも、形の変わり目が目立たない。";
+  }
+  return fps < 10
+    ? "1 秒あたりのコマ数が少ないと、形が切り替わる瞬間が見えてカクつく。"
+    : "1 枚のテクスチャに並べたコマのうち、どこを表示するかを UV で切り替える。三角形 2 枚で、形が変化する爆発になる。";
+}
 
 export const demo: DemoModule = {
   alt: "床のあちこちで爆発が起きるデモ。爆発は 1 枚の板で、あらかじめ描いた 16 コマの連番画像を寿命に合わせて切り替えている。左奥のパネルには元の画像と、いま表示しているコマが枠で示される。",
@@ -45,9 +55,20 @@ export const demo: DemoModule = {
       value: true,
     },
   ],
-  legend: [{ color: palette.cyan, label: "表示中のコマ" }],
+  legend: [
+    {
+      color: palette.cyan,
+      label: "最後に始まった爆発の、表示中のコマ",
+      when: [{ key: "atlas", is: [true] }],
+    },
+  ],
   setup(context) {
     const { scene, params } = context;
+    // 狭い画面では、右の爆発が端で切れないように左へ寄せる
+    shiftScene(context, {
+      wide: { right: 0, down: 0 },
+      narrow: { right: -0.07, down: 0.06 },
+    });
     const random = rng(6);
     const atlas = explosionAtlas();
     const explosions = particleSystem({
@@ -108,7 +129,7 @@ export const demo: DemoModule = {
           ages[index] = age;
           const center = centers[index];
           const alive = age < duration && center !== undefined;
-          const frame = Math.min(FRAMES - 1.001, age * fps);
+          const frame = Math.min(FRAMES - 0.001, age * fps);
           explosions.positions.set(
             alive ? [center.x, center.y + age * 0.35, center.z] : [0, -100, 0],
             index * 3
@@ -138,7 +159,7 @@ export const demo: DemoModule = {
         boardBack.visible = showAtlas;
         boardLabel.visible = showAtlas;
         const trackedAge = ages[tracked] ?? 99;
-        const current = Math.floor(Math.min(FRAMES - 1, trackedAge * fps));
+        const current = Math.floor(Math.min(FRAMES - 0.001, trackedAge * fps));
         frameOutline.visible = showAtlas && trackedAge < duration;
         const cell = BOARD / GRID;
         const left = BOARD_POSITION.x - BOARD / 2 + (current % GRID) * cell;
@@ -157,9 +178,7 @@ export const demo: DemoModule = {
         ]);
         context.readout("表示中のコマ", `${current + 1} / ${FRAMES}`);
         context.readout("1 回の爆発の長さ", `${duration.toFixed(2)} 秒`);
-        context.caption(
-          "1 枚のテクスチャに並べたコマのうち、どこを表示するかを UV で切り替える。三角形 2 枚で、形が変化する爆発になる。"
-        );
+        context.caption(describe(fps, params["blend"] === true));
       },
     };
   },

@@ -1,21 +1,66 @@
-import { InstancedMesh, Matrix4, SphereGeometry, Vector3 } from "three";
-import { palette, standard, trail } from "../../kit";
-import type { DemoModule } from "../../types";
+import {
+  InstancedMesh,
+  Matrix4,
+  MeshBasicMaterial,
+  SphereGeometry,
+  Vector3,
+} from "three";
+import { palette, segments, trail } from "../../kit";
+import type { DemoModule, DemoParams } from "../../types";
+import { waterBlock } from "../../water";
 import {
   gerstnerPoint,
-  MAX_WAVES,
-  oceanSurface,
+  gerstnerShape,
+  totalSteepness,
   waveSet,
   waveUniforms,
 } from "../../waves";
+import type { WaveState } from "../../waves";
 
-const TRACERS = 24;
+const WIDTH = 15;
+const LENGTH = 8;
+const DEPTH = 3.4;
+const FRONT = LENGTH / 2;
+const GRAVITY = 9.81;
+/** 「波の高さ」が 1 倍のときの、振幅の 2 乗の合計の平方根（m）。 */
+const RMS_AMPLITUDE = 0.5;
+
+/** 水の粒の、もとの並び（横の間隔と、水面からの深さ）。 */
+const SPACING = 0.5;
+const COLUMNS = 27;
+const ROWS = [0, 0.65, 1.4, 2.3] as const;
+/** 軌跡を描く列。 */
+const TRACED = [3, 8, 13, 18, 23] as const;
+/** 軌跡を残す長さ（秒）と、点を足す間隔。 */
+const TRAIL_SECONDS = 2.2;
+const TRAIL_STEP = 1 / 40;
+/** 横の動きの合計をここで止め、水面が裏返らないようにする。 */
+const FOLD_LIMIT = 0.97;
+
+const describe = (params: DemoParams, limit: number) => {
+  if (params["mode"] === "sine") {
+    return "水の粒は上下に動くだけ。縦の線の間隔は変わらず、山も谷も同じ丸い形になる。";
+  }
+  if (Number(params["sway"]) > limit) {
+    return `Q が ${limit.toFixed(2)} を超えると、波頭で粒の並びが入れ替わり、水面が裏返る。その手前で止めている。`;
+  }
+  return "水の粒は、波が通るたびに輪を描いて回る。山では縦の線が寄り集まって尖り、谷では離れて平らになる。";
+};
+
+/** もとの横の位置が restX の粒が、手前の切り口の上にいるときの位置。 */
+function onFrontFace(state: WaveState, restX: number, depth: number) {
+  let restZ = FRONT;
+  let point = gerstnerPoint(state, restX, restZ, depth);
+  for (let iteration = 0; iteration < 3; iteration++) {
+    restZ -= point.z - FRONT;
+    point = gerstnerPoint(state, restX, restZ, depth);
+  }
+  return new Vector3(point.x, DEPTH + point.y, FRONT + 0.02);
+}
 
 export const demo: DemoModule = {
-  alt: "海の波を、頂点を上下だけでなく前後にも動かすゲルストナー波で描くデモ。水面の各点は円を描くように回り、波の山では前へ集まって尖り、谷では広がって平らになる。上下に動かすだけの正弦波と比べると、波の形の違いがよく分かる。水面に並べた光る点は、同じ水の粒の動き（円軌道）を示している。",
-  camera: { position: [9, 4.5, 11], target: [0, 0, 0] },
-  studio: { floor: false, background: "#0b1a2a" },
-  bloom: { strength: 0.5, radius: 0.4, threshold: 0.85 },
+  alt: "海を四角く切り取り、水の粒の動きから波の形ができる様子を見せるデモ。切り口には、縦横に並べた水の粒と、その軌跡が描かれている。ゲルストナー波では、粒が縦の円を描いて回り、波の山では寄り集まって尖り、谷では離れて平らになる。深い所の粒ほど、描く円は小さい。上下に動かすだけの正弦波に切り替えると、山も谷も同じ丸い形になる。",
+  camera: { position: [4.6, 6.6, 15.6], target: [0, 1.55, 0], fov: 36 },
   controls: [
     {
       type: "select",
@@ -29,85 +74,199 @@ export const demo: DemoModule = {
     },
     {
       type: "range",
-      key: "steepness",
-      label: "尖り具合 Q",
+      key: "sway",
+      label: "横の動き Q",
       min: 0,
-      max: 1,
-      step: 0.01,
-      value: 0.75,
-      hint: "1 に近いほど波頭が尖ります。1 を超えると水面が裏返って輪になります。",
+      max: 2,
+      step: 0.05,
+      value: 1,
+      format: (value) => value.toFixed(2),
+      hint: "横に動く幅が、上下に動く幅の何倍か。1 で円になります。",
     },
     {
       type: "range",
       key: "count",
       label: "重ねる波の数",
       min: 1,
-      max: MAX_WAVES,
+      max: 8,
       step: 1,
-      value: 8,
+      value: 3,
     },
     {
       type: "range",
       key: "height",
       label: "波の高さ",
       min: 0.2,
-      max: 2.5,
+      max: 2,
       step: 0.05,
-      value: 1.2,
+      value: 1,
+      format: (value) => `${value.toFixed(2)} 倍`,
     },
     {
       type: "toggle",
       key: "tracers",
-      label: "水の粒の軌道を表示",
+      label: "水の粒の動きを表示",
       value: true,
     },
   ],
-  legend: [{ color: palette.amber, label: "水の粒（元の位置は同じ）" }],
+  legend: [
+    {
+      color: palette.amber,
+      label: "水の粒",
+      when: [{ key: "tracers", is: [true] }],
+    },
+    {
+      color: palette.ink,
+      label: "粒が通った跡",
+      when: [{ key: "tracers", is: [true] }],
+    },
+  ],
   setup(context) {
-    const { scene, params } = context;
-    const state = waveUniforms(
-      waveSet({ seed: 7, wavelength: 9, amplitude: 0.45, spread: 0.7 })
+    const { params } = context;
+    const waves = waveSet({
+      seed: 7,
+      wavelength: 7,
+      spread: 0.4,
+    });
+    // 1 本だけのときに、切り口に沿って進む波が見えるようにする
+    if (waves[0]) {
+      waves[0].angle = 0;
+    }
+    const state = waveUniforms(waves);
+    const sea = waterBlock(context, {
+      shape: gerstnerShape(state),
+      width: WIDTH,
+      length: LENGTH,
+      depth: DEPTH,
+      level: DEPTH,
+      segments: 260,
+    });
+
+    const dots = new InstancedMesh(
+      new SphereGeometry(0.07, 16, 12),
+      new MeshBasicMaterial({ color: palette.amber }),
+      COLUMNS * ROWS.length
     );
-    const ocean = oceanSurface(state, { size: 60, segments: 320 });
-    scene.add(ocean);
-    const tracers = new InstancedMesh(
-      new SphereGeometry(0.09, 16, 12),
-      standard(palette.amber, { emissive: 1.5 }),
-      TRACERS
+    dots.frustumCulled = false;
+    const lattice = segments([], palette.ink, { width: 1.2, opacity: 0.4 });
+    const trails = TRACED.flatMap((column) =>
+      ROWS.map((depth) => ({
+        column,
+        depth,
+        line: trail(Math.round(TRAIL_SECONDS / TRAIL_STEP), palette.ink, {
+          width: 2,
+        }),
+      }))
     );
-    scene.add(tracers);
-    const path = trail(90, palette.amber, { width: 2.5 });
-    scene.add(path);
+    sea.overlay.add(lattice, dots, ...trails.map(({ line }) => line));
+
     const matrix = new Matrix4();
+    const restX = (column: number) => (column - (COLUMNS - 1) / 2) * SPACING;
+
+    /** 操作の値を波に反映し、裏返らない Q の上限を返す。 */
+    const applyParams = () => {
+      const count = Number(params["count"]);
+      state.uWaveCount.value = count;
+      // 重ねる数を変えても、全体の荒れ方が変わらないようにする
+      const energy = waves
+        .slice(0, count)
+        .reduce((sum, wave) => sum + wave.amplitude ** 2, 0);
+      state.uAmplitudeScale.value =
+        (Number(params["height"]) * RMS_AMPLITUDE) / Math.sqrt(energy);
+      const limit = FOLD_LIMIT / totalSteepness(state);
+      state.uSway.value =
+        params["mode"] === "sine" ? 0 : Math.min(Number(params["sway"]), limit);
+      return limit;
+    };
+
+    const placeDots = () => {
+      const points: Vector3[] = [];
+      for (const [row, depth] of ROWS.entries()) {
+        for (let column = 0; column < COLUMNS; column++) {
+          const point = onFrontFace(state, restX(column), depth);
+          points.push(point);
+          matrix.makeTranslation(point);
+          dots.setMatrixAt(row * COLUMNS + column, matrix);
+        }
+      }
+      dots.instanceMatrix.needsUpdate = true;
+      // 隣り合う粒を縦横に結び、寄り集まる所と離れる所を見せる
+      const lines: Vector3[] = [];
+      for (const [index, point] of points.entries()) {
+        const right = points[index + 1];
+        const below = points[index + COLUMNS];
+        if (right && index % COLUMNS < COLUMNS - 1) {
+          lines.push(point, right);
+        }
+        if (below) {
+          lines.push(point, below);
+        }
+      }
+      lattice.setPoints(lines);
+    };
+
     let time = 0;
+    let waiting = 0;
+    /** 軌跡の点を、一定の間隔で足す。 */
+    const recordTrails = (dt: number) => {
+      waiting += dt;
+      while (waiting >= TRAIL_STEP) {
+        waiting -= TRAIL_STEP;
+        state.uTime.value = time - waiting;
+        for (const { column, depth, line } of trails) {
+          line.push(onFrontFace(state, restX(column), depth));
+        }
+      }
+      state.uTime.value = time;
+    };
+    const clearTrails = () => {
+      for (const { line } of trails) {
+        line.reset();
+      }
+    };
+    /** 変えたあとの波で、軌跡を描き直す。 */
+    const restartTrails = () => {
+      applyParams();
+      clearTrails();
+      time -= TRAIL_SECONDS;
+      const steps = Math.round(TRAIL_SECONDS / TRAIL_STEP);
+      for (let k = 0; k < steps; k++) {
+        time += TRAIL_STEP;
+        recordTrails(TRAIL_STEP);
+      }
+    };
+    time = 4;
+    restartTrails();
 
     return {
+      change(key) {
+        if (key !== "tracers") {
+          restartTrails();
+        }
+      },
       update({ dt }) {
         time += dt;
-        state.uTime.value = time;
-        state.uGerstner.value = params["mode"] === "gerstner" ? 1 : 0;
-        state.uSteepness.value = Number(params["steepness"]);
-        state.uWaveCount.value = Number(params["count"]);
-        state.uAmplitudeScale.value = Number(params["height"]);
+        const limit = applyParams();
+        recordTrails(dt);
+        sea.advance(dt);
+        placeDots();
         const show = params["tracers"] === true;
-        tracers.visible = show;
-        path.visible = show;
-        // 一直線に並べた水の粒が、波に合わせてどう動くか
-        for (let index = 0; index < TRACERS; index++) {
-          const point = gerstnerPoint(state, -6 + index * 0.5, 2);
-          matrix.makeTranslation(point.x, point.y + 0.05, point.z);
-          tracers.setMatrixAt(index, matrix);
-          if (index === 12 && show) {
-            path.push(new Vector3(point.x, point.y + 0.05, point.z));
-          }
+        lattice.visible = show;
+        dots.visible = show;
+        for (const { line } of trails) {
+          line.visible = show;
         }
-        tracers.instanceMatrix.needsUpdate = true;
-        context.readout("重ねた波", `${state.uWaveCount.value} 本`);
-        context.caption(
-          params["mode"] === "gerstner"
-            ? "水の粒は、波が通るたびに円を描いて元の位置に戻る。山では粒が前へ寄り集まって尖り、谷では離れて平らになるので、本物の海のような鋭い波頭ができる。"
-            : "正弦波は頂点を上下に動かすだけなので、山も谷も同じ丸い形になり、波頭が尖らない。"
+        const longest = waves[0]?.wavelength ?? 1;
+        const speed = Math.sqrt((GRAVITY * longest) / (Math.PI * 2));
+        context.readout(
+          "いちばん長い波",
+          `長さ ${longest.toFixed(1)} m・速さ ${speed.toFixed(1)} m/s`
         );
+        context.readout(
+          "使っている Q",
+          `${state.uSway.value.toFixed(2)}（上限 ${limit.toFixed(2)}）`
+        );
+        context.caption(describe(params, limit));
       },
     };
   },

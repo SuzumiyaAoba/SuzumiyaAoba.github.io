@@ -18,6 +18,8 @@ import { palette } from "../../kit";
 import type { DemoModule } from "../../types";
 
 const RAMP_SIZE = 64;
+/** 体の色。暗すぎると段の違いが見えないので、明るめの青にする。 */
+const BODY = "#5674b0";
 
 type Stop = readonly [
   position: number,
@@ -89,6 +91,13 @@ function outlineMaterial(width: { value: number }) {
   });
 }
 
+const captions: Record<string, string> = {
+  pbr: "物理ベースの陰影は、光の当たり具合に応じて明るさがなめらかに変わる。立体感は出るが、絵には見えない。",
+  two: "影と日なたの 2 色だけで塗る。境目が 1 本になり、アニメの彩色に近い。",
+  three: "影と日なたのあいだに中間の色を挟む。2 段より丸みが伝わる。",
+  warm: "影側を青紫、日なたを暖色にしたランプ。影を暗くするだけでなく、色味もずらして塗る。",
+};
+
 export const demo: DemoModule = {
   alt: "ペンギンのキャラクターを、物理ベースの陰影と、段階的な色の帯（ランプ）に置き換えたトゥーンシェーディングで描き比べるデモ。光の当たり具合を 1 枚の横長の画像（ランプ）で色に変換するので、2 段・3 段の陰影や、影を青紫に寄せたアニメ調の配色に差し替えられる。裏面を膨らませる方法で輪郭線も描いている。",
   camera: { position: [2.2, 2, 4.6], target: [0, 1.05, 0] },
@@ -126,7 +135,13 @@ export const demo: DemoModule = {
     },
     { type: "toggle", key: "spin", label: "回転させる", value: true },
   ],
-  legend: [{ color: palette.violet, label: "影側の色（色付きランプ）" }],
+  legend: [
+    {
+      color: palette.violet,
+      label: "影側の色",
+      when: [{ key: "mode", is: ["warm"] }],
+    },
+  ],
   setup(context) {
     const { scene, params } = context;
     // 段がはっきり見えるよう、なめらかな半球光やリムライトを止め、平らな環境光と 1 つの平行光源にする
@@ -140,7 +155,8 @@ export const demo: DemoModule = {
       light.visible = false;
     }
     const key = new DirectionalLight("#fff6ea", 2.6);
-    key.position.set(3, 5, 4);
+    // 日なたと影の境目がカメラから見えるよう、横から当てる
+    key.position.set(-3.6, 4.2, 3.4);
     key.castShadow = true;
     const ambient = new AmbientLight("#aab8d8", 0.35);
     scene.add(key, ambient);
@@ -195,9 +211,9 @@ export const demo: DemoModule = {
       parts.push({ mesh, toon, pbr, hull });
     };
     const sphere = new SphereGeometry(1, 64, 48);
-    add(sphere, "#2c3e66", [0, 0.95, 0], [0.62, 0.8, 0.58]);
+    add(sphere, BODY, [0, 0.95, 0], [0.62, 0.8, 0.58]);
     add(sphere, "#f4efe6", [0, 0.9, 0.2], [0.46, 0.64, 0.42]);
-    add(sphere, "#2c3e66", [0, 1.78, 0], [0.42, 0.4, 0.4]);
+    add(sphere, BODY, [0, 1.78, 0], [0.42, 0.4, 0.4]);
     add(sphere, "#f4efe6", [0.14, 1.8, 0.29], [0.13, 0.15, 0.08]);
     add(sphere, "#f4efe6", [-0.14, 1.8, 0.29], [0.13, 0.15, 0.08]);
     add(sphere, "#101018", [0.14, 1.79, 0.36], [0.055, 0.07, 0.04]);
@@ -209,8 +225,8 @@ export const demo: DemoModule = {
       [1, 1, 0.7],
       [Math.PI / 2, 0, 0]
     );
-    add(sphere, "#2c3e66", [0.6, 1, 0], [0.12, 0.45, 0.28], [0, 0, 0.35]);
-    add(sphere, "#2c3e66", [-0.6, 1, 0], [0.12, 0.45, 0.28], [0, 0, -0.35]);
+    add(sphere, BODY, [0.6, 1, 0], [0.12, 0.45, 0.28], [0, 0, 0.35]);
+    add(sphere, BODY, [-0.6, 1, 0], [0.12, 0.45, 0.28], [0, 0, -0.35]);
     add(sphere, "#f59a3a", [0.22, 0.12, 0.15], [0.2, 0.07, 0.3]);
     add(sphere, "#f59a3a", [-0.22, 0.12, 0.15], [0.2, 0.07, 0.3]);
     scene.add(penguin);
@@ -225,9 +241,9 @@ export const demo: DemoModule = {
     canvas.height = 1;
     canvas.style.width = "12rem";
     canvas.style.display = "block";
-    canvas.style.height = "1.5rem";
+    canvas.style.height = "1.25rem";
+    canvas.style.marginTop = "0.35rem";
     canvas.style.imageRendering = "pixelated";
-    canvas.style.borderRadius = "0.25rem";
     preview.append(caption, canvas);
     context.hud(preview);
     const paintPreview = (texture: DataTexture) => {
@@ -274,11 +290,7 @@ export const demo: DemoModule = {
         if (params["spin"] === true) {
           penguin.rotation.y += dt * 0.5;
         }
-        context.caption(
-          mode === "pbr"
-            ? "物理ベースの陰影は、光の当たり具合に応じて明るさがなめらかに変わる。立体感はあるが、アニメやイラストの見た目とは違う。"
-            : "法線と光の向きの内積（光の当たり具合）を横軸にしてランプ画像を読み、その色で塗る。段の数、境目の位置、影の色をすべて画像で決められる。"
-        );
+        context.caption(captions[mode] ?? "");
       },
       dispose() {
         ramp.dispose();

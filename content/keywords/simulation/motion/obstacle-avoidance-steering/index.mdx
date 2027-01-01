@@ -5,15 +5,25 @@ related:
   - navigation/optimal-reciprocal-collision-avoidance
   - collision/ray-casting
   - navigation/navigation-mesh
+sources:
+  - title: "Steering Behaviors For Autonomous Characters"
+    by: "Craig W. Reynolds (1999)"
+    url: "https://ics-websites.science.uu.nl/docs/vakken/mcrws/papers_new/Reynolds%20-%201999%20-%20Steering%20behaviors%20for%20autonomous%20characters.pdf"
 ---
 
 ## ひとことで
 
 進行方向に**先読み線**（フィーラー）を伸ばし、その先に障害物があれば、ぶつかる前に横へ舵を切ってよける操舵行動です。経路探索が「どの道を通るか」を決めるのに対し、障害物回避は「目の前のものにぶつからない」ための局所的な反応で、両者を組み合わせて使います。
 
+## デモで試すこと
+
+1. 先読み線が赤くなっている魚は、岩を検知して回避中です。岩の手前で、なめらかに進路を変えます。
+2. 「障害物回避」をオフにすると、魚は岩に正面からぶつかり、押し戻されながらずるずると回り込みます。岩に触れていた時間を全部の魚で合計すると、オンでは 0 秒のままですが、オフでは 15 秒動かすだけで約 100 秒になります。
+3. 「先読みの長さ」を短くすると直前での急旋回に、長くすると早めの大回りになります。
+
 ## ゲームでの使いどころ
 
-- **敵やNPCの移動**：経路探索で決めた通過点を目指しつつ、途中に置かれた箱や柱、他のキャラクターをよける。
+- **敵や NPC の移動**：経路探索で決めた通過点を目指しつつ、途中に置かれた箱や柱、他のキャラクターをよける。
 - **乗り物 AI**：レースゲームの AI が他車や障害物を避けてラインを変える。
 - **飛行する敵・ドローン**：地形や建物の間を縫うように飛ぶ。
 - **群れの障害物回避**：鳥の群れが木や岩を避けて流れるように回り込む。
@@ -21,7 +31,7 @@ related:
 ## しくみ
 
 1. エージェントの速度方向 $\hat{\mathbf{v}}$ に長さ $L$ の先読み線を伸ばす。
-2. 障害物（ここでは円柱）ごとに、先読み線上で中心 $\mathbf{c}$ に最も近い点を求める。
+2. 障害物（ここでは、上から見て円とみなす）ごとに、先読み線上で中心 $\mathbf{c}$ に最も近い点を求める。
    $$
    s = \text{clamp}\big((\mathbf{c} - \mathbf{p})\cdot\hat{\mathbf{v}},\; 0,\; L\big), \qquad \mathbf{q} = \mathbf{p} + s\,\hat{\mathbf{v}}
    $$
@@ -41,26 +51,30 @@ function avoid(
   lookAhead: number,
   strength: number
 ) {
-  const heading = agent.velocity.normalize();
-  let threat: Circle | undefined,
-    nearest = Infinity;
+  const heading = agent.velocity.clone().normalize();
+  let threat: Circle | undefined;
+  let nearest = Infinity;
   for (const o of obstacles) {
-    const s = clamp(o.center.sub(agent.position).dot(heading), 0, lookAhead);
-    const closest = agent.position.add(heading.mul(s));
+    const toCenter = o.center.clone().sub(agent.position);
+    const s = clamp(toCenter.dot(heading), 0, lookAhead);
+    const closest = agent.position.clone().addScaledVector(heading, s);
     if (closest.distanceTo(o.center) < o.radius + agent.radius && s < nearest) {
       nearest = s;
       threat = o;
     }
   }
-  if (!threat) return zero();
-  const ahead = agent.position.add(heading.mul(lookAhead));
-  const away = ahead.sub(threat.center).rejectFrom(heading).normalize(); // 進行方向に垂直な成分
-  return away.mul(strength * (1 - nearest / lookAhead));
+  if (!threat) return new Vector3();
+  const ahead = agent.position.clone().addScaledVector(heading, lookAhead);
+  // 障害物の中心から離れる向きのうち、進行方向に垂直な成分
+  const side = ahead.sub(threat.center).projectOnPlane(heading);
+  // 真正面にあると垂直な成分がなくなるので、右へよけると決めておく
+  const away = side.length() > 1e-3 ? side.normalize() : rightOf(heading);
+  return away.multiplyScalar(strength * (1 - nearest / lookAhead));
 }
 ```
 
-- **複雑な形状にはレイキャスト**：円柱以外の障害物には、物理エンジンの[レイキャスト](/keywords/world/collision/ray-casting/)やスフィアキャストで先読みします。正面・左右斜めの 3 本の触角を出す方法がよく使われます。
-- **正面衝突の対処**：障害物の真正面に向かうと左右どちらにも力が出ません。その場合は決まった側（例えば右）へよけるようにします。
+- **複雑な形状にはレイキャスト**：円や球で囲みにくい障害物には、物理エンジンの[レイキャスト](/keywords/world/collision/ray-casting/)やスフィアキャストで先読みします。正面・左右斜めの 3 本の触角を出す方法がよく使われます。
+- **正面衝突の対処**：障害物の真正面に向かうと、進行方向に垂直な成分がなくなり、左右どちらにも力が出ません。上のコードのように、決まった側（例えば右）へよけるようにします。
 - **押し戻しは別に用意**：回避が間に合わなかったときのために、めり込みを解消する衝突処理は必ず残しておきます。
 
 ## つまずきやすい点
@@ -68,9 +82,3 @@ function avoid(
 - **局所最適にはまる**：U 字型の壁の内側などでは、回避だけでは抜け出せません。大局的な道筋は[ナビゲーションメッシュ](/keywords/world/navigation/navigation-mesh/)や[流れ場](/keywords/simulation/motion/flow-field-following/)で与えます。
 - **振動する**：回避力が強すぎると、左右に振れながら進むことがあります。力に上限をかけ、距離に応じて滑らかに強さを変えます。
 - **動く相手には不向き**：他のエージェントのように動く障害物は、相手の未来位置を考える [ORCA](/keywords/world/navigation/optimal-reciprocal-collision-avoidance/) のような相互回避のほうがうまく避けられます。
-
-## デモで試すこと
-
-1. 先読み線が赤くなっているエージェントは、柱を検知して回避中です。柱の手前でなめらかに進路を変える様子を追ってください。
-2. 「障害物回避」をオフにすると、エージェントは柱に正面からぶつかり、押し戻されながらずるずると回り込むしかなくなります。左下の接触時間が一気に増えます。
-3. 「先読みの長さ」を短くすると直前での急旋回に、長くすると早めの大回りになります。

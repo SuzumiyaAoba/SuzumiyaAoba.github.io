@@ -5,8 +5,10 @@ import {
   SphereGeometry,
   Vector3,
 } from "three";
-import { arrowheadGeometry, crowd, limit } from "../../agents";
-import { palette, rng, segments, standard } from "../../kit";
+import { limit } from "../../agents";
+import { fishSchool, shark as sharkModel } from "../../creatures";
+import { clamp, palette, rng, segments } from "../../kit";
+import { undersea } from "../../undersea";
 import type { DemoModule } from "../../types";
 
 const COUNT = 380;
@@ -15,10 +17,39 @@ const BOUNDS = 4.2;
 const MAX_SPEED = 3.2;
 const MIN_SPEED = 1.4;
 const MAX_FORCE = 6;
+/** 泳ぐ速さ 1 m/s あたりに進む、くねりの位相（ラジアン/秒）。 */
+const WAG = 5.5;
+
+/** 海底に置く岩と海藻（x, z, 大きさ）。 */
+const SEA_FLOOR = {
+  rocks: [
+    [-3.6, -2.4, 1.1],
+    [-2.7, -3.1, 0.7],
+    [3.9, -1.8, 0.9],
+    [2.9, 3.4, 0.6],
+    [-4.6, 2.2, 0.8],
+    [0.6, -4.6, 1.3],
+    [6.4, 1.6, 1.2],
+    [-1.4, 5.2, 0.7],
+    [-7, -1.4, 1.4],
+  ],
+  weeds: [
+    [-3, -1.9, 1],
+    [-4.2, -3, 1.3],
+    [4.5, -1.1, 1.1],
+    [3.3, -2.6, 0.9],
+    [2.2, 3.9, 0.8],
+    [-5.3, 2.7, 1.2],
+    [1.5, -4.2, 1.4],
+    [6, 2.6, 1],
+    [-0.6, 5.6, 0.9],
+  ],
+} as const;
 
 export const demo: DemoModule = {
-  alt: "数百匹の魚の群れ。各個体は近くの仲間とぶつからないよう離れ、向きをそろえ、群れの中心へ寄るという 3 つの規則だけで動き、全体として渦を巻く群れが生まれる。捕食者を出すと群れが割れて逃げる。",
-  camera: { position: [7.5, 4.5, 8.5], target: [0, 2.5, 0], autoRotate: 3 },
+  alt: "海の中を泳ぐ数百匹の魚の群れ。各個体は近くの仲間とぶつからないよう離れ、向きをそろえ、群れの中心へ寄るという 3 つの規則だけで動き、全体として渦を巻く群れが生まれる。捕食者を出すと群れが割れて逃げる。",
+  camera: { position: [6, 4.2, 7], target: [0, 2.45, 0], autoRotate: 3 },
+  studio: { floor: false },
   controls: [
     {
       type: "range",
@@ -66,16 +97,25 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.amber, label: "観察中の 1 匹" },
-    { color: palette.cyan, label: "その近傍の仲間" },
+    {
+      color: palette.amber,
+      label: "観察中の 1 匹",
+      when: [{ key: "neighbors", is: [true] }],
+    },
+    {
+      color: palette.cyan,
+      label: "その近傍の仲間",
+      when: [{ key: "neighbors", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
     const random = rng(12);
-    const fish = crowd(COUNT, "#ffffff", {
-      geometry: arrowheadGeometry(0.3, 0.09),
-    });
-    scene.add(fish);
+    const fish = fishSchool(COUNT);
+    scene.add(
+      undersea(context, { width: 40, depth: 40, fog: [6, 21], ...SEA_FLOOR }),
+      fish
+    );
     const positions = Array.from(
       { length: COUNT },
       () =>
@@ -92,11 +132,15 @@ export const demo: DemoModule = {
         random() - 0.5
       ).setLength(2)
     );
+    // 全員が同じ時点の速度を見て決められるよう、新しい速度はいったん別に書く
+    const nextVelocities = velocities.map((velocity) => velocity.clone());
+    const wags = positions.map(() => random() * 6);
+    // 銀色の体に、1 匹ずつ少しだけ違う青みを付ける
     const baseColors = positions.map((_, index) =>
       new Color().setHSL(
-        0.52 + (index % 7) * 0.02,
-        0.6,
-        0.4 + (index % 5) * 0.04
+        0.54 + (index % 7) * 0.01,
+        0.3,
+        0.72 + (index % 5) * 0.03
       )
     );
 
@@ -109,13 +153,10 @@ export const demo: DemoModule = {
         depthWrite: false,
       })
     );
-    const links = segments([], palette.cyan, { width: 1, opacity: 0.6 });
-    const shark = new Mesh(
-      arrowheadGeometry(0.9, 0.3),
-      standard(palette.coral, { emissive: 0.3 })
-    );
-    shark.castShadow = true;
-    scene.add(bubble, links, shark);
+    const links = segments([], palette.cyan, { width: 1.4, opacity: 0.7 });
+    const shark = sharkModel();
+    const sharkLabel = context.label("捕食者", { color: palette.coral });
+    scene.add(bubble, links, shark, sharkLabel);
 
     const separation = new Vector3();
     const alignment = new Vector3();
@@ -150,8 +191,15 @@ export const demo: DemoModule = {
         );
         sharkPosition.addScaledVector(sharkVelocity, step);
         shark.visible = predator;
-        shark.position.copy(sharkPosition);
-        shark.lookAt(sharkPosition.clone().add(sharkVelocity));
+        sharkLabel.visible = predator;
+        sharkLabel.position.copy(sharkPosition);
+        sharkLabel.position.y += 0.75;
+        shark.set(0, sharkPosition, sharkVelocity, {
+          scale: 1.3,
+          phase: sharkPhase * 14,
+          swing: 0.09,
+        });
+        shark.commit();
 
         neighborFlags.fill(0);
         steerFlock(
@@ -170,7 +218,11 @@ export const demo: DemoModule = {
             continue;
           }
           position.addScaledVector(velocity, step);
-          fish.set(i, position, velocity);
+          wags[i] = (wags[i] ?? 0) + velocity.length() * WAG * step;
+          fish.set(i, position, velocity, {
+            phase: -(wags[i] ?? 0),
+            swing: 0.035,
+          });
         }
 
         const showNeighbors = params["neighbors"] === true;
@@ -213,7 +265,8 @@ export const demo: DemoModule = {
       for (let i = 0; i < COUNT; i++) {
         const position = positions[i];
         const velocity = velocities[i];
-        if (!(position && velocity)) {
+        const next = nextVelocities[i];
+        if (!(position && velocity && next)) {
           continue;
         }
         separation.set(0, 0, 0);
@@ -253,9 +306,11 @@ export const demo: DemoModule = {
             steer.addScaledVector(offset.normalize(), (2.2 - distance) * 18);
           }
         }
-        velocity.addScaledVector(steer, step);
-        const speed = velocity.length();
-        velocity.setLength(Math.min(MAX_SPEED, Math.max(MIN_SPEED, speed)));
+        next.copy(velocity).addScaledVector(steer, step);
+        next.setLength(clamp(next.length(), MIN_SPEED, MAX_SPEED));
+      }
+      for (const [i, next] of nextVelocities.entries()) {
+        velocities[i]?.copy(next);
       }
     }
 

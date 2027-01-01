@@ -1,15 +1,17 @@
 import {
   BoxGeometry,
+  BufferGeometry,
   CatmullRomCurve3,
-  ConeGeometry,
+  CylinderGeometry,
+  Float32BufferAttribute,
   Group,
   Mesh,
   PerspectiveCamera,
   Vector3,
 } from "three";
-import { palette, polyline, segments, standard } from "../../kit";
-import { mannequin, walkPose } from "../../mannequin";
-import { pictureInPicture } from "../../platformer";
+import { clamp, palette, polyline, segments, standard } from "../../kit";
+import { locomotion, mannequin } from "../../mannequin";
+import { pictureInPicture } from "../../platformer-scene";
 import type { DemoModule } from "../../types";
 
 /** プレイヤーが歩く道（S 字の通路）。 */
@@ -49,12 +51,139 @@ const PILLARS = [
   new Vector3(-1.5, 0, -1.2),
   new Vector3(-8, 0, -5.2),
 ];
+const PILLAR_RADIUS = 0.6;
+const PILLAR_HEIGHT = 4.5;
+const PATH_WIDTH = 1.5;
+/** 2 本のレールの間隔の半分。 */
+const GAUGE = 0.2;
 const SPEED = 1.9;
 const RAIL_SAMPLES = 400;
+/** 一番近い点を探す範囲（前回の位置の前後。400 分割のうちの数）。 */
+const SEARCH = 40;
+
+const up = new Vector3(0, 1, 0);
+
+/** 曲線に沿った幅のある帯（道の路面）。 */
+function ribbon(curve: CatmullRomCurve3, width: number, steps: number) {
+  const positions: number[] = [];
+  const indices: number[] = [];
+  for (let index = 0; index <= steps; index++) {
+    const center = curve.getPointAt(index / steps);
+    const side = curve
+      .getTangentAt(index / steps)
+      .cross(up)
+      .normalize()
+      .multiplyScalar(width / 2);
+    positions.push(center.x - side.x, 0, center.z - side.z);
+    positions.push(center.x + side.x, 0, center.z + side.z);
+    if (index < steps) {
+      const at = index * 2;
+      indices.push(at, at + 1, at + 2, at + 2, at + 1, at + 3);
+    }
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
+  geometry.setIndex(indices);
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+/** 台座と柱頭の付いた石の柱。 */
+function pillar(position: Vector3) {
+  const group = new Group();
+  const stone = standard("#cfc6b8", { roughness: 0.85 });
+  const shaft = new Mesh(
+    new CylinderGeometry(
+      PILLAR_RADIUS * 0.82,
+      PILLAR_RADIUS * 0.92,
+      PILLAR_HEIGHT - 0.6,
+      28
+    ),
+    stone
+  );
+  shaft.position.y = PILLAR_HEIGHT / 2;
+  const slab = new BoxGeometry(PILLAR_RADIUS * 2.2, 0.3, PILLAR_RADIUS * 2.2);
+  const base = new Mesh(slab, stone);
+  base.position.y = 0.15;
+  const capital = new Mesh(slab, stone);
+  capital.position.y = PILLAR_HEIGHT - 0.15;
+  for (const part of [shaft, base, capital]) {
+    part.castShadow = true;
+    part.receiveShadow = true;
+  }
+  group.add(shaft, base, capital);
+  group.position.copy(position);
+  return group;
+}
+
+/** カメラの模型（+Z がレンズの向き）と、映る範囲を示す四角すい。 */
+function cameraModel(view: PerspectiveCamera) {
+  const group = new Group();
+  const shell = standard("#4a4f57", { roughness: 0.45, metalness: 0.4 });
+  const body = new Mesh(new BoxGeometry(0.5, 0.5, 0.8), shell);
+  const reel = new CylinderGeometry(0.26, 0.26, 0.14, 24);
+  reel.rotateZ(Math.PI / 2);
+  const barrel = new CylinderGeometry(0.24, 0.15, 0.4, 24);
+  barrel.rotateX(Math.PI / 2);
+  const lens = new Mesh(barrel, standard(palette.coral, { emissive: 0.25 }));
+  lens.position.z = 0.58;
+  group.add(body, lens);
+  for (const z of [-0.22, 0.24]) {
+    const wheel = new Mesh(reel, shell);
+    wheel.position.set(0, 0.46, z);
+    group.add(wheel);
+  }
+  const depth = 2.4;
+  const halfHeight = depth * Math.tan((view.fov * Math.PI) / 360);
+  const halfWidth = (halfHeight * 16) / 9;
+  const tip = new Vector3(0, 0, 0.6);
+  const corners = [
+    new Vector3(-halfWidth, -halfHeight, depth),
+    new Vector3(halfWidth, -halfHeight, depth),
+    new Vector3(halfWidth, halfHeight, depth),
+    new Vector3(-halfWidth, halfHeight, depth),
+  ];
+  const edges = corners.flatMap((corner, index) => [
+    tip,
+    corner,
+    corner,
+    corners[(index + 1) % corners.length] ?? corner,
+  ]);
+  group.add(segments(edges, palette.ink, { width: 1.5, opacity: 0.6 }));
+  return group;
+}
+
+/** from から to への視線が、柱にさえぎられているか。 */
+function isBlocked(from: Vector3, to: Vector3) {
+  const dx = to.x - from.x;
+  const dz = to.z - from.z;
+  const lengthSq = dx * dx + dz * dz;
+  return PILLARS.some((position) => {
+    const t = clamp(
+      ((position.x - from.x) * dx + (position.z - from.z) * dz) / lengthSq
+    );
+    const gap = Math.hypot(
+      from.x + dx * t - position.x,
+      from.z + dz * t - position.z
+    );
+    const height = from.y + (to.y - from.y) * t;
+    return gap < PILLAR_RADIUS && height < PILLAR_HEIGHT;
+  });
+}
+
+const captions: Record<string, string> = {
+  progress:
+    "人が道の何割まで進んだかを、そのままレールの上の位置に使う。道とレールの対応を、作る人が決められる。",
+  nearest:
+    "レールの上で、人に一番近い点へカメラを動かす。離れた場所へ飛ばないように、前回の位置の近くだけを探している。",
+  fixed:
+    "カメラが動かないので、人が遠ざかると小さく映り、柱の陰に入ると見えなくなる。",
+};
 
 export const demo: DemoModule = {
-  alt: "カメラを見えないレール（スプライン曲線）に載せ、プレイヤーの進み具合に合わせてレールの上を滑らせるスプラインドリーのデモ。人が S 字の通路を行き来し、外側の高い位置に通したレールの上をカメラが追いかける。レールは柱をよけるように作ってあるので、カメラが壁にめり込んだり、柱で人が隠れたりしない。固定カメラと比べると、人が遠ざかって小さくなったり柱の陰に隠れたりする。左下の小窓がカメラの映像。",
-  camera: { position: [16, 18, 20], target: [0, 1, -1], orbit: true },
+  alt: "カメラをレール（スプライン曲線）の上に載せ、プレイヤーの進み具合に合わせて滑らせるスプラインドリーのデモ。人が S 字の道を行き来し、道の外側の高い位置に張ったレールの上をカメラが追いかける。レールは柱をよけるように作ってあるので、人が柱に隠れない。固定カメラに切り替えると、人が遠くで小さく映ったり、柱の陰に隠れたりする。小窓がカメラの映像。",
+  camera: { position: [13, 14.5, 16.8], target: [0, 0.4, -1] },
+  studio: { fog: false },
   controls: [
     {
       type: "select",
@@ -75,7 +204,7 @@ export const demo: DemoModule = {
       max: 20,
       step: 0.5,
       value: 5,
-      hint: "小さいほど、カメラがレールの上をゆっくり遅れてついてきます。",
+      hint: "小さいほど、カメラがレールの上を遅れてついてきます。",
     },
     {
       type: "range",
@@ -85,85 +214,90 @@ export const demo: DemoModule = {
       max: 2,
       step: 0.05,
       value: 1,
+      format: (value) => `${(value * SPEED).toFixed(1)} m/s`,
     },
   ],
   legend: [
     { color: palette.amber, label: "カメラのレール" },
     { color: palette.sky, label: "人の歩く道" },
-    { color: palette.coral, label: "カメラから人への視線" },
+    {
+      color: palette.coral,
+      label: "カメラから人への視線（さえぎられると灰色）",
+    },
   ],
   setup(context) {
     const { scene, params } = context;
     const pathLength = PATH.getLength();
-    scene.add(
-      polyline(
-        PATH.getSpacedPoints(160).map((point) => point.setY(0.03)),
-        palette.sky,
-        { width: 3, opacity: 0.8 }
-      )
+    const road = new Mesh(
+      ribbon(PATH, PATH_WIDTH, 200),
+      standard("#6d655a", { roughness: 0.95 })
     );
-    const railPoints = RAIL.getSpacedPoints(RAIL_SAMPLES);
-    scene.add(polyline(railPoints, palette.amber, { width: 3 }));
-    // レールの枕木と支柱
-    const ties: Vector3[] = [];
-    for (let index = 0; index <= 24; index++) {
-      const u = index / 24;
-      const point = RAIL.getPointAt(u);
-      ties.push(point.clone(), point.clone().setY(0));
-    }
-    const posts = segments(ties, palette.muted, { width: 1, opacity: 0.35 });
-    scene.add(posts);
+    road.position.y = 0.01;
+    road.receiveShadow = true;
+    const centerLine = polyline(
+      PATH.getSpacedPoints(160).map((point) => point.setY(0.03)),
+      palette.sky,
+      { width: 2.5, opacity: 0.8 }
+    );
+    scene.add(road, centerLine);
 
-    const pillarMaterial = standard("#7b8698", { roughness: 0.7 });
-    for (const position of PILLARS) {
-      const pillar = new Mesh(new BoxGeometry(1.2, 4.5, 1.2), pillarMaterial);
-      pillar.position.copy(position).setY(2.25);
-      pillar.castShadow = true;
-      pillar.receiveShadow = true;
-      scene.add(pillar);
+    // レール 2 本と枕木、床まで下ろした支柱
+    const rails: [Vector3[], Vector3[]] = [[], []];
+    const ties: Vector3[] = [];
+    const posts: Vector3[] = [];
+    const steps = 120;
+    for (let index = 0; index <= steps; index++) {
+      const point = RAIL.getPointAt(index / steps);
+      const side = RAIL.getTangentAt(index / steps)
+        .cross(up)
+        .normalize()
+        .multiplyScalar(GAUGE);
+      const left = point.clone().sub(side);
+      const right = point.clone().add(side);
+      rails[0].push(left);
+      rails[1].push(right);
+      if (index % 2 === 0) {
+        ties.push(left, right);
+      }
+      if (index % 8 === 0) {
+        posts.push(point, point.clone().setY(0));
+      }
     }
+    for (const rail of rails) {
+      scene.add(polyline(rail, palette.amber, { width: 2.5 }));
+    }
+    scene.add(segments(ties, palette.amber, { width: 1.5, opacity: 0.6 }));
+    const supports = segments(posts, palette.muted, {
+      width: 1.5,
+      opacity: 0.45,
+    });
+    scene.add(supports, ...PILLARS.map((position) => pillar(position)));
 
     const man = mannequin({ accent: palette.amber });
     scene.add(man.root);
-
-    // カメラの模型（本体とレンズ）
-    const gizmo = new Group();
-    const body = new Mesh(new BoxGeometry(0.5, 0.4, 0.7), standard("#2a3240"));
-    const lens = new Mesh(
-      new ConeGeometry(0.22, 0.4, 16),
-      standard(palette.coral, { emissive: 0.4 })
-    );
-    lens.rotation.x = -Math.PI / 2;
-    lens.position.z = 0.5;
-    gizmo.add(body, lens);
-    scene.add(gizmo);
-    const sight = polyline([], palette.coral, { width: 2, opacity: 0.8 });
-    scene.add(sight);
-    const pathSkip = new Set([gizmo, sight, posts]);
-
-    const view = new PerspectiveCamera(45, 16 / 9, 0.1, 120);
-    scene.add(view);
-    pictureInPicture(context, view, (inset) => {
-      for (const object of pathSkip) {
-        object.visible = !inset;
-      }
+    const view = new PerspectiveCamera(36, 16 / 9, 0.1, 120);
+    const model = cameraModel(view);
+    const sight = polyline([], palette.coral, { width: 2.5, opacity: 0.9 });
+    scene.add(view, model, sight);
+    pictureInPicture(context, view, {
+      title: "カメラの映像",
+      beforeInset: (inset) => {
+        for (const object of [model, sight, supports]) {
+          object.visible = !inset;
+        }
+      },
     });
 
-    let progress = 0;
-    let direction = 1;
-    let phase = 0;
-    let railU = 0;
-    const cameraPosition = RAIL.getPointAt(0);
+    const railPoints = RAIL.getSpacedPoints(RAIL_SAMPLES);
+    /** 前回の位置の近くから、人に一番近い点を探す。 */
     const nearestU = (target: Vector3, around: number) => {
-      // 前回の位置の近くだけを探す。全体から探すと、道が折り返す所でレールの反対側へ飛ぶことがある
       let best = around;
       let bestDistance = Number.POSITIVE_INFINITY;
-      for (let step = -40; step <= 40; step++) {
-        const u = Math.min(1, Math.max(0, around + step / RAIL_SAMPLES));
-        const point = railPoints[Math.round(u * RAIL_SAMPLES)];
-        const distance = point
-          ? point.distanceToSquared(target)
-          : Number.POSITIVE_INFINITY;
+      for (let step = -SEARCH; step <= SEARCH; step++) {
+        const u = clamp(around + step / RAIL_SAMPLES);
+        const distance =
+          railPoints[Math.round(u * RAIL_SAMPLES)]?.distanceToSquared(target) ??
+          Number.POSITIVE_INFINITY;
         if (distance < bestDistance) {
           bestDistance = distance;
           best = u;
@@ -172,61 +306,55 @@ export const demo: DemoModule = {
       return best;
     };
 
+    const animate = locomotion(man);
+    const cameraPosition = RAIL.getPointAt(0.22);
+    let progress = 0.22;
+    let direction = 1;
+    let railU = progress;
     return {
       update({ dt }) {
-        if (dt <= 0) {
-          return;
-        }
-        const h = Math.min(dt, 1 / 30);
         const speed = SPEED * Number(params["speed"]);
-        progress += (direction * speed * h) / pathLength;
+        progress += (direction * speed * dt) / pathLength;
         if (progress >= 1 || progress <= 0) {
-          progress = Math.min(1, Math.max(0, progress));
+          progress = clamp(progress);
           direction *= -1;
         }
-        const position = PATH.getPointAt(progress);
         const tangent = PATH.getTangentAt(progress).multiplyScalar(direction);
-        man.root.position.copy(position);
+        man.root.position.copy(PATH.getPointAt(progress));
         man.root.rotation.y = Math.atan2(tangent.x, tangent.z);
-        phase = (phase + (speed * h) / 1.5) % 1;
-        walkPose(man, phase, Math.min(1.2, speed / 1.6));
+        animate(speed * dt, speed, dt);
 
-        const focus = position.clone().setY(1.2);
+        const focus = man.root.position.clone().setY(1.2);
         const mode = String(params["mode"]);
-        let wanted = FIXED.clone();
         if (mode === "progress") {
           railU = progress;
-          wanted = RAIL.getPointAt(railU);
         } else if (mode === "nearest") {
           railU = nearestU(focus, railU);
-          wanted = RAIL.getPointAt(railU);
         }
+        const wanted = mode === "fixed" ? FIXED : RAIL.getPointAt(railU);
         cameraPosition.lerp(
           wanted,
-          1 - Math.exp(-Number(params["damping"]) * h)
+          1 - Math.exp(-Number(params["damping"]) * dt)
         );
         view.position.copy(cameraPosition);
         view.lookAt(focus);
-        gizmo.position.copy(cameraPosition);
-        gizmo.lookAt(focus);
-        sight.setPoints([cameraPosition.clone(), focus]);
+        model.position.copy(cameraPosition);
+        model.lookAt(focus);
+        const blocked = isBlocked(cameraPosition, focus);
+        sight.setPoints([cameraPosition, focus]);
+        sight.material.color.set(blocked ? palette.muted : palette.coral);
 
-        const distance = cameraPosition.distanceTo(focus);
-        context.readout("カメラと人の距離", `${distance.toFixed(1)} m`);
+        context.readout(
+          "カメラと人の距離",
+          `${cameraPosition.distanceTo(focus).toFixed(1)} m`
+        );
+        context.readout("人の進み具合", `${Math.round(progress * 100)}%`);
         context.readout(
           "レール上の位置",
-          mode === "fixed" ? "—" : `${Math.round(railU * 100)}%`
+          mode === "fixed" ? "" : `${Math.round(railU * 100)}%`
         );
-        let caption =
-          "人が道のどこまで進んだか（0〜100%）を、そのままレールの上の位置に写す。レールの形は自由に作れるので、柱をよけながら、いつも同じくらいの距離と角度で人を映せる。";
-        if (mode === "nearest") {
-          caption =
-            "カメラを、レールの上で人に一番近い点へ動かす。道とレールの形が大きく違っても使えるが、レール全体から探すと折り返しで反対側へ飛ぶので、前回の位置の近くだけを探している。";
-        } else if (mode === "fixed") {
-          caption =
-            "カメラが一か所に固定されていると、人が遠ざかって小さくなったり、柱の陰に隠れたりする。視線（赤い線）が柱を通り抜けているときは、小窓で人が見えていない。";
-        }
-        context.caption(caption);
+        context.readout("柱との重なり", blocked ? "人が隠れている" : "なし");
+        context.caption(captions[mode] ?? "");
       },
     };
   },

@@ -1,225 +1,231 @@
 import {
+  AdditiveBlending,
   BoxGeometry,
+  CanvasTexture,
   CylinderGeometry,
+  Group,
   InstancedMesh,
   Matrix4,
   Mesh,
+  PointLight,
   Quaternion,
   SphereGeometry,
+  Sprite,
+  SpriteMaterial,
+  SRGBColorSpace,
+  TorusGeometry,
   Vector3,
 } from "three";
-import { palette, rng, segments, standard } from "../../kit";
-import type { DemoModule } from "../../types";
+import {
+  fixedStep,
+  glowSprite,
+  palette,
+  polyline,
+  rng,
+  segments,
+  standard,
+} from "../../kit";
+import {
+  boxBody,
+  fixedBody,
+  GRAVITY,
+  hingeAngle,
+  jointGap,
+  stepJoints,
+} from "../../rigid-joints";
+import type { Joint, RigidBody } from "../../rigid-joints";
+import type { DemoContext, DemoModule, DemoParams } from "../../types";
 
-const GRAVITY = 9.81;
-const LINKS = 8;
-const LINK_LENGTH = 0.42;
-const CHAIN_ANCHOR = new Vector3(-2.2, 4.6, 0);
-const SIGN_ANCHOR = new Vector3(2, 3.6, 0);
-const SIGN_SIZE = new Vector3(1.6, 0.9, 0.08);
+const FRAME = 1 / 60;
+const DEGREES = 180 / Math.PI;
+const LINKS = 9;
+const LINK_LENGTH = 0.32;
+const LINK_WIRE = 0.028;
+const LINK_WIDTH = 0.085;
+const LANTERN = new Vector3(0.46, 0.66, 0.46);
+const ARM_Y = 4.45;
+const CHAIN_ANCHOR = new Vector3(-1.75, ARM_Y - 0.12, 0);
+const SIGN = new Vector3(1.7, 1.05, 0.09);
+const SIGN_ANCHOR = new Vector3(2.75, ARM_Y - 0.16, 0);
+const SIGN_LIMIT = 35 / DEGREES;
+/** 蝶番から看板の重心までの長さと、蝶番のまわりの回転半径。 */
+const SIGN_ARM = SIGN.y / 2 + 0.05;
+const SIGN_GYRATION = Math.hypot(
+  SIGN_ARM,
+  Math.hypot(SIGN.y, SIGN.z) / Math.sqrt(12)
+);
+/** 鎖を持ち上げて放す角度と、看板を傾けて放す角度。 */
+const CHAIN_START = -52 / DEGREES;
+const SIGN_START = 48 / DEGREES;
+/** まっすぐ下がったときの、ランタンの重心の高さ。 */
+const LANTERN_LOWEST = CHAIN_ANCHOR.y - LINKS * LINK_LENGTH - LANTERN.y / 2;
+/** 「揺らす」で、ランタンが上がる高さと、看板が振り上がる角度。看板は真横を超え、腕木には届かない。 */
+const LANTERN_RISE = 0.7;
+const SIGN_SWING = 112 / DEGREES;
+/** 1 秒あたりの減衰。分割数を変えても、揺れの収まり方は変わらない。 */
+const DAMPING = { linear: 0.08, angular: 0.3 };
 
-type Body = {
-  mesh: Mesh | null;
-  position: Vector3;
-  rotation: Quaternion;
-  velocity: Vector3;
-  angular: Vector3;
-  previousPosition: Vector3;
-  previousRotation: Quaternion;
-  inverseMass: number;
-  inverseInertia: Vector3; // 本体座標での慣性モーメントの逆数
-};
+const xAxis = new Vector3(1, 0, 0);
+const zAxis = new Vector3(0, 0, 1);
 
-type Joint = {
-  a: Body;
-  b: Body;
-  localA: Vector3;
-  localB: Vector3;
-  /** 蝶番（ヒンジ）の軸。null なら球関節（どの向きにも回る）。 */
-  axis: Vector3 | null;
-  /** 角度の制限（ラジアン）。 */
-  limit: number | null;
-  /** 角度を測る基準の向き（それぞれの本体座標）。 */
-  referenceA: Vector3;
-  referenceB: Vector3;
-};
+/** 長円の輪。上下の端が、隣の輪と重なる関節の位置に来る。 */
+function linkGeometry() {
+  const geometry = new TorusGeometry(LINK_WIDTH, LINK_WIRE, 10, 28);
+  const points = geometry.getAttribute("position");
+  const stretch = LINK_LENGTH / 2 + LINK_WIRE * 0.6 - LINK_WIDTH;
+  for (let index = 0; index < points.count; index++) {
+    const y = points.getY(index);
+    points.setY(index, y + Math.sign(y) * stretch);
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
 
-const staticBody = (): Body => ({
-  mesh: null,
-  position: new Vector3(),
-  rotation: new Quaternion(),
-  velocity: new Vector3(),
-  angular: new Vector3(),
-  previousPosition: new Vector3(),
-  previousRotation: new Quaternion(),
-  inverseMass: 0,
-  inverseInertia: new Vector3(),
-});
-
-function boxBody(size: Vector3, mass: number, mesh: Mesh): Body {
-  const { x, y, z } = size;
-  return {
-    ...staticBody(),
-    mesh,
-    inverseMass: 1 / mass,
-    inverseInertia: new Vector3(
-      12 / (mass * (y * y + z * z)),
-      12 / (mass * (x * x + z * z)),
-      12 / (mass * (x * x + y * y))
-    ),
+function lanternMesh() {
+  const group = new Group();
+  const iron = standard("#4b5160", { metalness: 0.7, roughness: 0.45 });
+  const part = (geometry: CylinderGeometry, y: number, material = iron) => {
+    const mesh = new Mesh(geometry, material);
+    mesh.position.y = y;
+    mesh.castShadow = material === iron;
+    group.add(mesh);
   };
+  part(new CylinderGeometry(0.05, 0.27, 0.16, 6), 0.2);
+  part(
+    new CylinderGeometry(0.19, 0.19, 0.34, 6),
+    -0.05,
+    standard("#ffcf6b", { emissive: 1.3 })
+  );
+  part(new CylinderGeometry(0.25, 0.25, 0.07, 6), -0.25);
+  for (let index = 0; index < 6; index++) {
+    const angle = (index / 6) * Math.PI * 2;
+    const bar = new Mesh(new CylinderGeometry(0.014, 0.014, 0.36, 6), iron);
+    bar.position.set(Math.sin(angle) * 0.21, -0.05, Math.cos(angle) * 0.21);
+    group.add(bar);
+  }
+  const ring = new Mesh(new TorusGeometry(0.05, 0.016, 8, 18), iron);
+  ring.position.y = LANTERN.y / 2 - 0.02;
+  const glow = new Sprite(
+    new SpriteMaterial({
+      map: glowSprite(),
+      color: "#ffb45a",
+      opacity: 0.5,
+      blending: AdditiveBlending,
+      depthWrite: false,
+    })
+  );
+  glow.scale.setScalar(1.9);
+  const light = new PointLight("#ffb45a", 7, 7);
+  group.add(ring, glow, light);
+  return group;
 }
 
-const makeJoint = (
-  a: Body,
-  b: Body,
-  localA: Vector3,
-  localB: Vector3,
-  axis: Vector3 | null,
-  limit: number | null
-): Joint => ({
-  a,
-  b,
-  localA,
-  localB,
-  axis,
-  limit,
-  referenceA: new Vector3(0, -1, 0),
-  referenceB: new Vector3(0, -1, 0),
-});
-
-const temp = new Vector3();
-const inverseRotation = new Quaternion();
-const spin = new Quaternion();
-
-/** 世界座標のベクトルに、慣性モーメントの逆数を掛ける。 */
-function applyInverseInertia(body: Body, vector: Vector3, out: Vector3) {
-  inverseRotation.copy(body.rotation).invert();
-  out
-    .copy(vector)
-    .applyQuaternion(inverseRotation)
-    .multiply(body.inverseInertia)
-    .applyQuaternion(body.rotation);
-  return out;
+function signTexture() {
+  const canvas = document.createElement("canvas");
+  canvas.width = 512;
+  canvas.height = 316;
+  const context2d = canvas.getContext("2d");
+  if (context2d) {
+    context2d.fillStyle = "#9a6a3f";
+    context2d.fillRect(0, 0, 512, 316);
+    const random = rng(8);
+    for (let index = 0; index < 90; index++) {
+      context2d.fillStyle = `rgba(60,34,14,${0.05 + random() * 0.12})`;
+      context2d.fillRect(0, random() * 316, 512, 1 + random() * 3);
+    }
+    context2d.strokeStyle = "#f0d9a8";
+    context2d.lineWidth = 8;
+    context2d.strokeRect(20, 20, 472, 276);
+    context2d.fillStyle = "#f4e3bb";
+    context2d.font = "700 168px serif";
+    context2d.textAlign = "center";
+    context2d.textBaseline = "middle";
+    context2d.fillText("INN", 256, 168);
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = SRGBColorSpace;
+  texture.anisotropy = 8;
+  return texture;
 }
 
-/** 回転ベクトル分だけクォータニオンを回す（q += ½ [v, 0] q）。 */
-function rotateBy(rotation: Quaternion, vector: Vector3, scale: number) {
-  spin
-    .set(
-      vector.x * scale * 0.5,
-      vector.y * scale * 0.5,
-      vector.z * scale * 0.5,
-      0
+/** 柱と腕木。 */
+function addPost({ scene }: DemoContext) {
+  const wood = standard("#6b533c", { roughness: 0.85 });
+  const parts = [
+    { size: [0.2, ARM_Y + 0.25, 0.2], at: [1.15, (ARM_Y + 0.25) / 2, 0] },
+    { size: [6.1, 0.17, 0.17], at: [0.75, ARM_Y + 0.02, 0] },
+    { size: [0.62, 0.16, 0.62], at: [1.15, 0.08, 0] },
+  ] as const;
+  for (const { size, at } of parts) {
+    const [width, height, depth] = size;
+    const [x, y, z] = at;
+    const mesh = new Mesh(new BoxGeometry(width, height, depth), wood);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    scene.add(mesh);
+  }
+}
+
+/** 看板の横に、角度の制限の範囲を扇形で描く。 */
+function limitFan({ scene }: DemoContext) {
+  const x = SIGN_ANCHOR.x + SIGN.x / 2 + 0.14;
+  const at = (angle: number, radius: number) =>
+    new Vector3(
+      x,
+      SIGN_ANCHOR.y - Math.cos(angle) * radius,
+      -Math.sin(angle) * radius
+    );
+  const radius = SIGN.y + 0.12;
+  const arc = Array.from({ length: 25 }, (_, index) =>
+    at((index / 12 - 1) * SIGN_LIMIT, radius)
+  );
+  const fan = new Group();
+  fan.add(
+    polyline(arc, palette.coral, { width: 2 }),
+    segments(
+      [at(0, 0), at(SIGN_LIMIT, radius), at(0, 0), at(-SIGN_LIMIT, radius)],
+      palette.coral,
+      { width: 2 }
     )
-    .multiply(rotation);
-  rotation
-    .set(
-      rotation.x + spin.x,
-      rotation.y + spin.y,
-      rotation.z + spin.z,
-      rotation.w + spin.w
-    )
-    .normalize();
-}
-
-const r1 = new Vector3();
-const r2 = new Vector3();
-const p1 = new Vector3();
-const p2 = new Vector3();
-const n = new Vector3();
-const impulse = new Vector3();
-const cross1 = new Vector3();
-const cross2 = new Vector3();
-
-/** 2 つの点を重ねる位置の拘束（XPBD、コンプライアンス 0）。 */
-function solvePositional(joint: Joint) {
-  const { a, b } = joint;
-  r1.copy(joint.localA).applyQuaternion(a.rotation);
-  r2.copy(joint.localB).applyQuaternion(b.rotation);
-  p1.copy(a.position).add(r1);
-  p2.copy(b.position).add(r2);
-  n.subVectors(p2, p1);
-  const c = n.length();
-  if (c < 1e-9) {
-    return 0;
-  }
-  n.divideScalar(c);
-  // 一般化された逆質量：並進のしにくさ + その点を押したときの回転のしにくさ
-  cross1.crossVectors(r1, n);
-  cross2.crossVectors(r2, n);
-  const w1 = a.inverseMass + cross1.dot(applyInverseInertia(a, cross1, temp));
-  const w2 = b.inverseMass + cross2.dot(applyInverseInertia(b, cross2, temp));
-  const lambda = c / (w1 + w2);
-  impulse.copy(n).multiplyScalar(lambda);
-  a.position.addScaledVector(impulse, a.inverseMass);
-  b.position.addScaledVector(impulse, -b.inverseMass);
-  rotateBy(
-    a.rotation,
-    applyInverseInertia(a, cross1.crossVectors(r1, impulse), temp),
-    1
   );
-  rotateBy(
-    b.rotation,
-    applyInverseInertia(b, cross2.crossVectors(r2, impulse), temp),
-    -1
-  );
-  return c;
+  scene.add(fan);
+  return fan;
 }
 
-const axisA = new Vector3();
-const axisB = new Vector3();
-const correction = new Vector3();
-
-/** 角度の補正：回転ベクトル delta（向きと大きさ）だけ、2 つの物体の向きを近づける。 */
-function solveAngular(a: Body, b: Body, delta: Vector3) {
-  const angle = delta.length();
-  if (angle < 1e-9) {
-    return;
+function describe(params: DemoParams) {
+  if (Number(params["substeps"]) <= 3) {
+    return "分割が少ないと、関節を直しきれずにずれが残り、輪と輪が離れて鎖が伸びる。分割を増やすと、ずれは小さくなる。";
   }
-  n.copy(delta).divideScalar(angle);
-  const w1 = n.dot(applyInverseInertia(a, n, temp));
-  const w2 = n.dot(applyInverseInertia(b, n, temp));
-  correction.copy(n).multiplyScalar(angle / (w1 + w2));
-  rotateBy(a.rotation, applyInverseInertia(a, correction, temp), 1);
-  rotateBy(b.rotation, applyInverseInertia(b, correction, temp), -1);
+  if (params["chain"] === "hinge") {
+    return "蝶番の関節は、点を重ねる拘束に加えて、回転軸（青緑）をそろえる。鎖は 1 つの平面の中だけで曲がるようになる。";
+  }
+  if (params["limit"] !== true) {
+    return "角度の制限を外すと、看板は勢いのまま真横を超えて回る。制限は、角度が範囲を超えたときだけ働く拘束になる。";
+  }
+  return "関節は、2 つの物体の決まった点を重ねる拘束。離れた分を、重さと回しにくさに応じて両方の物体に分け、位置と向きを直す。";
 }
 
-const refA = new Vector3();
-const refB = new Vector3();
-const limited = new Vector3();
+/** あと rise だけ上がりきる速さ。いまの勢いのほうが大きければ、それを保つ。 */
+const climbSpeed = (speed: number, rise: number) =>
+  Math.max(speed, Math.sqrt(2 * GRAVITY * Math.max(0, rise)));
 
-function solveHinge(joint: Joint, useLimit: boolean) {
-  if (!joint.axis) {
-    return;
-  }
-  const { a, b } = joint;
-  // 1. 蝶番の軸をそろえる
-  axisA.copy(joint.axis).applyQuaternion(a.rotation);
-  axisB.copy(joint.axis).applyQuaternion(b.rotation);
-  solveAngular(a, b, correction.crossVectors(axisA, axisB).clone());
-  // 2. 角度の制限：軸まわりの角度が範囲を超えたら、範囲の端まで戻す
-  if (!useLimit || joint.limit === null) {
-    return;
-  }
-  axisA.copy(joint.axis).applyQuaternion(a.rotation);
-  refA.copy(joint.referenceA).applyQuaternion(a.rotation);
-  refB.copy(joint.referenceB).applyQuaternion(b.rotation);
-  const angle = Math.atan2(
-    temp.crossVectors(refA, refB).dot(axisA),
-    refA.dot(refB)
-  );
-  if (Math.abs(angle) <= joint.limit) {
-    return;
-  }
-  const target = Math.sign(angle) * joint.limit;
-  limited.copy(refA).applyAxisAngle(axisA, target);
-  solveAngular(a, b, correction.crossVectors(limited, refB).clone());
-}
+/** つなぎ目の位置を合わせて、止まった状態の物体を置く。 */
+const placeBelow = (joint: Joint, at: Vector3, rotation: Quaternion) => {
+  const { b } = joint;
+  b.rotation.copy(rotation);
+  b.position
+    .copy(joint.localB)
+    .applyQuaternion(rotation)
+    .multiplyScalar(-1)
+    .add(at);
+  b.velocity.set(0, 0, 0);
+  b.angular.set(0, 0, 0);
+};
 
 export const demo: DemoModule = {
-  alt: "剛体をジョイント（関節）でつなぎ、拘束ソルバーで動かすデモ。左は 8 本の棒を関節でつないだ鎖で、先に重いランタンが下がっている。右は蝶番で吊った看板で、揺れる角度に制限をかけられる。毎ステップ、各関節について「つないだ点同士が離れた分」だけ、両方の物体の位置と向きを、重さと回しにくさに応じて分けて直す。",
-  camera: { position: [0, 3.4, 10], target: [0, 2.5, 0] },
+  alt: "剛体を関節でつなぎ、拘束ソルバーで動かすデモ。腕木の左には、9 個の輪を関節でつないだ鎖とランタンが下がり、振り子のように揺れる。右には、蝶番で吊った木の看板が前後に揺れ、制限した角度の端で止まる。毎ステップ、つないだ点同士が離れた分だけ、両方の物体の位置と向きを直す。",
+  camera: { position: [4.5, 3.2, 7.3], target: [0.1, 2.35, 0], fov: 38 },
   controls: [
     { type: "button", key: "shake", label: "揺らす" },
     {
@@ -228,9 +234,10 @@ export const demo: DemoModule = {
       label: "鎖の関節",
       value: "ball",
       options: [
-        { value: "ball", label: "球関節（どの向きにも曲がる）" },
-        { value: "hinge", label: "蝶番（1 方向だけ曲がる）" },
+        { value: "ball", label: "球関節" },
+        { value: "hinge", label: "蝶番" },
       ],
+      hint: "球関節はどの向きにも曲がり、蝶番は 1 つの軸のまわりだけに曲がります。",
     },
     {
       type: "toggle",
@@ -246,277 +253,207 @@ export const demo: DemoModule = {
       max: 40,
       step: 1,
       value: 20,
-      hint: "少ないと関節が外れかけ、鎖が伸びて見えます。",
+      format: (value) => `${value} 分割`,
     },
     { type: "toggle", key: "show", label: "関節を表示", value: true },
   ],
   legend: [
-    { color: palette.amber, label: "関節（2 つの点を重ねる拘束）" },
-    { color: palette.cyan, label: "蝶番の軸" },
+    {
+      color: palette.amber,
+      label: "関節（2 つの点を重ねる）",
+      when: [{ key: "show", is: [true] }],
+    },
+    {
+      color: palette.cyan,
+      label: "蝶番の軸",
+      when: [{ key: "show", is: [true] }],
+    },
+    {
+      color: palette.coral,
+      label: "角度の制限",
+      when: [{ key: "limit", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
     const random = rng(6);
-    const world = staticBody();
-    const bodies: Body[] = [];
-    const joints: Joint[] = [];
+    const world = fixedBody();
+    addPost(context);
+    const fan = limitFan(context);
 
-    // 鎖
-    const linkSize = new Vector3(0.09, LINK_LENGTH, 0.09);
-    const linkMaterial = standard("#a9b3c4", {
-      metalness: 0.8,
-      roughness: 0.3,
-    });
-    const links: Body[] = [];
-    for (let i = 0; i < LINKS; i++) {
-      const mesh = new Mesh(
-        new BoxGeometry(linkSize.x, linkSize.y, linkSize.z),
-        linkMaterial
-      );
-      mesh.castShadow = true;
-      scene.add(mesh);
-      const body = boxBody(linkSize, 0.4, mesh);
-      links.push(body);
-      bodies.push(body);
-    }
-    const lanternSize = new Vector3(0.4, 0.5, 0.4);
-    const lantern = boxBody(
-      lanternSize,
-      3,
-      new Mesh(
-        new BoxGeometry(lanternSize.x, lanternSize.y, lanternSize.z),
-        standard("#ffcf6b", { emissive: 0.9 })
-      )
-    );
-    if (lantern.mesh) {
-      lantern.mesh.castShadow = true;
-      scene.add(lantern.mesh);
-    }
-    bodies.push(lantern);
+    // 鎖：輪を順につなぎ、先にランタンを下げる
+    const metal = standard("#b4bdcc", { metalness: 0.85, roughness: 0.3 });
+    const linkShape = context.track(linkGeometry());
     const half = LINK_LENGTH / 2;
-    const zAxis = new Vector3(0, 0, 1);
-    const chainJoints: Joint[] = [
-      makeJoint(
-        world,
-        links[0] ?? world,
-        CHAIN_ANCHOR.clone(),
-        new Vector3(0, half, 0),
-        zAxis,
-        null
-      ),
-    ];
-    for (let i = 0; i < LINKS - 1; i++) {
-      chainJoints.push(
-        makeJoint(
-          links[i] ?? world,
-          links[i + 1] ?? world,
-          new Vector3(0, -half, 0),
-          new Vector3(0, half, 0),
-          zAxis,
-          null
-        )
-      );
-    }
-    chainJoints.push(
-      makeJoint(
-        links[LINKS - 1] ?? world,
-        lantern,
-        new Vector3(0, -half, 0),
-        new Vector3(0, lanternSize.y / 2, 0),
-        zAxis,
-        null
-      )
-    );
-    joints.push(...chainJoints);
+    const views: { body: RigidBody; object: Group }[] = [];
+    const links = Array.from({ length: LINKS }, (_, index) => {
+      const body = boxBody(new Vector3(0.12, LINK_LENGTH, 0.12), 0.35);
+      const object = new Group();
+      const ring = new Mesh(linkShape, metal);
+      ring.castShadow = true;
+      ring.rotation.y = index % 2 === 0 ? 0 : Math.PI / 2;
+      object.add(ring);
+      views.push({ body, object });
+      return body;
+    });
+    const lantern = boxBody(LANTERN, 3);
+    views.push({ body: lantern, object: lanternMesh() });
+    const chain = [...links, lantern];
+    const chainJoints: Joint[] = chain.map((body, index) => {
+      const above = chain[index - 1];
+      return {
+        a: above ?? world,
+        b: body,
+        localA: above ? new Vector3(0, -half, 0) : CHAIN_ANCHOR.clone(),
+        localB: new Vector3(0, body === lantern ? LANTERN.y / 2 : half, 0),
+        axis: null,
+        limit: null,
+      };
+    });
 
-    // 看板（上の辺の中央を蝶番で吊る）
-    const signMesh = new Mesh(
-      new BoxGeometry(SIGN_SIZE.x, SIGN_SIZE.y, SIGN_SIZE.z),
-      standard("#b9794a", { roughness: 0.7 })
-    );
-    signMesh.castShadow = true;
-    scene.add(signMesh);
-    const sign = boxBody(SIGN_SIZE, 2, signMesh);
-    bodies.push(sign);
-    const signJoint = makeJoint(
-      world,
-      sign,
-      SIGN_ANCHOR.clone(),
-      new Vector3(0, SIGN_SIZE.y / 2, 0),
-      new Vector3(1, 0, 0),
-      (35 * Math.PI) / 180
-    );
-    joints.push(signJoint);
-    const gallows = [
-      { size: [0.12, 4.2, 0.12], position: [2.95, 2.1, 0] },
-      { size: [1.2, 0.12, 0.12], position: [2.45, 3.66, 0] },
-    ] as const;
-    for (const part of gallows) {
-      const [sx, sy, sz] = part.size;
-      const [px, py, pz] = part.position;
-      const mesh = new Mesh(new BoxGeometry(sx, sy, sz), standard("#5d4a38"));
-      mesh.position.set(px, py, pz);
-      mesh.castShadow = true;
-      scene.add(mesh);
+    // 看板：上の辺を蝶番で吊る
+    const sign = boxBody(SIGN, 2.4);
+    const board = new Group();
+    const face = standard("#ffffff", { roughness: 0.75 });
+    face.map = context.track(signTexture());
+    const edge = standard("#7d5532", { roughness: 0.85 });
+    const plank = new Mesh(new BoxGeometry(SIGN.x, SIGN.y, SIGN.z), [
+      edge,
+      edge,
+      edge,
+      edge,
+      face,
+      face,
+    ]);
+    plank.castShadow = true;
+    board.add(plank);
+    for (const side of [-1, 1]) {
+      const eye = new Mesh(new TorusGeometry(0.055, 0.016, 8, 18), metal);
+      eye.rotation.y = Math.PI / 2;
+      eye.position.set((side * SIGN.x) / 3, SIGN.y / 2 + 0.03, 0);
+      board.add(eye);
     }
-    const hook = new Mesh(
-      new CylinderGeometry(0.03, 0.03, 0.3, 8),
-      standard("#9aa4b5", { metalness: 0.8 })
-    );
-    hook.position.copy(CHAIN_ANCHOR).setY(CHAIN_ANCHOR.y + 0.15);
-    const beam = new Mesh(new BoxGeometry(1.4, 0.14, 0.3), standard("#4a5568"));
-    beam.position.copy(CHAIN_ANCHOR).setY(CHAIN_ANCHOR.y + 0.35);
-    scene.add(hook, beam);
+    views.push({ body: sign, object: board });
+    const signJoint: Joint = {
+      a: world,
+      b: sign,
+      localA: SIGN_ANCHOR.clone(),
+      localB: new Vector3(0, SIGN_ARM, 0),
+      axis: xAxis,
+      limit: SIGN_LIMIT,
+    };
+    for (const { object } of views) {
+      scene.add(object);
+    }
 
-    const jointDots = new InstancedMesh(
-      new SphereGeometry(0.06, 12, 8),
-      standard(palette.amber, { emissive: 1 }),
+    const bodies = [...chain, sign];
+    const joints = [...chainJoints, signJoint];
+    const dots = new InstancedMesh(
+      new SphereGeometry(0.05, 14, 10),
+      standard(palette.amber, { emissive: 0.9 }),
       joints.length
     );
-    scene.add(jointDots);
-    const axisLines = segments([], palette.cyan, { width: 2 });
-    scene.add(axisLines);
+    dots.material.depthTest = false;
+    dots.material.transparent = true;
+    dots.renderOrder = 10;
+    dots.frustumCulled = false;
+    const axisLines = segments([], palette.cyan, { width: 2.6 });
+    scene.add(dots, axisLines);
 
-    const reset = () => {
-      // 鎖は横に持ち上げた状態から、看板は大きく傾けた状態から始める
-      for (const [i, link] of links.entries()) {
-        link.position.set(
-          CHAIN_ANCHOR.x + half + i * LINK_LENGTH,
-          CHAIN_ANCHOR.y,
-          0
-        );
-        link.rotation.setFromAxisAngle(zAxis, Math.PI / 2);
-        link.velocity.set(0, 0, 0);
-        link.angular.set(0, 0, 0);
-      }
-      lantern.position.set(
-        CHAIN_ANCHOR.x + LINKS * LINK_LENGTH + lanternSize.y / 2,
-        CHAIN_ANCHOR.y,
-        0
-      );
-      lantern.rotation.setFromAxisAngle(zAxis, Math.PI / 2);
-      lantern.velocity.set(0, 0, 0.8);
-      lantern.angular.set(0, 0, 0);
-      sign.rotation.setFromAxisAngle(new Vector3(1, 0, 0), 1.2);
-      sign.position
-        .copy(SIGN_ANCHOR)
-        .sub(new Vector3(0, SIGN_SIZE.y / 2, 0).applyQuaternion(sign.rotation));
-      sign.velocity.set(0, 0, 0);
-      sign.angular.set(0, 0, 0);
-    };
-    reset();
+    // 鎖はまっすぐ伸ばして斜めに持ち上げ、看板は傾けて、手を放す
+    const at = CHAIN_ANCHOR.clone();
+    const tilt = new Quaternion().setFromAxisAngle(zAxis, CHAIN_START);
+    for (const joint of chainJoints) {
+      placeBelow(joint, at, tilt);
+      at.add(new Vector3(0, -LINK_LENGTH, 0).applyQuaternion(tilt));
+    }
+    lantern.velocity.set(0, 0, 0.9);
+    placeBelow(
+      signJoint,
+      SIGN_ANCHOR,
+      new Quaternion().setFromAxisAngle(xAxis, SIGN_START)
+    );
 
+    const run = fixedStep(FRAME, 4);
     const matrix = new Matrix4();
-    const deltaRotation = new Quaternion();
-    return {
-      action(key) {
-        if (key === "shake") {
-          for (const body of bodies) {
-            body.velocity.add(
-              new Vector3(
-                (random() - 0.5) * 3,
-                random() * 2,
-                (random() - 0.5) * 3
-              )
-            );
-          }
-          sign.angular.x += (random() - 0.5) * 12;
+    const point = new Vector3();
+    const drawJoints = () => {
+      const lines: Vector3[] = [];
+      for (const [index, joint] of joints.entries()) {
+        point
+          .copy(joint.localA)
+          .applyQuaternion(joint.a.rotation)
+          .add(joint.a.position);
+        dots.setMatrixAt(
+          index,
+          matrix.makeTranslation(point.x, point.y, point.z)
+        );
+        if (joint.axis) {
+          const reach = joint.axis
+            .clone()
+            .applyQuaternion(joint.a.rotation)
+            .multiplyScalar(joint === signJoint ? SIGN.x / 2 + 0.1 : 0.2);
+          lines.push(point.clone().sub(reach), point.clone().add(reach));
         }
+      }
+      dots.instanceMatrix.needsUpdate = true;
+      axisLines.setPoints(lines);
+    };
+
+    return {
+      action() {
+        // 続けて押しても勢いが積み重ならないよう、決めた高さまでの残りの分だけの速さにする
+        const lifted = lantern.position.y - LANTERN_LOWEST;
+        const speed = climbSpeed(
+          lantern.velocity.length(),
+          LANTERN_RISE - lifted
+        );
+        lantern.velocity
+          .set(random() < 0.5 ? -1 : 1, 0, random() - 0.5)
+          .setLength(speed);
+        const rise =
+          SIGN_ARM * (Math.cos(hingeAngle(signJoint)) - Math.cos(SIGN_SWING));
+        const spin =
+          climbSpeed(sign.angular.length() * SIGN_GYRATION, rise) /
+          SIGN_GYRATION;
+        sign.angular.set(sign.angular.x < 0 ? -spin : spin, 0, 0);
+        // 重心も、蝶番のまわりの回転に合わせて動かす
+        sign.velocity
+          .copy(sign.angular)
+          .cross(point.subVectors(sign.position, SIGN_ANCHOR));
       },
       update({ dt }) {
         const hinge = params["chain"] === "hinge";
         for (const joint of chainJoints) {
           joint.axis = hinge ? zAxis : null;
         }
-        const useLimit = params["limit"] === true;
+        signJoint.limit = params["limit"] === true ? SIGN_LIMIT : null;
         const substeps = Number(params["substeps"]);
-        let error = 0;
-        if (dt > 0) {
-          const h = dt / substeps;
-          error = simulateJointSubsteps(substeps, h, error, useLimit);
-        }
-        for (const body of bodies) {
-          body.mesh?.position.copy(body.position);
-          body.mesh?.quaternion.copy(body.rotation);
+        run(dt, () => {
+          for (let count = 0; count < substeps; count++) {
+            stepJoints(bodies, joints, FRAME / substeps, DAMPING);
+          }
+        });
+        for (const { body, object } of views) {
+          object.position.copy(body.position);
+          object.quaternion.copy(body.rotation);
         }
         const show = params["show"] === true;
-        jointDots.visible = show;
+        dots.visible = show;
         axisLines.visible = show;
-        if (show) {
-          const axisPoints: Vector3[] = [];
-          for (const [i, joint] of joints.entries()) {
-            p1.copy(joint.localA)
-              .applyQuaternion(joint.a.rotation)
-              .add(joint.a.position);
-            matrix.makeTranslation(p1.x, p1.y, p1.z);
-            jointDots.setMatrixAt(i, matrix);
-            if (joint.axis) {
-              axisA
-                .copy(joint.axis)
-                .applyQuaternion(joint.a.rotation)
-                .multiplyScalar(0.3);
-              axisPoints.push(p1.clone().sub(axisA), p1.clone().add(axisA));
-            }
-          }
-          jointDots.instanceMatrix.needsUpdate = true;
-          axisLines.setPoints(axisPoints);
-        }
-        refA.set(0, -1, 0);
-        refB.set(0, -1, 0).applyQuaternion(sign.rotation);
-        const signAngle =
-          (Math.atan2(temp.crossVectors(refA, refB).x, refA.dot(refB)) * 180) /
-          Math.PI;
-        context.readout("関節のずれ", `${(error * 1000).toFixed(1)} mm`);
-        context.readout("看板の角度", `${signAngle.toFixed(0)}°`);
-        context.caption(
-          hinge
-            ? "蝶番の関節は、つないだ点を重ねる拘束に加えて、2 つの物体の軸をそろえる拘束を持つ。鎖は 1 つの平面の中でしか曲がらなくなる。"
-            : "各関節は「2 つの物体の決まった点を重ねる」拘束。離れた分を、重さと回しにくさ（慣性）に応じて両方の物体に分けて直す。看板の蝶番は、軸をそろえる拘束と、角度の範囲を守る拘束も持つ。"
+        fan.visible = signJoint.limit !== null;
+        drawJoints();
+        const farthest = Math.max(...joints.map(jointGap));
+        context.readout(
+          "関節のずれ（最大）",
+          `${(farthest * 1000).toFixed(1)} mm`
         );
+        context.readout(
+          "看板の角度",
+          `${Math.round(hingeAngle(signJoint) * DEGREES)}°`
+        );
+        context.caption(describe(params));
       },
     };
-
-    function simulateJointSubsteps(
-      substeps: number,
-      h: number,
-      initialError: number,
-      useLimit: boolean
-    ) {
-      let error = initialError;
-
-      for (let s = 0; s < substeps; s++) {
-        // 1. 拘束を無視して、速度で位置と向きを進める
-        for (const body of bodies) {
-          body.previousPosition.copy(body.position);
-          body.previousRotation.copy(body.rotation);
-          body.velocity.y -= GRAVITY * h;
-          body.velocity.multiplyScalar(0.9995);
-          body.position.addScaledVector(body.velocity, h);
-          rotateBy(body.rotation, body.angular, h);
-        }
-        // 2. 各関節の拘束を満たすよう、位置と向きを直す
-        error = 0;
-        for (const joint of joints) {
-          solveHinge(joint, useLimit);
-          error = Math.max(error, solvePositional(joint));
-        }
-        // 3. 直した結果から速度と角速度を求め直す
-        for (const body of bodies) {
-          body.velocity
-            .subVectors(body.position, body.previousPosition)
-            .divideScalar(h);
-          deltaRotation
-            .copy(body.previousRotation)
-            .invert()
-            .premultiply(body.rotation);
-          const sign_ = deltaRotation.w >= 0 ? 1 : -1;
-          body.angular
-            .set(deltaRotation.x, deltaRotation.y, deltaRotation.z)
-            .multiplyScalar((2 * sign_) / h);
-          body.angular.multiplyScalar(0.998);
-        }
-      }
-      return error;
-    }
   },
 };

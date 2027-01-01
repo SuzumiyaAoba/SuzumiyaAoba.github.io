@@ -17,8 +17,14 @@ export function circumcircle(a: Point2, b: Point2, c: Point2): Circle {
   return { x, y, r: Math.hypot(a.x - x, a.y - y) };
 }
 
+/**
+ * 全体を囲む三角形の大きさ（点の広がりの何倍か）。
+ * 小さいと、その頂点が外周の近くの外接円に入り、外周の三角形が欠ける。
+ */
+const SUPER_SCALE = 1000;
+
 /** 1 点を追加したときの様子（アニメーション用）。 */
-type InsertStep = {
+export type InsertStep = {
   point: number;
   /** 外接円の中に新しい点が入ってしまった三角形（取り除く）。 */
   bad: Triangle[];
@@ -44,7 +50,7 @@ export function delaunaySteps(points: readonly Point2[]) {
     maxX = Math.max(maxX, point.x);
     maxY = Math.max(maxY, point.y);
   }
-  const size = Math.max(maxX - minX, maxY - minY, 1) * 20;
+  const size = Math.max(maxX - minX, maxY - minY, 1) * SUPER_SCALE;
   const cx = (minX + maxX) / 2;
   const cy = (minY + maxY) / 2;
   const all: Point2[] = [
@@ -216,4 +222,138 @@ export function minimumAngle(
     }
   }
   return smallest;
+}
+
+/** 三角形 pqr の面積の 2 倍。p → q → r が反時計回りなら正。 */
+const turn = (p: Point2, q: Point2, r: Point2) =>
+  (q.x - p.x) * (r.y - p.y) - (q.y - p.y) * (r.x - p.x);
+
+/**
+ * 折れ線の右の端から、新しい点 index に見える辺を順に外して三角形にし、最後に点をつなぐ。
+ * side は、外周の下側の折れ線なら 1、上側なら -1。
+ */
+function joinToChain(
+  at: (index: number) => Point2,
+  chain: number[],
+  side: number,
+  index: number
+): Triangle[] {
+  const made: Triangle[] = [];
+  for (;;) {
+    const a = chain.at(-2);
+    const b = chain.at(-1);
+    if (a === undefined || b === undefined) {
+      break;
+    }
+    // side が 1 の下側の折れ線は、右へ曲がる角の辺が、新しい点から見える
+    if (turn(at(a), at(b), at(index)) * side >= 0) {
+      break;
+    }
+    made.push(side > 0 ? [a, index, b] : [a, b, index]);
+    chain.pop();
+  }
+  chain.push(index);
+  return made;
+}
+
+/**
+ * 点を左から順に加え、そこから見える外周の辺とつなぐだけの三角形分割（比較用）。
+ * 外周を上側と下側の折れ線で持ち、新しい点から見える辺を、右の端から順に三角形にして外す。
+ */
+export function sweepTriangulation(points: readonly Point2[]): Triangle[] {
+  const at = (index: number): Point2 => points[index] ?? { x: 0, y: 0 };
+  const order = [...points.keys()].toSorted(
+    (a, b) => at(a).x - at(b).x || at(a).y - at(b).y
+  );
+  const triangles: Triangle[] = [];
+  const chains = [
+    { side: 1, chain: [] as number[] },
+    { side: -1, chain: [] as number[] },
+  ];
+  for (const index of order) {
+    for (const { side, chain } of chains) {
+      triangles.push(...joinToChain(at, chain, side, index));
+    }
+  }
+  return triangles;
+}
+
+/** 反時計回りの三角形 abc の外接円に、p が入っているほど大きな正の値。 */
+function insideCircle(a: Point2, b: Point2, c: Point2, p: Point2) {
+  const ax = a.x - p.x;
+  const ay = a.y - p.y;
+  const bx = b.x - p.x;
+  const by = b.y - p.y;
+  const cx = c.x - p.x;
+  const cy = c.y - p.y;
+  return (
+    (ax * ax + ay * ay) * (bx * cy - cx * by) -
+    (bx * bx + by * by) * (ax * cy - cx * ay) +
+    (cx * cx + cy * cy) * (ax * by - bx * ay)
+  );
+}
+
+/**
+ * 隣り合う 2 つの三角形の一方の外接円に、もう一方の頂点が入っている辺を 1 本探し、
+ * 四角形のもう一方の対角線へつなぎ替える。条件を破っている度合いがいちばん大きい辺を選ぶ。
+ * なければ null（ドロネー分割になっている）。三角形はすべて反時計回りで渡す。
+ */
+export function flipWorstEdge(
+  points: readonly Point2[],
+  triangles: readonly Triangle[]
+): { triangles: Triangle[]; edge: [number, number] } | null {
+  const at = (index: number): Point2 => points[index] ?? { x: 0, y: 0 };
+  // 向きつきの辺から、その辺を持つ三角形の番号と、向かいの頂点を引く
+  const owners = new Map<string, { index: number; apex: number }>();
+  for (const [index, [a, b, c]] of triangles.entries()) {
+    owners.set(`${a},${b}`, { index, apex: c });
+    owners.set(`${b},${c}`, { index, apex: a });
+    owners.set(`${c},${a}`, { index, apex: b });
+  }
+  let worst = 1e-7;
+  let found: { a: number; b: number; near: number; far: number } | null = null;
+  for (const [key, { apex }] of owners) {
+    const [a = 0, b = 0] = key.split(",").map(Number);
+    const other = owners.get(`${b},${a}`);
+    if (other && a < b) {
+      const amount = insideCircle(at(a), at(b), at(apex), at(other.apex));
+      if (amount > worst) {
+        worst = amount;
+        found = { a, b, near: apex, far: other.apex };
+      }
+    }
+  }
+  if (!found) {
+    return null;
+  }
+  const { a, b, near, far } = found;
+  const removed = new Set([
+    owners.get(`${a},${b}`)?.index,
+    owners.get(`${b},${a}`)?.index,
+  ]);
+  return {
+    triangles: [
+      ...triangles.filter((_, index) => !removed.has(index)),
+      [near, a, far],
+      [far, b, near],
+    ],
+    edge: [near, far],
+  };
+}
+
+/** 三角形ごとの、外接円の中に入っているほかの点の番号。 */
+export function crowdOf(points: readonly Point2[], triangle: Triangle) {
+  const [a, b, c] = triangle.map((index) => points[index] ?? { x: 0, y: 0 });
+  if (!a || !b || !c) {
+    return [];
+  }
+  const { x, y, r } = circumcircle(a, b, c);
+  return [...points.keys()].filter((index) => {
+    const point = points[index];
+    return (
+      point !== undefined &&
+      !triangle.includes(index) &&
+      Math.hypot(point.x - x, point.y - y) < r - 1e-6
+    );
+  });
 }

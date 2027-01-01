@@ -1,5 +1,6 @@
 import {
   BoxGeometry,
+  CanvasTexture,
   Color,
   CylinderGeometry,
   DepthTexture,
@@ -11,15 +12,17 @@ import {
   OrthographicCamera,
   PlaneGeometry,
   PointLight,
+  RepeatWrapping,
   Scene,
   SphereGeometry,
+  SRGBColorSpace,
   TorusGeometry,
   TorusKnotGeometry,
   Vector2,
   WebGLRenderTarget,
 } from "three";
 import type { Camera, Object3D, ShaderMaterial, WebGLRenderer } from "three";
-import { standard } from "./kit";
+import { rng, standard } from "./kit";
 import type { DemoContext } from "./types";
 
 /** 全画面の四角形に描くときの頂点シェーダー。 */
@@ -45,17 +48,29 @@ export function fullscreenPass(context: DemoContext, material: ShaderMaterial) {
   };
 }
 
-/** 画面サイズに追従するレンダーターゲット（scale で縮小解像度にできる）。 */
+/**
+ * 画面サイズに追従するレンダーターゲット（scale で縮小解像度にできる）。
+ * depth は 3D の場面を描く先に付ける。画素の粗い画面では輪郭が目立つので、
+ * antialias を false にしないかぎり MSAA も掛ける。
+ */
 export function screenTarget(
   context: DemoContext,
-  options: { scale?: number; depth?: boolean; float?: boolean } = {}
+  options: {
+    scale?: number;
+    depth?: boolean;
+    float?: boolean;
+    antialias?: boolean;
+  } = {}
 ) {
+  const multisample =
+    options.depth === true &&
+    options.antialias !== false &&
+    context.renderer.getPixelRatio() < 2;
   const target = context.track(
-    new WebGLRenderTarget(
-      1,
-      1,
-      options.float === false ? {} : { type: HalfFloatType }
-    )
+    new WebGLRenderTarget(1, 1, {
+      samples: multisample ? 4 : 0,
+      ...(options.float === false ? {} : { type: HalfFloatType }),
+    })
   );
   if (options.depth) {
     target.depthTexture = new DepthTexture(1, 1);
@@ -72,8 +87,21 @@ export function screenTarget(
   return target;
 }
 
+/** 同じ場面を 2 回目以降に描くとき、影のマップを作り直さずに使い回す。 */
+export function withoutShadowUpdate(
+  renderer: WebGLRenderer,
+  render: () => void
+) {
+  const { autoUpdate } = renderer.shadowMap;
+  renderer.shadowMap.autoUpdate = false;
+  render();
+  renderer.shadowMap.autoUpdate = autoUpdate;
+}
+
 const normalMaterial = new MeshNormalMaterial();
 const clearColor = new Color();
+/** 何も描かれない所の法線。カメラに正面から向いた (0, 0, 1) を、色の範囲 0〜1 に直した値。 */
+const facing = new Color().setRGB(0.5, 0.5, 1);
 
 /** ビュー空間の法線を描く（SSAO、輪郭検出、SSR 用）。 */
 export function renderNormals(
@@ -88,9 +116,9 @@ export function renderNormals(
   scene.background = null;
   scene.overrideMaterial = normalMaterial;
   renderer.setRenderTarget(target);
-  renderer.setClearColor("#8080ff", 1);
+  renderer.setClearColor(facing, 1);
   renderer.clear();
-  renderer.render(scene, camera);
+  withoutShadowUpdate(renderer, () => renderer.render(scene, camera));
   scene.overrideMaterial = null;
   scene.background = background;
   renderer.setClearColor(clearColor, clearAlpha);
@@ -104,17 +132,54 @@ const neon = (color: string, strength: number) =>
     roughness: 0.4,
   });
 
+const FLOOR_SIZE = 40;
+const PAVING_TILES = 4;
+
+/** 1 m 角の石畳。4×4 枚ぶんを描き、一辺 size（m）の床に繰り返して使う。 */
+export function pavingTexture(size = FLOOR_SIZE) {
+  const tile = 128;
+  const canvas = document.createElement("canvas");
+  canvas.width = PAVING_TILES * tile;
+  canvas.height = PAVING_TILES * tile;
+  const brush = canvas.getContext("2d");
+  if (brush) {
+    const random = rng(11);
+    brush.fillStyle = "#6f6f6f";
+    brush.fillRect(0, 0, canvas.width, canvas.height);
+    for (let index = 0; index < PAVING_TILES ** 2; index++) {
+      const tone = Math.round(212 + random() * 43);
+      brush.fillStyle = `rgb(${tone} ${tone} ${tone})`;
+      brush.fillRect(
+        (index % PAVING_TILES) * tile + 2,
+        Math.floor(index / PAVING_TILES) * tile + 2,
+        tile - 4,
+        tile - 4
+      );
+    }
+  }
+  const texture = new CanvasTexture(canvas);
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.repeat.set(size / PAVING_TILES, size / PAVING_TILES);
+  texture.anisotropy = 8;
+  texture.colorSpace = SRGBColorSpace;
+  return texture;
+}
+
 /**
  * ポストプロセスの効果を見せるための夜の広場。
  * 光る看板（ブルーム用）、金属の像、並んだ柱（奥行き）、回るドローン（動き）を含む。
+ * 床も自前で持つので、デモ側は studio.floor を false にする。
  */
 export function showcaseScene(context: DemoContext) {
   const { scene } = context;
   const root = new Group();
   scene.add(root);
+  const floorMaterial = standard("#2d2e32", { roughness: 0.62, metalness: 0 });
+  floorMaterial.map = context.track(pavingTexture());
   const floor = new Mesh(
-    new PlaneGeometry(40, 40),
-    standard("#26272b", { roughness: 0.62, metalness: 0 })
+    new PlaneGeometry(FLOOR_SIZE, FLOOR_SIZE),
+    floorMaterial
   );
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
@@ -204,9 +269,10 @@ export function showcaseScene(context: DemoContext) {
   const lamp = new PointLight("#ffd29a", 12, 12, 1.6);
   lamp.position.set(0, 3.5, 1);
   root.add(lamp);
-  const update = (time: number, speed = 1) => {
+  /** droneTime を別に渡すと、像の回転を変えずにドローンの速さだけを変えられる。 */
+  const update = (time: number, droneTime = time) => {
     statue.rotation.y = time * 0.4;
-    const angle = time * 1.6 * speed;
+    const angle = droneTime * 1.6;
     drone.position.set(
       Math.cos(angle) * 2.6,
       1.6 + Math.sin(angle * 2) * 0.3,
@@ -215,10 +281,10 @@ export function showcaseScene(context: DemoContext) {
   };
   return { root, update, drone, statue, neonMaterials, floor } satisfies {
     root: Object3D;
-    update: (time: number, speed?: number) => void;
+    update: (time: number, droneTime?: number) => void;
     drone: Object3D;
     statue: Object3D;
     neonMaterials: MeshStandardMaterial[];
-    floor: Mesh;
+    floor: Mesh<PlaneGeometry, MeshStandardMaterial>;
   };
 }

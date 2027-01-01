@@ -1,10 +1,11 @@
 import {
-  AdditiveBlending,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  CustomBlending,
   DoubleSide,
   Group,
+  MaxEquation,
   Mesh,
   ShaderMaterial,
   Vector3,
@@ -14,7 +15,13 @@ import type { DemoModule } from "../../types";
 
 const MAX_SAMPLES = 64;
 const SUBDIVISIONS = 4;
-const MAX_VERTICES = MAX_SAMPLES * SUBDIVISIONS * 2;
+/** 補間した列の最大の数。記録の間を分けた分に、今の刃の位置を足す。 */
+const MAX_ROWS = MAX_SAMPLES * SUBDIVISIONS + 1;
+const MAX_VERTICES = MAX_ROWS * 2;
+/** 記録した点と、今の刃の位置。それぞれ根元と先端の 2 点ずつ。 */
+const MAX_POINTS = (MAX_SAMPLES + 1) * 2;
+const BLADE_LENGTH = 1.7;
+const BLADE_BASE = 0.25;
 const SAMPLE_RATE = 30;
 
 /** カトマル・ロム補間（一様）。 */
@@ -48,7 +55,7 @@ function catmull(
 }
 
 export const demo: DemoModule = {
-  alt: "剣を振ると刃の軌跡に光の帯が残るデモ。刃の根元と先端の位置を毎フレーム記録し、隣り合う記録を三角形の帯でつないで剣閃を描く。記録点だけを表示したり、記録の間を曲線で補間したりして仕組みを確認できる。",
+  alt: "剣を振ると刃の軌跡に光の帯が残るデモ。刃の根元と先端の位置を一定の間隔で記録し、隣り合う記録を三角形の帯でつないで剣閃を描く。記録点だけを表示したり、記録の間を曲線で補間したりして仕組みを確認できる。",
   camera: { position: [0.4, 1.8, 6.2], target: [0, 1.4, 0] },
   bloom: { strength: 0.8, radius: 0.45, threshold: 0.6 },
   studio: { background: "#06080e" },
@@ -90,8 +97,19 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.cyan, label: "剣閃のリボン" },
-    { color: palette.amber, label: "記録した刃の根元と先端" },
+    {
+      color: palette.sky,
+      label: "剣閃のリボン",
+      when: [{ key: "mode", is: ["ribbon"] }],
+    },
+    {
+      color: palette.amber,
+      label: "記録した刃の根元と先端",
+      when: [
+        { key: "mode", is: ["points"] },
+        { key: "smooth", is: [false] },
+      ],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
@@ -99,10 +117,11 @@ export const demo: DemoModule = {
     pivot.position.set(0, 1.4, 0);
     const sword = new Group();
     const blade = new Mesh(
-      new BoxGeometry(0.07, 1.7, 0.02),
-      standard("#dfe6f0", { metalness: 0.9, roughness: 0.15 })
+      new BoxGeometry(0.07, BLADE_LENGTH, 0.02),
+      // 磨いた金属にすると、照明を映した瞬間に刃が帯より明るく光ってしまう
+      standard("#b9c3d1", { metalness: 0.5, roughness: 0.55 })
     );
-    blade.position.y = 1.1;
+    blade.position.y = BLADE_BASE + BLADE_LENGTH / 2;
     const guard = new Mesh(
       new BoxGeometry(0.36, 0.06, 0.08),
       standard(palette.amber, { metalness: 0.7, roughness: 0.3 })
@@ -125,7 +144,7 @@ export const demo: DemoModule = {
     geometry.setAttribute("position", new BufferAttribute(positions, 3));
     geometry.setAttribute("aTrail", new BufferAttribute(params2, 2));
     const indices: number[] = [];
-    for (let segment = 0; segment < MAX_VERTICES / 2 - 1; segment++) {
+    for (let segment = 0; segment < MAX_ROWS - 1; segment++) {
       const a = segment * 2;
       indices.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
     }
@@ -153,13 +172,15 @@ export const demo: DemoModule = {
         `,
         transparent: true,
         depthWrite: false,
-        blending: AdditiveBlending,
+        // 往復した帯が重なっても白く飛ばないように、足さずに明るいほうを採る
+        blending: CustomBlending,
+        blendEquation: MaxEquation,
         side: DoubleSide,
       })
     );
     ribbon.frustumCulled = false;
     scene.add(ribbon);
-    const dots = pointCloud(MAX_SAMPLES * 2, { size: 5, color: palette.amber });
+    const dots = pointCloud(MAX_POINTS, { size: 5, color: palette.amber });
     scene.add(dots);
 
     const bases: Vector3[] = [];
@@ -181,8 +202,10 @@ export const demo: DemoModule = {
           Math.sin(phase) * 1.7
         );
         pivot.updateMatrixWorld(true);
-        base.set(0, 0.9, 0).applyMatrix4(sword.matrixWorld);
-        tip.set(0, 1.95, 0).applyMatrix4(sword.matrixWorld);
+        base.set(0, BLADE_BASE, 0).applyMatrix4(sword.matrixWorld);
+        tip
+          .set(0, BLADE_BASE + BLADE_LENGTH, 0)
+          .applyMatrix4(sword.matrixWorld);
 
         sampleTimer += dt;
         if (sampleTimer >= 1 / SAMPLE_RATE) {
@@ -210,8 +233,8 @@ export const demo: DemoModule = {
         if (last) {
           sampled.push(last);
         }
-        const count = Math.min(sampled.length, MAX_VERTICES / 2);
-        for (let index = 0; index < MAX_VERTICES / 2; index++) {
+        const count = Math.min(sampled.length, MAX_ROWS);
+        for (let index = 0; index < MAX_ROWS; index++) {
           const row = sampled[Math.min(index, count - 1)];
           const age = count > 1 ? Math.min(index, count - 1) / (count - 1) : 1;
           if (row) {
@@ -238,14 +261,14 @@ export const demo: DemoModule = {
         context.readout("帯の三角形", `${Math.max(0, count - 1) * 2} 個`);
         context.caption(
           pointsOnly
-            ? "毎フレーム記録しているのは、刃の根元と先端の 2 点だけ。これを古い順につなぐとリボンになる。"
+            ? "1 秒に 30 回記録しているのは、刃の根元と先端の 2 点だけ。これを古い順につなぐとリボンになる。"
             : "隣り合う記録の根元・先端の 4 点で 2 枚の三角形を作り、帯にする。古いほど透明にすると剣閃が尾を引く。"
         );
       },
     };
 
     function updateRibbonVertices(rows: [Vector3, Vector3][]) {
-      for (let index = 0; index < MAX_SAMPLES * 2; index++) {
+      for (let index = 0; index < MAX_POINTS; index++) {
         const row = rows[Math.floor(index / 2)];
         const source = row ? row[index % 2] : undefined;
         if (source) {

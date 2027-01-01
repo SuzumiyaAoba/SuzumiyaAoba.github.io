@@ -36,8 +36,17 @@ function elevation(x: number, z: number, settings: Settings) {
   return settings.ridged ? (value - 0.28) * 1.45 : value * 1.3 - 0.35;
 }
 
+function describe({ ridged, octaves }: Settings) {
+  if (!ridged) {
+    return "通常の fBm は山も谷も同じ丸さ。なだらかな丘陵には向くが、険しい山脈には見えない。";
+  }
+  return octaves === 1
+    ? "1 層だけだと、ノイズが 0 になる等高線がそのまま 1 本の尾根になる。"
+    : "1 − |ノイズ| を累乗すると、0 を横切る線が尖った尾根になる。前の層の値で次の層を弱めるので、谷は滑らかなまま。";
+}
+
 export const demo: DemoModule = {
-  alt: "山岳地形の比較デモ。通常のフラクタルノイズでは丸い丘が並ぶが、リッジノイズに切り替えると鋭い尾根が連なる山脈になり、尾根の線が強調表示される。",
+  alt: "山岳地形の比較デモ。通常のフラクタルノイズでは丸い丘が並ぶが、リッジノイズに切り替えると鋭い尾根が連なる山脈になる。黄色の線は x 方向に切った断面の形を示す。",
   camera: { position: [8, 6.4, 8.6], target: [0, 0.8, 0] },
   controls: [
     {
@@ -71,7 +80,13 @@ export const demo: DemoModule = {
     },
     { type: "toggle", key: "section", label: "断面を表示", value: true },
   ],
-  legend: [{ color: palette.amber, label: "x 方向の断面" }],
+  legend: [
+    {
+      color: palette.amber,
+      label: "x 方向の断面",
+      when: [{ key: "section", is: [true] }],
+    },
+  ],
   setup(context) {
     const { scene, params } = context;
     const terrain = gridTerrain({ width: SIZE, segments: 200 });
@@ -95,14 +110,12 @@ export const demo: DemoModule = {
         lastKey = key;
         const height = (x: number, z: number) =>
           Math.max(0, elevation(x, z, settings)) * HEIGHT;
-        terrain.update(height, (x, z, h, out) => {
-          const slope = Math.min(
-            1,
-            Math.hypot(height(x + 0.04, z) - h, height(x, z + 0.04) - h) /
-              0.04 /
-              4
+        terrain.update(height, (_x, _z, h, out, slope) => {
+          terrainColor(
+            h <= 0 ? 0.25 : 0.38 + (h / HEIGHT) * 0.62,
+            Math.min(1, slope / 4),
+            out
           );
-          terrainColor(h <= 0 ? 0.25 : 0.38 + (h / HEIGHT) * 0.62, slope, out);
         });
         const points: Vector3[] = [];
         for (let sample = 0; sample <= SAMPLES; sample++) {
@@ -110,11 +123,7 @@ export const demo: DemoModule = {
           points.push(new Vector3(x, height(x, 1.2) + 0.04, 1.2));
         }
         section.setPoints(points);
-        context.caption(
-          settings.ridged
-            ? "1 − |ノイズ| を累乗すると、ノイズが 0 を横切る線が細く尖った尾根になる。前の層の値で次の層を重み付けし、谷は滑らかに保つ。"
-            : "通常の fBm は山も谷も同じ丸さ。なだらかな丘陵には向くが、険しい山脈には見えない。"
-        );
+        context.caption(describe(settings));
       },
     };
   },

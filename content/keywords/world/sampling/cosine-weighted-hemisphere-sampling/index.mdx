@@ -4,67 +4,88 @@ related:
   - sampling/uniform-disk
   - post/ssao
   - lighting/image-based-lighting
+sources:
+  - title: "Physically Based Rendering: Sampling Multidimensional Functions"
+    by: "Matt Pharr, Wenzel Jakob, Greg Humphreys (2023)"
+    url: "https://pbr-book.org/4ed/Sampling_Algorithms/Sampling_Multidimensional_Functions"
+  - title: "Ray Tracing in One Weekend"
+    by: "Peter Shirley, Trevor David Black, Steve Hollasch"
+    url: "https://raytracing.github.io/books/RayTracingInOneWeekend.html"
 ---
 
 ## ひとことで
 
-面の法線の側にある半球の上で、**法線に近い方向ほど多く選ぶ**（確率が $\cos\theta$ に比例する）方向の選び方です。つや消しの面（拡散反射）に届く光の量は、光が来る方向と法線のなす角 $\theta$ の $\cos\theta$ に比例します。真上からの光はよく効き、真横からの光はほとんど効きません。だから光線を飛ばして明るさを見積もるときは、よく効く方向に多くの光線を使うと、同じ本数でもノイズが小さくなります。
+面の表側の半球の中から、**法線に近い向きほど多く選ぶ**方法です。選ぶ確率を $\cos\theta$（$\theta$ は法線からの角度）に比例させます。つや消しの面に届く光は、正面から来るほどよく効き、真横から来るとほとんど効きません。その効き方が、ちょうど $\cos\theta$ に比例します。よく効く向きに多くの光線を使うので、半球から一様に選ぶより、同じ本数でもノイズが小さくなります。
+
+## デモで試すこと
+
+1. 床の各点から同じ本数の光線を飛ばし、空に抜けた光線から床の明るさを求めています。左の部屋は半球に一様、右の部屋は余弦重みです。16 本の光線では、床の明るさの誤差が、左の 0.160 に対して右は 0.097 です。
+2. 黄色い点をつかんで動かすと、その点から飛ぶ光線が見えます。青い線が空に抜けた光線で、太いほど明るさによく効きます。左は太さがまちまちで、右はどれも同じです。
+3. 「壁と屋根」を消すと、右の床はまったくざらつかなくなります。どの光線も同じ重みなので、全部が空に抜ければ、何本でも正しい値になります。
+4. 「見るもの」を「選んだ向きを半球に打つ」にすると、点を真下の円盤へ写した様子も見えます。余弦重みの点は円盤の上に均等に散らばり、一様に選んだ点はふちに集まります。
 
 ## ゲームでの使いどころ
 
-- **アンビエントオクルージョン**：[SSAO](/keywords/graphics/post/ssao/) や焼き込みの AO で、周りの物体にどれだけ空が隠されているかを求める光線の向き。
-- **間接光（GI）・パストレーシング**：拡散反射の面で跳ね返る光線の向き。ライトマップの焼き込みや、リアルタイムのレイトレーシングでも使う。
-- **環境光の前計算**：[イメージベースドライティング](/keywords/graphics/lighting/image-based-lighting/)で、拡散反射用の環境マップ（放射照度マップ）を作るときの積分。
-- **ランダムな跳ね返り**：弾や粒子が面に当たって跳ね返る向きを、面の法線に寄せて自然に散らす。
+- **アンビエントオクルージョン（AO）**：周りの物に空がどれだけ隠されているかを、光線を飛ばして求める。画面の奥行きから近似する方法が [SSAO](/keywords/graphics/post/ssao/)。
+- **間接光**：ライトマップの焼き込みやパストレーシングで、つや消しの面から次へ飛ばす光線の向きに使う。
+- **環境光の前計算**：[イメージベースドライティング](/keywords/graphics/lighting/image-based-lighting/)で、つや消しの面に使う環境マップ（放射照度マップ）を作る。
+- **跳ね返りの向き**：壁に当たった火花や破片を、面の表側へ散らす。真横へ飛ぶ物が減り、面から離れる向きが多くなる。
 
 ## しくみ
 
-拡散反射の面に届く明るさは、半球の方向についての積分
+つや消しの面に届く光の量は、半球の向きについての積分です。
 
 $$
 E = \int_{\Omega} L(\omega)\, \cos\theta\ d\omega
 $$
 
-です。これを $N$ 本の光線で見積もるとき、確率密度 $p(\omega)$ で方向を選んだなら、$\frac{1}{N}\sum \frac{L(\omega_k)\cos\theta_k}{p(\omega_k)}$ が見積もりになります（[重要度サンプリング](/keywords/world/sampling/importance-sampling/)）。
+$N$ 本の光線で見積もるときは、確率密度 $p(\omega)$ で向きを選び、$L \cos\theta / p$ の平均を取ります（[重要度サンプリング](/keywords/world/sampling/importance-sampling/)）。
 
-- **一様に選ぶ**：$p = 1/(2\pi)$ なので、1 本の寄与は $2\pi\, L \cos\theta$。$\cos\theta$ が方向によって 0〜1 でばらつくので、それがそのままノイズになります。
-- **余弦重みで選ぶ**：$p = \cos\theta / \pi$ なので、1 本の寄与は $\pi L$ だけになり、$\cos\theta$ のばらつきが消えます。
+- **一様に選ぶ**：$p = 1/(2\pi)$ なので、1 本の寄与は $2\pi\, L \cos\theta$ です。空の明るさ $L$ がどこも同じでも、$\cos\theta$ が 0〜1 でばらつき、ノイズになります。
+- **余弦重みで選ぶ**：$p = \cos\theta / \pi$ なので、1 本の寄与は $\pi L$ です。$\cos\theta$ が消え、$L$ のばらつきだけが残ります。
 
-**マリーの方法**：余弦重みの方向は、単位円盤の上に[一様に点を打ち](/keywords/world/sampling/uniform-disk/)、それを真上の半球へ持ち上げるだけで作れます。
+法線から 60° より寝た向きは、効き方が正面の半分に満たない向きです。一様に選ぶと、光線の 50% をここに使います。余弦重みでは 25% です。
+
+### 円盤から持ち上げる
+
+余弦重みの向きは、単位円盤に[均等に打った点](/keywords/world/sampling/uniform-disk/)を、真上の半球へ持ち上げるだけで作れます（マリーの方法）。一様乱数 $u, v$ から、次のように求めます。
 
 $$
 (x, z) = \sqrt{u}\,(\cos 2\pi v,\ \sin 2\pi v), \qquad y = \sqrt{1 - u}
 $$
 
-円盤の上の小さな面積を半球へ持ち上げると、傾いた所ほど引き伸ばされる割合がちょうど $1/\cos\theta$ になるためです。
+円盤の小さな面積を半球へ持ち上げると、面が傾いた所ほど引き伸ばされ、面積は $1/\cos\theta$ 倍になります。円盤で均等だった点は、半球の上では $\cos\theta$ に比例した混み具合になります。
 
 ## 実装のポイント
 
 ```ts
+const UP = new Vector3(0, 1, 0);
+const rotation = new Quaternion();
+
 function cosineDirection(random: () => number, normal: Vector3, out: Vector3) {
   const u = random();
+  const radius = Math.sqrt(u);
   const phi = 2 * Math.PI * random();
-  const r = Math.sqrt(u);
-  out.set(r * Math.cos(phi), Math.sqrt(1 - u), r * Math.sin(phi));
-  return toWorld(out, normal); // 法線を y 軸とする座標系から回す
+  out.set(radius * Math.cos(phi), Math.sqrt(1 - u), radius * Math.sin(phi));
+  // y 軸を法線に重ねる回転をかける
+  return out.applyQuaternion(rotation.setFromUnitVectors(UP, normal));
 }
-// AO：見積もりは「空に抜けた光線の割合」そのもの
-const ao = rays.filter((dir) => !hitsScene(point, dir)).length / rays.length;
+
+// AO は、空に抜けた光線の割合になる
+let open = 0;
+for (let ray = 0; ray < rays; ray++) {
+  raycaster.set(origin, cosineDirection(random, normal, direction));
+  if (raycaster.intersectObjects(obstacles).length === 0) open += 1;
+}
+const ao = open / rays;
 ```
 
-- **法線に合わせて回す**：法線を y 軸とする局所座標で作り、法線と接線から作った基底でワールドへ回します。
-- **法線 + 球面の点**：法線に[球面一様](/keywords/world/sampling/uniform-sphere-sampling/)の単位ベクトルを足して正規化しても、余弦重みの方向になります（レイトレーシングの入門書でよく使われる簡単な方法）。
-- **層化と組み合わせる**：円盤の点を層化や[低食い違い列](/keywords/world/sampling/low-discrepancy-sequence/)で作り、同心写像で写すと、さらにノイズが減ります。
+- **球面の点を足す方法**：法線に、[球面から一様に選んだ](/keywords/world/sampling/uniform-sphere-sampling/)単位ベクトルを足し、長さを 1 にそろえても、余弦重みの向きになります。座標系を回さずに済みます。足した結果の長さがほぼ 0 のときは、法線をそのまま使います。
+- **均等な点と組み合わせる**：円盤の点を[層化](/keywords/world/sampling/stratified/)や[低食い違い列](/keywords/world/sampling/low-discrepancy-sequence/)で作り、同心写像で写してから持ち上げると、ノイズがさらに減ります。
+- **光線の出発点を浮かせる**：面の上から飛ばすと、計算の誤差で、自分の面に当たることがあります。出発点を法線の方向へ少しずらします。
 
 ## つまずきやすい点
 
-- **寄与の割り算を忘れる**：余弦重みで選んだのに、さらに $\cos\theta$ を掛けると、真上ばかり強く効く結果になります。選び方と寄与の式をそろえます。
-- **法線の反対側に出る**：数値誤差で、法線とほぼ直角の方向が面の中にもぐることがあります。光線の出発点を法線方向に少し浮かせます。
-- **光沢のある面には合わない**：鏡に近い反射では、明るさの効く方向が法線ではなく反射方向の近くに集まります。その場合は [GGX](/keywords/graphics/lighting/ggx/) の分布に合わせて選びます。
-
-## デモで試すこと
-
-1. 床の黄色い点から、半球の方向へ光線が飛びます。青は空に抜けた光線、赤は壁やひさしに当たった光線です。
-2. 「円盤から持ち上げる様子」を表示すると、床の円盤に打った点（黄色）から真上へ点線が伸び、その先が光線の向きになっているのがわかります。
-3. 右下のグラフは、16 本の光線で見積もった明るさの変化です。「一様」（赤）の方が「余弦重み」（緑）より大きく上下します。「壁とひさし」を消すと、余弦重みの見積もりはぶれずに正解の 1 にぴったり重なります。
-4. 「表示する光線の選び方」を「半球に一様」にすると、水平に近い、明るさにほとんど効かない方向にも多くの光線を使っていることがわかります。
+- **$\cos\theta$ を 2 回数える**：余弦重みで選んだら、寄与に $\cos\theta$ を掛けません。掛けると、寝た向きから来る光を軽く数えすぎ、結果が暗くなります。
+- **$\pi$ の扱い**：反射率 $\rho$ のつや消しの面が返す光は、届いた光の $\rho/\pi$ 倍です。余弦重みの寄与 $\pi L$ と打ち消し合い、1 本の寄与は $\rho L$ になります。どちらか一方だけに $\pi$ を残すと、明るさが 3 倍あまりずれます。
+- **空の明るさが偏っている**：打ち消せるのは $\cos\theta$ だけです。太陽のように狭くて明るい光は、[明るさに合わせた選び方](/keywords/world/sampling/importance-sampling/)と組み合わせます。光沢のある面では、反射の向きに光が集まるので、[GGX](/keywords/graphics/lighting/ggx/) の分布に合わせます。

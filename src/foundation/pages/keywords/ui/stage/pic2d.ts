@@ -1,639 +1,573 @@
 /**
- * 格子と粒子を組み合わせた 2 次元の流体（PIC / FLIP / APIC）。
- * Matthias Müller の「Ten Minute Physics」の FLIP 実装をもとに、APIC の受け渡しを加えたもの。
- * 速度は MAC 格子（u はセルの左辺、v は下辺）に置き、粒子と格子の間で毎ステップ受け渡す。
+ * 粒子と格子を組み合わせた 2 次元の流体（PIC / FLIP / APIC）。
+ * 速度はマスの辺に置く（u は左の辺、v は下の辺）。粒子の押し離しと圧力の解き方は、
+ * Matthias Müller の「Ten Minute Physics」の FLIP の回を参考にした。
  */
 
-const FLUID = 0;
-const AIR = 1;
-const SOLID = 2;
+const AIR = 0;
+const WATER = 1;
+const WALL = 2;
+const ROD = 3;
+
+/** 圧力を解くときの過緩和の係数。 */
+const OVER_RELAXATION = 1.9;
+/** 粒子の間隔は、この値の 2 倍（マスの大きさに対する比）。 */
+const PARTICLE_RADIUS = 0.3;
+/**
+ * 粒子どうしが、最初の間隔に対してどこまで近づいてよいか。
+ * ばらけた並びは隙間が増えるので、1 にすると水のかさが増える。
+ */
+const CLOSEST = 0.8;
 
 export type Transfer = "pic" | "flip" | "apic";
 
-export type PicObstacle = {
-  x: number;
-  y: number;
-  r: number;
-  vx: number;
-  vy: number;
-} | null;
+type Rod = { x: number; y: number; r: number; vx: number; vy: number } | null;
+
+type StepOptions = {
+  dt: number;
+  gravity: number;
+  mode: Transfer;
+  /** FLIP の割合（mode が "flip" のときだけ使う）。 */
+  flipRatio: number;
+  iterations: number;
+  rod: Rod;
+};
+
+/** 粒子を囲む 4 点への重み。1 粒ごとに書き換えて使い回す。 */
+type Stencil = {
+  /** 左下の点の番号。 */
+  base: number;
+  /** 左下の点からの位置（0〜1）。 */
+  tx: number;
+  ty: number;
+};
 
 export class PicFluid {
-  readonly numX: number;
-  readonly numY: number;
-  readonly h: number;
-  readonly invH: number;
-  readonly numCells: number;
+  readonly columns: number;
+  readonly rows: number;
+  /** マスの大きさ。 */
+  readonly cell: number;
+  /** 粒子の半径。 */
+  readonly radius: number;
+  readonly capacity: number;
+  count = 0;
+  readonly x: Float32Array;
+  readonly y: Float32Array;
+  readonly vx: Float32Array;
+  readonly vy: Float32Array;
   readonly u: Float32Array;
   readonly v: Float32Array;
-  readonly du: Float32Array;
-  readonly dv: Float32Array;
-  readonly prevU: Float32Array;
-  readonly prevV: Float32Array;
-  readonly pressure: Float32Array;
-  readonly solid: Float32Array; // 1 = 流体が入れる、0 = 壁
-  readonly cellType: Int32Array;
-  readonly particleDensity: Float32Array;
-  restDensity = 0;
-
-  readonly maxParticles: number;
-  count = 0;
-  readonly pos: Float32Array;
-  readonly vel: Float32Array;
-  /** APIC 用：粒子ごとの速度の傾き（u の勾配 2 成分、v の勾配 2 成分）。 */
+  /** 速度の傾き（APIC）。粒子ごとに ∂u/∂x, ∂u/∂y, ∂v/∂x, ∂v/∂y。 */
   readonly affine: Float32Array;
-  readonly radius: number;
+  private readonly weightU: Float32Array;
+  private readonly weightV: Float32Array;
+  private readonly beforeU: Float32Array;
+  private readonly beforeV: Float32Array;
+  private readonly kind: Uint8Array;
+  private readonly wall: Uint8Array;
+  private readonly stencil: Stencil = { base: 0, tx: 0, ty: 0 };
+  // 粒子の押し離しに使う、細かいマスへの振り分け
+  private readonly binSize: number;
+  private readonly binColumns: number;
+  private readonly binRows: number;
+  private readonly binHead: Int32Array;
+  private readonly binNext: Int32Array;
 
-  private readonly pInvSpacing: number;
-  private readonly pNumX: number;
-  private readonly pNumY: number;
-  private readonly pNumCells: number;
-  private readonly numCellParticles: Int32Array;
-  private readonly firstCellParticle: Int32Array;
-  private readonly cellParticleIds: Int32Array;
-
-  constructor(
-    width: number,
-    height: number,
-    spacing: number,
-    particleRadius: number,
-    maxParticles: number
-  ) {
-    this.numX = Math.floor(width / spacing) + 1;
-    this.numY = Math.floor(height / spacing) + 1;
-    this.h = Math.max(width / this.numX, height / this.numY);
-    this.invH = 1 / this.h;
-    this.numCells = this.numX * this.numY;
-    const n = this.numCells;
-    this.u = new Float32Array(n);
-    this.v = new Float32Array(n);
-    this.du = new Float32Array(n);
-    this.dv = new Float32Array(n);
-    this.prevU = new Float32Array(n);
-    this.prevV = new Float32Array(n);
-    this.pressure = new Float32Array(n);
-    this.solid = new Float32Array(n);
-    this.cellType = new Int32Array(n);
-    this.particleDensity = new Float32Array(n);
-    this.maxParticles = maxParticles;
-    this.pos = new Float32Array(2 * maxParticles);
-    this.vel = new Float32Array(2 * maxParticles);
-    this.affine = new Float32Array(4 * maxParticles);
-    this.radius = particleRadius;
-    this.pInvSpacing = 1 / (2.2 * particleRadius);
-    this.pNumX = Math.floor(width * this.pInvSpacing) + 1;
-    this.pNumY = Math.floor(height * this.pInvSpacing) + 1;
-    this.pNumCells = this.pNumX * this.pNumY;
-    this.numCellParticles = new Int32Array(this.pNumCells);
-    this.firstCellParticle = new Int32Array(this.pNumCells + 1);
-    this.cellParticleIds = new Int32Array(maxParticles);
-    // 外周のセルを壁にする
-    for (let i = 0; i < this.numX; i++) {
-      for (let j = 0; j < this.numY; j++) {
-        this.solid[i * this.numY + j] =
-          i === 0 || i === this.numX - 1 || j === 0 ? 0 : 1;
+  /** cellsX × cellsY マスの水槽。外周の 1 マスは壁にする（closed なら上も塞ぐ）。 */
+  constructor(options: {
+    cellsX: number;
+    cellsY: number;
+    cell: number;
+    capacity: number;
+    closed?: boolean;
+  }) {
+    const { cellsX, cellsY, cell, capacity } = options;
+    this.columns = cellsX;
+    this.rows = cellsY;
+    this.cell = cell;
+    this.radius = PARTICLE_RADIUS * cell;
+    this.capacity = capacity;
+    const cells = cellsX * cellsY;
+    this.u = new Float32Array(cells);
+    this.v = new Float32Array(cells);
+    this.weightU = new Float32Array(cells);
+    this.weightV = new Float32Array(cells);
+    this.beforeU = new Float32Array(cells);
+    this.beforeV = new Float32Array(cells);
+    this.kind = new Uint8Array(cells);
+    this.wall = new Uint8Array(cells);
+    this.x = new Float32Array(capacity);
+    this.y = new Float32Array(capacity);
+    this.vx = new Float32Array(capacity);
+    this.vy = new Float32Array(capacity);
+    this.affine = new Float32Array(capacity * 4);
+    this.binSize = 2.2 * this.radius;
+    this.binColumns = Math.floor((cellsX * cell) / this.binSize) + 1;
+    this.binRows = Math.floor((cellsY * cell) / this.binSize) + 1;
+    this.binHead = new Int32Array(this.binColumns * this.binRows);
+    this.binNext = new Int32Array(capacity);
+    for (let j = 0; j < cellsY; j++) {
+      for (let i = 0; i < cellsX; i++) {
+        const outer =
+          i === 0 ||
+          i === cellsX - 1 ||
+          j === 0 ||
+          (options.closed === true && j === cellsY - 1);
+        this.wall[j * cellsX + i] = outer ? 1 : 0;
       }
     }
   }
 
-  private integrate(dt: number, gravity: number) {
-    for (let i = 0; i < this.count; i++) {
-      this.vel[2 * i + 1] = (this.vel[2 * i + 1] ?? 0) + dt * gravity;
-      this.pos[2 * i] = (this.pos[2 * i] ?? 0) + (this.vel[2 * i] ?? 0) * dt;
-      this.pos[2 * i + 1] =
-        (this.pos[2 * i + 1] ?? 0) + (this.vel[2 * i + 1] ?? 0) * dt;
-    }
-  }
-
-  /** 粒子同士が重ならないよう押し離す（格子の外で粒子が固まるのを防ぐ）。 */
-  private pushApart(iterations: number) {
-    const { pNumX, pNumY, pInvSpacing } = this;
-    this.numCellParticles.fill(0);
-    for (let i = 0; i < this.count; i++) {
-      const xi = Math.max(
-        0,
-        Math.min(pNumX - 1, Math.floor((this.pos[2 * i] ?? 0) * pInvSpacing))
-      );
-      const yi = Math.max(
-        0,
-        Math.min(
-          pNumY - 1,
-          Math.floor((this.pos[2 * i + 1] ?? 0) * pInvSpacing)
-        )
-      );
-      const cell = xi * pNumY + yi;
-      this.numCellParticles[cell] = (this.numCellParticles[cell] ?? 0) + 1;
-    }
-    let first = 0;
-    for (let i = 0; i < this.pNumCells; i++) {
-      first += this.numCellParticles[i] ?? 0;
-      this.firstCellParticle[i] = first;
-    }
-    this.firstCellParticle[this.pNumCells] = first;
-    for (let i = 0; i < this.count; i++) {
-      const xi = Math.max(
-        0,
-        Math.min(pNumX - 1, Math.floor((this.pos[2 * i] ?? 0) * pInvSpacing))
-      );
-      const yi = Math.max(
-        0,
-        Math.min(
-          pNumY - 1,
-          Math.floor((this.pos[2 * i + 1] ?? 0) * pInvSpacing)
-        )
-      );
-      const cell = xi * pNumY + yi;
-      this.firstCellParticle[cell] = (this.firstCellParticle[cell] ?? 0) - 1;
-      this.cellParticleIds[this.firstCellParticle[cell] ?? 0] = i;
-    }
-    const minDist = 2 * this.radius;
-    const minDist2 = minDist * minDist;
-    for (let iteration = 0; iteration < iterations; iteration++) {
-      for (let i = 0; i < this.count; i++) {
-        const px = this.pos[2 * i] ?? 0;
-        const py = this.pos[2 * i + 1] ?? 0;
-        const pxi = Math.floor(px * pInvSpacing);
-        const pyi = Math.floor(py * pInvSpacing);
-        this.separateNeighborParticles(
-          pxi,
-          pNumX,
-          pyi,
-          pNumY,
-          i,
-          minDist2,
-          minDist
-        );
+  /**
+   * inside が true を返す場所に、粒子を互い違いに敷き詰める。
+   * 渡す座標は、壁を除いた内側の左下を原点とする。
+   */
+  fill(inside: (x: number, y: number) => boolean) {
+    const { cell, radius } = this;
+    const dx = 2 * radius;
+    const dy = Math.sqrt(3) * radius;
+    const width = (this.columns - 2) * cell;
+    const height = (this.rows - 2) * cell;
+    this.count = 0;
+    for (let j = 0; radius + j * dy <= height - radius + 1e-9; j++) {
+      const shift = (j % 2) * radius;
+      for (let i = 0; radius + shift + i * dx <= width - radius + 1e-9; i++) {
+        const px = radius + shift + i * dx;
+        const py = radius + j * dy;
+        if (this.count < this.capacity && inside(px, py)) {
+          const k = this.count++;
+          this.x[k] = cell + px;
+          this.y[k] = cell + py;
+        }
       }
     }
+    this.vx.fill(0);
+    this.vy.fill(0);
+    this.affine.fill(0);
+    this.kind.fill(AIR);
   }
 
-  private separateNeighborParticles(
-    pxi: number,
-    pNumX: number,
-    pyi: number,
-    pNumY: number,
-    i: number,
-    minDist2: number,
-    minDist: number
-  ) {
-    for (
-      let xi = Math.max(pxi - 1, 0);
-      xi <= Math.min(pxi + 1, pNumX - 1);
-      xi++
-    ) {
-      for (
-        let yi = Math.max(pyi - 1, 0);
-        yi <= Math.min(pyi + 1, pNumY - 1);
-        yi++
-      ) {
-        const cell = xi * pNumY + yi;
-        for (
-          let k = this.firstCellParticle[cell] ?? 0;
-          k < (this.firstCellParticle[cell + 1] ?? 0);
-          k++
-        ) {
-          const id = this.cellParticleIds[k] ?? 0;
-          if (id === i) {
-            continue;
-          }
-          let dx = (this.pos[2 * id] ?? 0) - (this.pos[2 * i] ?? 0);
-          let dy = (this.pos[2 * id + 1] ?? 0) - (this.pos[2 * i + 1] ?? 0);
-          const d2 = dx * dx + dy * dy;
-          if (d2 > minDist2 || d2 === 0) {
-            continue;
-          }
-          const d = Math.sqrt(d2);
-          const s = (0.5 * (minDist - d)) / d;
-          dx *= s;
-          dy *= s;
-          this.pos[2 * i] = (this.pos[2 * i] ?? 0) - dx;
-          this.pos[2 * i + 1] = (this.pos[2 * i + 1] ?? 0) - dy;
-          this.pos[2 * id] = (this.pos[2 * id] ?? 0) + dx;
-          this.pos[2 * id + 1] = (this.pos[2 * id + 1] ?? 0) + dy;
+  step(options: StepOptions) {
+    const { dt, rod, mode } = options;
+    this.drift(dt);
+    this.pushApart();
+    this.pushApart();
+    this.collide(rod);
+    for (let i = 0; i < this.count; i++) {
+      this.vy[i] = (this.vy[i] ?? 0) + dt * options.gravity;
+    }
+    this.markCells(rod);
+    this.toGrid(mode === "apic", rod);
+    this.solvePressure(options.iterations);
+    const flip = mode === "flip" ? options.flipRatio : 0;
+    this.toParticles(flip, mode === "apic");
+  }
+
+  /**
+   * 粒子を、前のステップで縮まないように直した格子の速度で運ぶ。
+   * 重力を足した直後の速度で運ぶと、水が少しずつ沈んで、かさが減る。
+   * まっすぐ 1 回で動かすと渦の外へずれていくので、途中（半ステップ先）の速度を使う。
+   */
+  private drift(dt: number) {
+    const { x, y } = this;
+    for (let i = 0; i < this.count; i++) {
+      const fromX = x[i] ?? 0;
+      const fromY = y[i] ?? 0;
+      x[i] = fromX + 0.5 * dt * this.flowX(i);
+      y[i] = fromY + 0.5 * dt * this.flowY(i);
+      const midX = this.flowX(i);
+      const midY = this.flowY(i);
+      x[i] = fromX + dt * midX;
+      y[i] = fromY + dt * midY;
+    }
+  }
+
+  /** 粒子のいる場所の、格子の速度。 */
+  private flowX(i: number) {
+    const { u } = this;
+    return this.gather(i, this.vx[i] ?? 0, u, u, 0, -1, 0, 0.5, 1);
+  }
+
+  private flowY(i: number) {
+    const { v } = this;
+    return this.gather(i, this.vy[i] ?? 0, v, v, 0, -1, 0.5, 0, this.columns);
+  }
+
+  /** 粒子どうしが重ならないよう押し離す（混み合って体積が減るのを防ぐ）。 */
+  private pushApart() {
+    const { x, y, binHead, binNext, binSize, binColumns, binRows } = this;
+    binHead.fill(-1);
+    for (let i = 0; i < this.count; i++) {
+      const bin = this.binOf(x[i] ?? 0, y[i] ?? 0);
+      binNext[i] = binHead[bin] ?? -1;
+      binHead[bin] = i;
+    }
+    for (let i = 0; i < this.count; i++) {
+      const column = Math.floor((x[i] ?? 0) / binSize);
+      const row = Math.floor((y[i] ?? 0) / binSize);
+      const right = Math.min(column + 1, binColumns - 1);
+      const top = Math.min(row + 1, binRows - 1);
+      for (let r = Math.max(row - 1, 0); r <= top; r++) {
+        for (let c = Math.max(column - 1, 0); c <= right; c++) {
+          this.separate(i, r * binColumns + c);
         }
       }
     }
   }
 
-  private collide(obstacle: PicObstacle) {
-    const { h, radius: r } = this;
-    const minX = h + r;
-    const maxX = (this.numX - 1) * h - r;
-    const minY = h + r;
-    const maxY = (this.numY - 1) * h - r;
-    for (let i = 0; i < this.count; i++) {
-      let x = this.pos[2 * i] ?? 0;
-      let y = this.pos[2 * i + 1] ?? 0;
-      if (obstacle) {
-        const dx = x - obstacle.x;
-        const dy = y - obstacle.y;
-        const d2 = dx * dx + dy * dy;
-        const minDist = obstacle.r + r;
-        if (d2 < minDist * minDist) {
-          const d = Math.sqrt(d2) || 1e-6;
-          x = obstacle.x + (dx / d) * minDist;
-          y = obstacle.y + (dy / d) * minDist;
-          this.vel[2 * i] = obstacle.vx;
-          this.vel[2 * i + 1] = obstacle.vy;
-        }
-      }
-      if (x < minX) {
-        x = minX;
-        this.vel[2 * i] = 0;
-      }
-      if (x > maxX) {
-        x = maxX;
-        this.vel[2 * i] = 0;
-      }
-      if (y < minY) {
-        y = minY;
-        this.vel[2 * i + 1] = 0;
-      }
-      if (y > maxY) {
-        y = maxY;
-        this.vel[2 * i + 1] = 0;
-      }
-      this.pos[2 * i] = x;
-      this.pos[2 * i + 1] = y;
-    }
-  }
-
-  private updateDensity() {
-    const { numY: n, h, invH } = this;
-    const h2 = 0.5 * h;
-    const d = this.particleDensity;
-    d.fill(0);
-    this.accumulateParticleDensity(h, h2, invH, d, n);
-    if (this.restDensity === 0) {
-      let sum = 0;
-      let fluidCells = 0;
-      for (let i = 0; i < this.numCells; i++) {
-        if (this.cellType[i] === FLUID) {
-          sum += d[i] ?? 0;
-          fluidCells++;
-        }
-      }
-      if (fluidCells > 0) {
-        this.restDensity = sum / fluidCells;
-      }
-    }
-  }
-
-  private accumulateParticleDensity(
-    h: number,
-    h2: number,
-    invH: number,
-    d: Float32Array,
-    n: number
-  ) {
-    for (let i = 0; i < this.count; i++) {
-      const x = Math.max(
-        h,
-        Math.min((this.numX - 1) * h, this.pos[2 * i] ?? 0)
-      );
-      const y = Math.max(
-        h,
-        Math.min((this.numY - 1) * h, this.pos[2 * i + 1] ?? 0)
-      );
-      const x0 = Math.floor((x - h2) * invH);
-      const tx = (x - h2 - x0 * h) * invH;
-      const x1 = Math.min(x0 + 1, this.numX - 2);
-      const y0 = Math.floor((y - h2) * invH);
-      const ty = (y - h2 - y0 * h) * invH;
-      const y1 = Math.min(y0 + 1, this.numY - 2);
-      const sx = 1 - tx;
-      const sy = 1 - ty;
-      if (x0 < this.numX && y0 < this.numY) {
-        d[x0 * n + y0] = (d[x0 * n + y0] ?? 0) + sx * sy;
-      }
-      if (x1 < this.numX && y0 < this.numY) {
-        d[x1 * n + y0] = (d[x1 * n + y0] ?? 0) + tx * sy;
-      }
-      if (x1 < this.numX && y1 < this.numY) {
-        d[x1 * n + y1] = (d[x1 * n + y1] ?? 0) + tx * ty;
-      }
-      if (x0 < this.numX && y1 < this.numY) {
-        d[x0 * n + y1] = (d[x0 * n + y1] ?? 0) + sx * ty;
-      }
-    }
-  }
-
-  /** 粒子 ↔ 格子の速度の受け渡し。toGrid = true で粒子から格子へ、false で格子から粒子へ。 */
-  private transfer(toGrid: boolean, mode: Transfer, flipRatio: number) {
-    const { numY: n, h, invH } = this;
-    const h2 = 0.5 * h;
-    this.prepareGridTransfer(toGrid, invH, n);
-    for (let component = 0; component < 2; component++) {
-      const { dx, dy, f, prevF, d } =
-        component === 0
-          ? { dx: 0, dy: h2, f: this.u, prevF: this.prevU, d: this.du }
-          : { dx: h2, dy: 0, f: this.v, prevF: this.prevV, d: this.dv };
-      for (let i = 0; i < this.count; i++) {
-        const px = this.pos[2 * i] ?? 0;
-        const py = this.pos[2 * i + 1] ?? 0;
-        const x = Math.max(h, Math.min((this.numX - 1) * h, px));
-        const y = Math.max(h, Math.min((this.numY - 1) * h, py));
-        const x0 = Math.min(Math.floor((x - dx) * invH), this.numX - 2);
-        const tx = (x - dx - x0 * h) * invH;
-        const x1 = Math.min(x0 + 1, this.numX - 2);
-        const y0 = Math.min(Math.floor((y - dy) * invH), this.numY - 2);
-        const ty = (y - dy - y0 * h) * invH;
-        const y1 = Math.min(y0 + 1, this.numY - 2);
-        const sx = 1 - tx;
-        const sy = 1 - ty;
-        const weights = [sx * sy, tx * sy, tx * ty, sx * ty];
-        const nodes = [x0 * n + y0, x1 * n + y0, x1 * n + y1, x0 * n + y1];
-        // 各格子点の位置（粒子からの相対位置）：APIC の傾きに使う
-        const offsets = [
-          [x0 * h + dx - px, y0 * h + dy - py],
-          [x1 * h + dx - px, y0 * h + dy - py],
-          [x1 * h + dx - px, y1 * h + dy - py],
-          [x0 * h + dx - px, y1 * h + dy - py],
-        ];
-        const cx = this.affine[4 * i + component * 2] ?? 0;
-        const cy = this.affine[4 * i + component * 2 + 1] ?? 0;
-        if (toGrid) {
-          const pv = this.vel[2 * i + component] ?? 0;
-          PicFluid.depositParticleVelocity(
-            nodes,
-            weights,
-            offsets,
-            mode,
-            pv,
-            cx,
-            cy,
-            f,
-            d
-          );
-        } else {
-          this.gatherParticleVelocity(
-            i,
-            component,
-            mode,
-            flipRatio,
-            nodes,
-            weights,
-            sx,
-            sy,
-            tx,
-            ty,
-            f,
-            prevF
-          );
-        }
-      }
-      this.normalizeGridVelocity(toGrid, f, d, n);
-    }
-  }
-
-  private gatherParticleVelocity(
-    i: number,
-    component: number,
-    mode: Transfer,
-    flipRatio: number,
-    nodes: number[],
-    weights: number[],
-    sx: number,
-    sy: number,
-    tx: number,
-    ty: number,
-    f: Float32Array,
-    prevF: Float32Array
-  ) {
-    const { numY: n, invH } = this;
-    const offset = component === 0 ? n : 1;
-    const valid = nodes.map((node) =>
-      this.cellType[node] !== AIR || this.cellType[node - offset] !== AIR
-        ? 1
-        : 0
+  private binOf(px: number, py: number) {
+    const { binSize, binColumns, binRows } = this;
+    const column = Math.floor(px / binSize);
+    const row = Math.floor(py / binSize);
+    return (
+      Math.max(0, Math.min(binRows - 1, row)) * binColumns +
+      Math.max(0, Math.min(binColumns - 1, column))
     );
-    let weightSum = 0;
-    for (let k = 0; k < 4; k++) {
-      weightSum += (valid[k] ?? 0) * (weights[k] ?? 0);
+  }
+
+  /** 粒子 i を、bin の中の番号が大きい粒子と押し離す（1 組を 1 回だけ調べる）。 */
+  private separate(i: number, bin: number) {
+    const { x, y, binNext } = this;
+    const gap = 2 * this.radius * CLOSEST;
+    for (let j = this.binHead[bin] ?? -1; j >= 0; j = binNext[j] ?? -1) {
+      if (j <= i) {
+        continue;
+      }
+      const dx = (x[j] ?? 0) - (x[i] ?? 0);
+      const dy = (y[j] ?? 0) - (y[i] ?? 0);
+      const d2 = dx * dx + dy * dy;
+      if (d2 >= gap * gap || d2 === 0) {
+        continue;
+      }
+      const d = Math.sqrt(d2);
+      const push = (0.5 * (gap - d)) / d;
+      x[i] = (x[i] ?? 0) - dx * push;
+      y[i] = (y[i] ?? 0) - dy * push;
+      x[j] = (x[j] ?? 0) + dx * push;
+      y[j] = (y[j] ?? 0) + dy * push;
     }
-    if (weightSum <= 0) {
+  }
+
+  /** 棒と壁の中に入った粒子を押し戻す。 */
+  private collide(rod: Rod) {
+    const { x, y, vx, vy, cell, radius } = this;
+    const low = cell + radius;
+    const right = (this.columns - 1) * cell - radius;
+    const top = (this.rows - 1) * cell - radius;
+    for (let i = 0; i < this.count; i++) {
+      if (rod) {
+        this.collideRod(i, rod);
+      }
+      const px = x[i] ?? 0;
+      const py = y[i] ?? 0;
+      if (px < low || px > right) {
+        x[i] = px < low ? low : right;
+        vx[i] = 0;
+      }
+      if (py < low || py > top) {
+        y[i] = py < low ? low : top;
+        vy[i] = 0;
+      }
+    }
+  }
+
+  private collideRod(i: number, rod: NonNullable<Rod>) {
+    const dx = (this.x[i] ?? 0) - rod.x;
+    const dy = (this.y[i] ?? 0) - rod.y;
+    const reach = rod.r + this.radius;
+    const d = Math.hypot(dx, dy);
+    if (d >= reach || d < 1e-9) {
       return;
     }
-    let picV = 0;
-    let corr = 0;
-    let gradX = 0;
-    let gradY = 0;
-    const gradWeights = [
-      [-sy * invH, -sx * invH],
-      [sy * invH, -tx * invH],
-      [ty * invH, tx * invH],
-      [-ty * invH, sx * invH],
-    ];
-    for (let k = 0; k < 4; k++) {
-      const node = nodes[k] ?? 0;
-      const w = (valid[k] ?? 0) * (weights[k] ?? 0);
-      picV += w * (f[node] ?? 0);
-      corr += w * ((f[node] ?? 0) - (prevF[node] ?? 0));
-      const [gx, gy] = gradWeights[k] ?? [0, 0];
-      gradX += (valid[k] ?? 0) * (gx ?? 0) * (f[node] ?? 0);
-      gradY += (valid[k] ?? 0) * (gy ?? 0) * (f[node] ?? 0);
+    const nx = dx / d;
+    const ny = dy / d;
+    this.x[i] = rod.x + nx * reach;
+    this.y[i] = rod.y + ny * reach;
+    // 棒へ食い込む向きの速さだけを、棒の速さに合わせる
+    const inward =
+      ((this.vx[i] ?? 0) - rod.vx) * nx + ((this.vy[i] ?? 0) - rod.vy) * ny;
+    if (inward < 0) {
+      this.vx[i] = (this.vx[i] ?? 0) - inward * nx;
+      this.vy[i] = (this.vy[i] ?? 0) - inward * ny;
     }
-    picV /= weightSum;
-    corr /= weightSum;
-    const current = this.vel[2 * i + component] ?? 0;
-    this.applyParticleVelocity(
-      mode,
-      i,
-      component,
-      picV,
-      flipRatio,
-      current,
-      corr,
-      gradX,
-      gradY
-    );
   }
 
-  private normalizeGridVelocity(
-    toGrid: boolean,
-    f: Float32Array,
-    d: Float32Array,
-    n: number
-  ) {
-    if (toGrid) {
-      for (let i = 0; i < f.length; i++) {
-        if ((d[i] ?? 0) > 0) {
-          f[i] = (f[i] ?? 0) / (d[i] ?? 1);
-        }
+  /** 粒子のいるマスを水、ほかを空気とする。棒の中は、空気ではなく固体として扱う。 */
+  private markCells(rod: Rod) {
+    const { kind, wall, columns, cell } = this;
+    for (let k = 0; k < kind.length; k++) {
+      kind[k] = wall[k] === 1 ? WALL : AIR;
+    }
+    if (rod) {
+      this.markRod(rod);
+    }
+    for (let i = 0; i < this.count; i++) {
+      const column = Math.floor((this.x[i] ?? 0) / cell);
+      const row = Math.floor((this.y[i] ?? 0) / cell);
+      const k = row * columns + column;
+      if (kind[k] === AIR) {
+        kind[k] = WATER;
       }
-      // 壁に接する速度は 0 に戻す
-      this.restoreSolidVelocities(n);
     }
   }
 
-  private static depositParticleVelocity(
-    nodes: number[],
-    weights: number[],
-    offsets: number[][],
-    mode: Transfer,
-    pv: number,
-    cx: number,
-    cy: number,
-    f: Float32Array,
-    d: Float32Array
-  ) {
-    for (let k = 0; k < 4; k++) {
-      const node = nodes[k] ?? 0;
-      const w = weights[k] ?? 0;
-      const [ox, oy] = offsets[k] ?? [0, 0];
-      // APIC：粒子の速度に、速度の傾き × 格子点までの距離を足して渡す
-      const value = mode === "apic" ? pv + cx * (ox ?? 0) + cy * (oy ?? 0) : pv;
-      f[node] = (f[node] ?? 0) + value * w;
-      d[node] = (d[node] ?? 0) + w;
+  private markRod(rod: NonNullable<Rod>) {
+    const { kind, wall, columns, cell } = this;
+    for (let k = 0; k < kind.length; k++) {
+      const dx = ((k % columns) + 0.5) * cell - rod.x;
+      const dy = (Math.floor(k / columns) + 0.5) * cell - rod.y;
+      if (wall[k] === 0 && dx * dx + dy * dy < rod.r * rod.r) {
+        kind[k] = ROD;
+      }
     }
   }
 
-  private applyParticleVelocity(
-    mode: Transfer,
+  /** 壁か棒のマスか。 */
+  private solid(k: number) {
+    return (this.kind[k] ?? AIR) >= WALL;
+  }
+
+  /** 粒子を囲む 4 点と重み。offsetX・offsetY は、値を置く点がマスの左下からどれだけずれるか。 */
+  private locate(i: number, offsetX: number, offsetY: number) {
+    const { columns, rows, cell, stencil } = this;
+    const gx = (this.x[i] ?? 0) / cell - offsetX;
+    const gy = (this.y[i] ?? 0) / cell - offsetY;
+    const column = Math.max(0, Math.min(columns - 2, Math.floor(gx)));
+    const row = Math.max(0, Math.min(rows - 2, Math.floor(gy)));
+    stencil.base = row * columns + column;
+    stencil.tx = gx - column;
+    stencil.ty = gy - row;
+    return stencil;
+  }
+
+  /** 粒子の速度を、近くの点へ重み付きで集める。 */
+  private toGrid(affine: boolean, rod: Rod) {
+    const { u, v, weightU, weightV } = this;
+    u.fill(0);
+    v.fill(0);
+    weightU.fill(0);
+    weightV.fill(0);
+    for (let i = 0; i < this.count; i++) {
+      this.deposit(i, u, weightU, this.vx[i] ?? 0, affine ? 4 * i : -1, 0, 0.5);
+      this.deposit(
+        i,
+        v,
+        weightV,
+        this.vy[i] ?? 0,
+        affine ? 4 * i + 2 : -1,
+        0.5,
+        0
+      );
+    }
+    for (let k = 0; k < u.length; k++) {
+      u[k] = (u[k] ?? 0) / Math.max(1e-9, weightU[k] ?? 0);
+      v[k] = (v[k] ?? 0) / Math.max(1e-9, weightV[k] ?? 0);
+    }
+    this.applySolids(rod);
+    this.beforeU.set(u);
+    this.beforeV.set(v);
+  }
+
+  /** slope は affine の中での傾きの位置（−1 なら傾きを使わない）。 */
+  private deposit(
     i: number,
-    component: number,
-    picV: number,
-    flipRatio: number,
-    current: number,
-    corr: number,
-    gradX: number,
-    gradY: number
+    field: Float32Array,
+    weights: Float32Array,
+    velocity: number,
+    slope: number,
+    offsetX: number,
+    offsetY: number
   ) {
-    if (mode === "pic") {
-      this.vel[2 * i + component] = picV;
-    } else if (mode === "flip") {
-      this.vel[2 * i + component] =
-        (1 - flipRatio) * picV + flipRatio * (current + corr);
-    } else {
-      this.vel[2 * i + component] = picV;
-      this.affine[4 * i + component * 2] = gradX;
-      this.affine[4 * i + component * 2 + 1] = gradY;
-    }
+    const { base, tx, ty } = this.locate(i, offsetX, offsetY);
+    const { columns, cell } = this;
+    const gx = slope < 0 ? 0 : (this.affine[slope] ?? 0) * cell;
+    const gy = slope < 0 ? 0 : (this.affine[slope + 1] ?? 0) * cell;
+    // 左下の点で受け取る速度。右・上の点では、傾き × 1 マスぶんずつ変わる
+    const corner = velocity - gx * tx - gy * ty;
+    const w00 = (1 - tx) * (1 - ty);
+    const w10 = tx * (1 - ty);
+    const w01 = (1 - tx) * ty;
+    const w11 = tx * ty;
+    const above = base + columns;
+    field[base] = (field[base] ?? 0) + w00 * corner;
+    field[base + 1] = (field[base + 1] ?? 0) + w10 * (corner + gx);
+    field[above] = (field[above] ?? 0) + w01 * (corner + gy);
+    field[above + 1] = (field[above + 1] ?? 0) + w11 * (corner + gx + gy);
+    weights[base] = (weights[base] ?? 0) + w00;
+    weights[base + 1] = (weights[base + 1] ?? 0) + w10;
+    weights[above] = (weights[above] ?? 0) + w01;
+    weights[above + 1] = (weights[above + 1] ?? 0) + w11;
   }
 
-  private prepareGridTransfer(toGrid: boolean, invH: number, n: number) {
-    if (toGrid) {
-      this.prevU.set(this.u);
-      this.prevV.set(this.v);
-      this.du.fill(0);
-      this.dv.fill(0);
-      this.u.fill(0);
-      this.v.fill(0);
-      for (let i = 0; i < this.numCells; i++) {
-        this.cellType[i] = this.solid[i] === 0 ? SOLID : AIR;
-      }
-      for (let i = 0; i < this.count; i++) {
-        const xi = Math.max(
-          0,
-          Math.min(this.numX - 1, Math.floor((this.pos[2 * i] ?? 0) * invH))
-        );
-        const yi = Math.max(
-          0,
-          Math.min(this.numY - 1, Math.floor((this.pos[2 * i + 1] ?? 0) * invH))
-        );
-        const cell = xi * n + yi;
-        if (this.cellType[cell] === AIR) {
-          this.cellType[cell] = FLUID;
-        }
+  /** 壁の面を横切る速度を 0 に、棒の面を横切る速度を棒の速度にする。 */
+  private applySolids(rod: Rod) {
+    const { columns, rows, u, v } = this;
+    for (let j = 0; j < rows; j++) {
+      for (let i = 0; i < columns; i++) {
+        const k = j * columns + i;
+        this.coverFace(u, k, i > 0 ? k - 1 : k, rod?.vx ?? 0);
+        this.coverFace(v, k, j > 0 ? k - columns : k, rod?.vy ?? 0);
       }
     }
   }
 
-  private restoreSolidVelocities(n: number) {
-    for (let i = 0; i < this.numX; i++) {
-      for (let j = 0; j < this.numY; j++) {
-        const solidCell = this.cellType[i * n + j] === SOLID;
-        if (solidCell || (i > 0 && this.cellType[(i - 1) * n + j] === SOLID)) {
-          this.u[i * n + j] = this.prevU[i * n + j] ?? 0;
-        }
-        if (solidCell || (j > 0 && this.cellType[i * n + j - 1] === SOLID)) {
-          this.v[i * n + j] = this.prevV[i * n + j] ?? 0;
-        }
-      }
+  /** マス k と、その左か下のマス other との間の面。どちらも固体でなければ何もしない。 */
+  private coverFace(
+    field: Float32Array,
+    k: number,
+    other: number,
+    rodSpeed: number
+  ) {
+    if (this.solid(k) || this.solid(other)) {
+      const isWall = this.kind[k] === WALL || this.kind[other] === WALL;
+      field[k] = isWall ? 0 : rodSpeed;
     }
   }
 
-  /** 圧力投影（ガウス＝ザイデル法 + 過緩和）。粒子の密集を補正して体積のずれも防ぐ。 */
-  private solve(iterations: number, dt: number, overRelaxation: number) {
-    const { numY: n } = this;
-    this.pressure.fill(0);
-    this.prevU.set(this.u);
-    this.prevV.set(this.v);
-    const cp = (1000 * this.h) / dt;
+  /** 水のあるマスで流れ込む量と流れ出す量が釣り合うように、辺の速度を直す。 */
+  private solvePressure(iterations: number) {
+    const { columns, rows, kind } = this;
     for (let iteration = 0; iteration < iterations; iteration++) {
-      for (let i = 1; i < this.numX - 1; i++) {
-        this.projectPressureColumn(i, n, overRelaxation, cp);
-      }
-    }
-  }
-
-  private projectPressureColumn(
-    i: number,
-    n: number,
-    overRelaxation: number,
-    cp: number
-  ) {
-    for (let j = 1; j < this.numY - 1; j++) {
-      if (this.cellType[i * n + j] !== FLUID) {
-        continue;
-      }
-      const center = i * n + j;
-      const left = (i - 1) * n + j;
-      const right = (i + 1) * n + j;
-      const bottom = i * n + j - 1;
-      const top = i * n + j + 1;
-      const sx0 = this.solid[left] ?? 0;
-      const sx1 = this.solid[right] ?? 0;
-      const sy0 = this.solid[bottom] ?? 0;
-      const sy1 = this.solid[top] ?? 0;
-      const s = sx0 + sx1 + sy0 + sy1;
-      if (s === 0) {
-        continue;
-      }
-      let divergence =
-        (this.u[right] ?? 0) -
-        (this.u[center] ?? 0) +
-        (this.v[top] ?? 0) -
-        (this.v[center] ?? 0);
-      if (this.restDensity > 0) {
-        const compression =
-          (this.particleDensity[center] ?? 0) - this.restDensity;
-        if (compression > 0) {
-          divergence -= compression;
+      for (let j = 1; j < rows - 1; j++) {
+        for (let i = 1; i < columns - 1; i++) {
+          const k = j * columns + i;
+          if (kind[k] === WATER) {
+            this.balance(k);
+          }
         }
       }
-      const p = (-divergence / s) * overRelaxation;
-      this.pressure[center] = (this.pressure[center] ?? 0) + cp * p;
-      this.u[center] = (this.u[center] ?? 0) - sx0 * p;
-      this.u[right] = (this.u[right] ?? 0) + sx1 * p;
-      this.v[center] = (this.v[center] ?? 0) - sy0 * p;
-      this.v[top] = (this.v[top] ?? 0) + sy1 * p;
     }
   }
 
-  step(options: {
-    dt: number;
-    gravity: number;
-    mode: Transfer;
-    flipRatio: number;
-    pressureIterations: number;
-    obstacle: PicObstacle;
-  }) {
-    const substeps = 1;
-    const sdt = options.dt / substeps;
-    for (let s = 0; s < substeps; s++) {
-      this.integrate(sdt, options.gravity);
-      this.pushApart(2);
-      this.collide(options.obstacle);
-      this.transfer(true, options.mode, options.flipRatio);
-      this.updateDensity();
-      this.solve(options.pressureIterations, sdt, 1.9);
-      this.transfer(false, options.mode, options.flipRatio);
+  private balance(k: number) {
+    const { u, v, columns } = this;
+    const left = this.solid(k - 1) ? 0 : 1;
+    const right = this.solid(k + 1) ? 0 : 1;
+    const bottom = this.solid(k - columns) ? 0 : 1;
+    const top = this.solid(k + columns) ? 0 : 1;
+    const open = left + right + bottom + top;
+    if (open === 0) {
+      return;
+    }
+    const divergence =
+      (u[k + 1] ?? 0) - (u[k] ?? 0) + (v[k + columns] ?? 0) - (v[k] ?? 0);
+    const push = (-divergence / open) * OVER_RELAXATION;
+    u[k] = (u[k] ?? 0) - left * push;
+    u[k + 1] = (u[k + 1] ?? 0) + right * push;
+    v[k] = (v[k] ?? 0) - bottom * push;
+    v[k + columns] = (v[k + columns] ?? 0) + top * push;
+  }
+
+  /** 格子の速度を粒子へ戻す。flip は、格子で変わった分だけを足す割合。 */
+  private toParticles(flip: number, affine: boolean) {
+    for (let i = 0; i < this.count; i++) {
+      this.vx[i] = this.gather(
+        i,
+        this.vx[i] ?? 0,
+        this.u,
+        this.beforeU,
+        flip,
+        affine ? 4 * i : -1,
+        0,
+        0.5,
+        1
+      );
+      this.vy[i] = this.gather(
+        i,
+        this.vy[i] ?? 0,
+        this.v,
+        this.beforeV,
+        flip,
+        affine ? 4 * i + 2 : -1,
+        0.5,
+        0,
+        this.columns
+      );
     }
   }
 
-  /** セルの種類（0 = 水、1 = 空気、2 = 壁）。 */
-  typeAt(i: number, j: number) {
-    return this.cellType[i * this.numY + j] ?? AIR;
+  /** 値が決まっている点か（両側とも空気の辺は、だれも値を決めていない）。 */
+  private known(k: number, stride: number) {
+    return this.kind[k] !== AIR || this.kind[k - stride] !== AIR ? 1 : 0;
+  }
+
+  private gather(
+    i: number,
+    velocity: number,
+    field: Float32Array,
+    before: Float32Array,
+    flip: number,
+    slope: number,
+    offsetX: number,
+    offsetY: number,
+    stride: number
+  ) {
+    const { base, tx, ty } = this.locate(i, offsetX, offsetY);
+    const above = base + this.columns;
+    const w00 = (1 - tx) * (1 - ty) * this.known(base, stride);
+    const w10 = tx * (1 - ty) * this.known(base + 1, stride);
+    const w01 = (1 - tx) * ty * this.known(above, stride);
+    const w11 = tx * ty * this.known(above + 1, stride);
+    const total = w00 + w10 + w01 + w11;
+    if (total <= 1e-6) {
+      return velocity;
+    }
+    const f00 = field[base] ?? 0;
+    const f10 = field[base + 1] ?? 0;
+    const f01 = field[above] ?? 0;
+    const f11 = field[above + 1] ?? 0;
+    const pic = (w00 * f00 + w10 * f10 + w01 * f01 + w11 * f11) / total;
+    if (slope >= 0) {
+      this.storeSlope(slope, pic, base, tx, ty, field, stride);
+    }
+    if (flip === 0) {
+      return pic;
+    }
+    const old =
+      (w00 * (before[base] ?? 0) +
+        w10 * (before[base + 1] ?? 0) +
+        w01 * (before[above] ?? 0) +
+        w11 * (before[above + 1] ?? 0)) /
+      total;
+    return (1 - flip) * pic + flip * (velocity + pic - old);
+  }
+
+  /** 粒子の周りで速度がどう変わるか（傾き）を覚える。値のない点は、変化なしとみなす。 */
+  private storeSlope(
+    slope: number,
+    pic: number,
+    base: number,
+    tx: number,
+    ty: number,
+    field: Float32Array,
+    stride: number
+  ) {
+    const above = base + this.columns;
+    const difference = (k: number) =>
+      this.known(k, stride) === 1 ? (field[k] ?? 0) - pic : 0;
+    const d00 = difference(base);
+    const d10 = difference(base + 1);
+    const d01 = difference(above);
+    const d11 = difference(above + 1);
+    this.affine[slope] =
+      ((d10 - d00) * (1 - ty) + (d11 - d01) * ty) / this.cell;
+    this.affine[slope + 1] =
+      ((d01 - d00) * (1 - tx) + (d11 - d10) * tx) / this.cell;
+  }
+
+  /** そのマスに水があるか。 */
+  hasWater(column: number, row: number) {
+    return this.kind[row * this.columns + column] === WATER;
+  }
+
+  /** 粒子の速度と、その場所の格子の速度との差（二乗平均平方根）。 */
+  roughness() {
+    let sum = 0;
+    for (let i = 0; i < this.count; i++) {
+      sum +=
+        ((this.vx[i] ?? 0) - this.flowX(i)) ** 2 +
+        ((this.vy[i] ?? 0) - this.flowY(i)) ** 2;
+    }
+    return Math.sqrt(sum / Math.max(1, this.count));
   }
 }

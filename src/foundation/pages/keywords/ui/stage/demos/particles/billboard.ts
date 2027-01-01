@@ -19,13 +19,13 @@ const outline = () => {
     return outlineTexture;
   }
   const canvas = document.createElement("canvas");
-  canvas.width = 64;
-  canvas.height = 64;
+  canvas.width = 128;
+  canvas.height = 128;
   const context = canvas.getContext("2d");
   if (context) {
     context.strokeStyle = "rgba(255,255,255,1)";
-    context.lineWidth = 3;
-    context.strokeRect(2, 2, 60, 60);
+    context.lineWidth = 2;
+    context.strokeRect(2, 2, 124, 124);
   }
   outlineTexture = new CanvasTexture(canvas);
   outlineTexture.colorSpace = SRGBColorSpace;
@@ -84,16 +84,17 @@ export const demo: DemoModule = {
       additive: false,
       mode: "fixed",
     });
+    // 何十枚も重なるので、加算ではなく通常の合成で描く
     const outlineBillboard = particleSystem({
       capacity: SMOKE,
       texture: outline(),
-      additive: true,
+      additive: false,
       mode: "billboard",
     });
     const outlineFixed = particleSystem({
       capacity: SMOKE,
       texture: outline(),
-      additive: true,
+      additive: false,
       mode: "fixed",
     });
     const fire = particleSystem({
@@ -151,10 +152,10 @@ export const demo: DemoModule = {
         for (let index = 0; index < SMOKE; index++) {
           const alpha = Math.min(
             1,
-            (smokeBillboard.colors[index * 4 + 3] ?? 0) * 2.5
+            (smokeBillboard.colors[index * 4 + 3] ?? 0) * 1.6
           );
-          outlineBillboard.colors.set([0.25, 0.85, 0.8, alpha], index * 4);
-          outlineFixed.colors.set([0.25, 0.85, 0.8, alpha], index * 4);
+          outlineBillboard.colors.set([0.05, 0.5, 0.45, alpha], index * 4);
+          outlineFixed.colors.set([0.05, 0.5, 0.45, alpha], index * 4);
         }
         for (const target of [
           smokeBillboard,
@@ -176,8 +177,8 @@ export const demo: DemoModule = {
         context.readout("1 枚あたりの三角形", "2 個");
         context.caption(
           fixed
-            ? "板をワールドに固定すると、視点が回り込んだときに板の薄さがそのまま見えてしまう。"
-            : "板の正面を毎フレームカメラへ向け直す。わずか 2 枚の三角形でも、どの角度から見ても厚みのある煙に見える。"
+            ? "板をワールドに固定すると、視点が横へ回り込んだときに板の薄さがそのまま見える。"
+            : "板の正面を毎フレームカメラへ向け直す。平らな板の集まりでも、どの角度から見ても厚みのある煙に見える。"
         );
       },
     };

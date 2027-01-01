@@ -13,6 +13,18 @@ const modes = {
   stones: 1,
   cracks: 2,
 } as const;
+type Mode = keyof typeof modes;
+const isMode = (value: unknown): value is Mode =>
+  typeof value === "string" && Object.hasOwn(modes, value);
+
+const captions: Record<Mode, string> = {
+  cells:
+    "F1：最も近い特徴点までの距離。点の周りがくぼみ、細胞や泡のような模様になる。",
+  stones:
+    "F2−F1：2 番目と 1 番目の距離の差。境界で 0 になるので、目地のある石畳を作れる。",
+  cracks:
+    "同じ F2−F1 を溝の深さと発光に使うと、溶岩が透けるひび割れた地面になる。",
+};
 
 export const demo: DemoModule = {
   alt: "散らばった特徴点までの距離から面を作るウォーリーノイズのデモ。最も近い点までの距離で細胞状の模様、1 番目と 2 番目の距離の差で石畳や溶岩のひび割れになる。",
@@ -43,7 +55,13 @@ export const demo: DemoModule = {
     { type: "toggle", key: "move", label: "特徴点を動かす", value: false },
     { type: "toggle", key: "points", label: "特徴点を表示", value: true },
   ],
-  legend: [{ color: palette.cyan, label: "特徴点" }],
+  legend: [
+    {
+      color: palette.cyan,
+      label: "特徴点",
+      when: [{ key: "points", is: [true] }],
+    },
+  ],
   setup(context) {
     const { scene, params } = context;
     const features = Array.from({ length: GRID * GRID }, () => new Vector2());
@@ -161,22 +179,11 @@ export const demo: DemoModule = {
         }
         dots.instanceMatrix.needsUpdate = true;
         dots.visible = params["points"] === true;
-        const mode = String(params["mode"]);
-        uniforms.uMode.value =
-          mode === "cells"
-            ? modes.cells
-            : mode === "stones"
-              ? modes.stones
-              : modes.cracks;
+        const mode = isMode(params["mode"]) ? params["mode"] : "stones";
+        uniforms.uMode.value = modes[mode];
         context.readout("特徴点", `${GRID * GRID} 個`);
         context.readout("1 点で調べる候補", "周囲 3×3 = 9 個");
-        context.caption(
-          mode === "cells"
-            ? "F1：最も近い特徴点までの距離。点の周りがくぼみ、細胞や泡のような模様になる。"
-            : mode === "stones"
-              ? "F2−F1：2 番目と 1 番目の距離の差。境界で 0 になるので、目地のある石畳を作れる。"
-              : "同じ F2−F1 を溝の深さと発光に使うと、溶岩が透けるひび割れた地面になる。"
-        );
+        context.caption(captions[mode]);
       },
     };
   },

@@ -4,15 +4,28 @@ related:
   - curves/be-zier-curve
   - curves/cubic-hermite-curve
   - camera/spline-dolly
+sources:
+  - title: "Moving Along a Curve with Specified Speed"
+    by: "David Eberly"
+    url: "https://www.geometrictools.com/Documentation/MovingAlongCurveSpecifiedSpeed.pdf"
+  - title: "Curve.js"
+    by: "three.js"
+    url: "https://github.com/mrdoob/three.js/blob/dev/src/extras/core/Curve.js"
 ---
 
 ## ひとことで
 
-曲線のパラメータ $t$ と「曲線に沿って進んだ距離（弧長）$s$」の対応表を作り、**距離から $t$ を逆引き**する手法です。ほとんどの曲線は $t$ を一定に増やしても一定の速さでは進まないため、「一定速度で動かす」「等間隔に物を並べる」ときに欠かせません。
+曲線のパラメータ $t$ と「曲線に沿って進んだ距離（弧長）$s$」の対応表を作り、**距離から $t$ を逆引き**する手法です。ほとんどの曲線は $t$ を一定に増やしても一定の速さでは進みません。一定の速度で動かすときや、等間隔に物を並べるときに使います。
+
+## デモで試すこと
+
+1. 赤い車（$t$ を一定に増やす）は、通過点が詰まった手前左のカーブで 1 m/s を下回り、間隔の広い奥の直線で 5 m/s 近くまで加速します。水色の車（弧長）は、ずっと約 2.7 m/s です。
+2. コーンは、道の内側の赤が $t$ を等間隔にした位置、外側の水色が距離を等間隔にした位置に立っています。赤は手前左のカーブに集まり、水色は均等に並びます。
+3. 「弧長テーブルの分割数」を 3 にすると、表が粗すぎて、水色の車の速さも 1 m/s 弱から 4 m/s 強まで変わります。水色のコーンの間隔もばらつきます。
 
 ## ゲームでの使いどころ
 
-- **一定速度の移動**：レール上のカメラ、乗り物、弾、パトロールする敵。速度むらはプレイヤーにすぐ気づかれます。
+- **一定速度の移動**：レール上のカメラ、乗り物、弾、パトロールする敵。直線からカーブに入るところで、速さが変わらない。
 - **等間隔の配置**：道路の白線、柵の杭、街灯、ロープの結び目などを曲線に沿って等間隔に置く。
 - **進捗の表示**：「コース全体の何 % まで来たか」を距離で計算するレースの順位判定やミニマップ。
 - **テクスチャの貼り付け**：曲線に沿ったリボンや道路メッシュに、伸び縮みのない UV を与える。
@@ -31,12 +44,12 @@ $$
 2. 隣り合う点の距離を累積して $s_k$ の表を作る（折れ線近似）。
 3. 距離 $s$ が与えられたら、表を**二分探索**して $s_k \le s < s_{k+1}$ となる $k$ を見つけ、区間内を線形補間して $t$ を得る。
 
-デモ右下のグラフは $s(t)$（全長で正規化）です。等速なら点線の直線になるはずが、実際には曲がっています。傾きが緩い区間は $t$ が進んでも距離が伸びない、つまり**遅い**区間です。
+デモのグラフは $s(t)$（全長で正規化）です。等速なら点線の直線になるはずが、実際には曲がっています。傾きが緩い区間は $t$ が進んでも距離が伸びない、つまり**遅い**区間です。
 
 ## 実装のポイント
 
 ```ts
-function buildArcLengthTable(curve: Curve, samples = 200) {
+function buildArcLengthTable(curve: Curve<Vector3>, samples = 200) {
   const lengths = [0];
   let prev = curve.getPoint(0);
   for (let i = 1; i <= samples; i++) {
@@ -48,15 +61,15 @@ function buildArcLengthTable(curve: Curve, samples = 200) {
 }
 
 function tAtDistance(lengths: number[], s: number) {
-  let lo = 0,
-    hi = lengths.length - 1;
-  while (lo < hi - 1) {
-    const mid = (lo + hi) >> 1;
-    if (lengths[mid] < s) lo = mid;
-    else hi = mid;
+  let low = 0;
+  let high = lengths.length - 1;
+  while (low < high - 1) {
+    const middle = Math.floor((low + high) / 2);
+    if (lengths[middle] < s) low = middle;
+    else high = middle;
   }
-  const f = (s - lengths[lo]) / (lengths[hi] - lengths[lo]);
-  return (lo + f) / (lengths.length - 1);
+  const f = (s - lengths[low]) / (lengths[high] - lengths[low]);
+  return (low + f) / (lengths.length - 1);
 }
 ```
 
@@ -69,9 +82,3 @@ function tAtDistance(lengths: number[], s: number) {
 - **分割数が少ないと速度むらが残る**：表の区間内は直線とみなしているので、急カーブでは誤差が出ます。デモで分割数を 3〜5 にすると、水色の車もぎくしゃくします。
 - **閉じた曲線の継ぎ目**：ループするコースでは、$s = L$（全長）と $s = 0$ が同じ点になるよう、剰余の扱いに注意します。
 - **速度が可変の場合**：加減速したいなら、距離 $s$ 自体を時間の関数（イージングや物理）で動かし、その $s$ から $t$ を引きます。「速さの設計」と「形の設計」を分離できるのがこの手法の利点です。
-
-## デモで試すこと
-
-1. 赤い車（$t$ を一定に増やす）は、通過点が詰まった左上のカーブで遅くなり、間隔の広い長い直線で急加速します。水色の車（弧長）は常に同じ速さです。
-2. 「等間隔の目盛り」の赤い点は $t$ を等間隔にした位置、水色は距離を等間隔にした位置です。赤は偏り、水色は均等に並びます。
-3. 「弧長テーブルの分割数」を 3 にすると、表が粗すぎて水色の車にも速度むらが出ます。

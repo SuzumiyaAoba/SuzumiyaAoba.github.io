@@ -19,10 +19,18 @@ type Style = keyof typeof styles;
 const isStyle = (value: unknown): value is Style =>
   typeof value === "string" && Object.hasOwn(styles, value);
 
+const captions: Record<Source, string> = {
+  both: "深度の差で外形を、法線の差で折れ目を見つける。両方を合わせると、物の形をなぞる線になる。",
+  depth:
+    "深度の差だけでは、手前と奥の境目は取れるが、箱の角や、壁と床のつなぎ目のような折れ目は取れない。",
+  normal:
+    "法線の差だけでは、角や折れ目は取れるが、同じ向きの面が前後に重なる境目は取れない。",
+};
+
 export const demo: DemoModule = {
   alt: "描いた画面の深度（カメラからの距離）と法線（面の向き）を隣の画素と比べ、差が大きい場所に線を引く輪郭検出のデモ。深度の差は物の外形（手前と奥の境目）を、法線の差は同じ物の中の折れ目や角を見つける。線だけを取り出して紙の上に描くと、漫画や設計図のような表現になる。",
   camera: { position: [0, 2.2, 7.5], target: [0, 1.8, -4] },
-  studio: { background: "#07090f" },
+  studio: { background: "#07090f", floor: false },
   controls: [
     {
       type: "select",
@@ -75,12 +83,22 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.coral, label: "深度の差（外形）" },
-    { color: palette.cyan, label: "法線の差（折れ目）" },
+    {
+      color: palette.coral,
+      label: "深度の差（外形）",
+      when: [{ key: "style", is: ["edges"] }],
+    },
+    {
+      color: palette.cyan,
+      label: "法線の差（折れ目）",
+      when: [{ key: "style", is: ["edges"] }],
+    },
   ],
   setup(context) {
     const { scene, renderer, camera, params } = context;
     const showcase = showcaseScene(context);
+    // 線画の塗りが石畳の模様でまだらにならないよう、床は無地にする
+    showcase.floor.material.map = null;
     const colorTarget = screenTarget(context, { depth: true });
     const normalTarget = screenTarget(context, { float: false });
     const uniforms = {
@@ -131,11 +149,13 @@ export const demo: DemoModule = {
             // 斜めに見た床を誤検出せず、前後の段差だけを線にできる
             float w0 = 1.0 / d0;
             float depthEdge = (abs(1.0 / d1 + 1.0 / d3 - 2.0 * w0) + abs(1.0 / d2 + 1.0 / d4 - 2.0 * w0)) / w0;
+            // 法線も 2 階差分にすると、球のようになめらかに向きが変わる面は線にならない
+            vec3 n0 = normalAt(vUv) * 2.0;
             vec3 n1 = normalAt(vUv + o);
             vec3 n2 = normalAt(vUv + vec2(o.x, -o.y));
             vec3 n3 = normalAt(vUv - o);
             vec3 n4 = normalAt(vUv - vec2(o.x, -o.y));
-            float normalEdge = length(n1 - n3) + length(n2 - n4);
+            float normalEdge = length(n1 + n3 - n0) + length(n2 + n4 - n0);
             float depthLine = uSource > 1.5 ? 0.0 : smoothstep(uDepthThreshold, uDepthThreshold * 1.5, depthEdge);
             float normalLine = uSource > 0.5 && uSource < 1.5 ? 0.0 : smoothstep(uNormalThreshold, uNormalThreshold * 1.4, normalEdge);
             float line = max(depthLine, normalLine);
@@ -159,9 +179,12 @@ export const demo: DemoModule = {
       })
     );
     const size = new Vector2();
+    let widthScale = 1;
     context.onResize(() => {
       renderer.getDrawingBufferSize(size);
       uniforms.uTexel.value.set(1 / size.x, 1 / size.y);
+      // 画素の細かさが違っても、画面に対する線の太さをそろえる
+      widthScale = Math.max(0.6, size.y / 640);
     });
     context.setRender(() => {
       renderer.setRenderTarget(colorTarget);
@@ -183,13 +206,11 @@ export const demo: DemoModule = {
         uniforms.uStyle.value = styles[style];
         uniforms.uDepthThreshold.value = Number(params["depthThreshold"]);
         uniforms.uNormalThreshold.value = Number(params["normalThreshold"]);
-        uniforms.uWidth.value = Number(params["width"]);
+        uniforms.uWidth.value = Number(params["width"]) * widthScale;
         context.caption(
-          source === "depth"
-            ? "深度の差だけだと、手前と奥の境目（外形）は取れるが、同じ物の中の角や、壁と床のつなぎ目のような折れ目は取れない。"
-            : source === "normal"
-              ? "法線の差だけだと、面の向きが変わる角や折れ目は取れるが、同じ向きの面が前後に重なる境目は取れない。"
-              : "深度の差で外形を、法線の差で折れ目を見つけて合わせると、物の形がよく分かる線になる。"
+          style === "edges" && source === "both"
+            ? "赤が深度の差、青緑が法線の差で見つかった線。両方で見つかった場所は白くなる。"
+            : captions[source]
         );
       },
     };

@@ -4,59 +4,112 @@ import {
   Group,
   Mesh,
   RingGeometry,
+  TorusGeometry,
   Vector3,
 } from "three";
-import { palette, polyline, standard } from "../../kit";
-import { hudGraph } from "../../widgets";
+import { drone } from "../../drone";
+import { flagstones } from "../../flagstones";
+import { part, plantField, solidProp } from "../../flora";
+import { arrow, clamp, palette, standard } from "../../kit";
+import { meadow } from "../../meadow";
+import { historyGraph } from "../../widgets";
 import type { DemoModule } from "../../types";
 
 const GRAVITY = 9.8;
 const MASS = 1;
-const MAX_THRUST = 30;
-const HISTORY = 300;
+const MAX_THRUST = 15;
+/** 着地しているときの機体の高さ。 */
+const FLOOR = 0.2;
 const SUBSTEPS = 6;
+/** 突風の強さ（N）と、吹く時間（秒）。 */
+const GUST = 12;
+const GUST_SECONDS = 0.3;
 
-function drone() {
-  const group = new Group();
-  const body = new Mesh(
-    new BoxGeometry(0.7, 0.18, 0.7),
-    standard("#2b3444", { metalness: 0.5, roughness: 0.35 })
-  );
-  const light = new Mesh(
-    new BoxGeometry(0.3, 0.05, 0.05),
-    standard(palette.cyan, { emissive: 1.5 })
-  );
-  light.position.set(0, 0.02, 0.36);
-  group.add(body, light);
-  const rotors: Mesh[] = [];
-  for (const [x, z] of [
-    [1, 1],
-    [1, -1],
-    [-1, 1],
-    [-1, -1],
-  ] as const) {
-    const arm = new Mesh(new BoxGeometry(0.6, 0.05, 0.06), standard("#3b475a"));
-    arm.position.set(x * 0.36, 0, z * 0.36);
-    arm.rotation.y = x * z > 0 ? -Math.PI / 4 : Math.PI / 4;
-    const rotor = new Mesh(
-      new CylinderGeometry(0.28, 0.28, 0.02, 24),
-      standard("#d6d1c8", { roughness: 0.3 })
-    );
-    rotor.material.transparent = true;
-    rotor.material.opacity = 0.45;
-    rotor.position.set(x * 0.55, 0.1, z * 0.55);
-    group.add(arm, rotor);
-    rotors.push(rotor);
+/** 目盛りの柱の位置と高さ（m）。 */
+const POLE = { x: -1.75, height: 5 };
+/** 力の矢印の長さ（1 N あたりの m）と、機体の右に並べる位置。 */
+const FORCE_SCALE = 0.07;
+/** これより小さい力（N）は、矢印を描かない。 */
+const MIN_FORCE = 0.4;
+const TERMS = [
+  { name: "P", color: palette.amber, x: 1.25 },
+  { name: "I", color: palette.lime, x: 1.6 },
+  { name: "D", color: palette.violet, x: 1.95 },
+] as const;
+
+const TREES = [
+  [-5.6, -3.6, 2.6],
+  [-3.7, -4.6, 2],
+  [5.4, -4.4, 2.4],
+  [3.4, -5, 1.7],
+] as const;
+
+/** いまのゲインで起こることを、釣り合いと安定性の条件から選んで説明する。 */
+function describe(kp: number, ki: number, kd: number, goal: number) {
+  const sag = (MASS * GRAVITY) / Math.max(kp, 1e-6);
+  if (ki === 0 && sag >= goal - FLOOR) {
+    return "釣り合う高さが床より低いので、床まで沈んで浮き上がれない。Kp を上げるか、Ki を足す。";
   }
-  group.traverse((child) => {
-    child.castShadow = true;
-  });
-  return Object.assign(group, { rotors });
+  if (ki === 0 && kd === 0) {
+    return "P だけ：誤差に比例した力は「ばね」と同じ。減速させる力がないので、上下に揺れ続ける。";
+  }
+  if (ki === 0) {
+    return `P + D：揺れは収まるが、重力を支える推力を誤差から作るため、目標の約 ${sag.toFixed(2)} m 下で釣り合う。`;
+  }
+  // 特性方程式 s³ + Kd s² + Kp s + Ki = 0 が安定になる条件（ラウス・フルビッツ、質量 1）
+  if (kp * kd <= ki) {
+    return "Ki が Kp × Kd 以上：積み上げた推力が効きすぎて、揺れが収まらずに大きくなる。";
+  }
+  return `P + I + D：積み上げた I 項が重力分の推力を受け持ち、約 ${(kp / ki).toFixed(1)} 秒の時定数で誤差が 0 に近づく。`;
+}
+
+/** 0.5 m ごとに赤と白を塗り分けた、測量用の柱。 */
+function measuringPole() {
+  const band = 0.5;
+  return solidProp([
+    part(
+      new CylinderGeometry(0.2, 0.24, 0.08, 12).translate(0, 0.04, 0),
+      "#5a5f69"
+    ),
+    ...Array.from({ length: POLE.height / band }, (_, index) =>
+      part(
+        new CylinderGeometry(0.045, 0.045, band, 10).translate(
+          0,
+          (index + 0.5) * band,
+          0
+        ),
+        index % 2 === 0 ? "#e8e2d6" : "#b8443a"
+      )
+    ),
+  ]);
+}
+
+/** 白い輪と H の印を描いた離着陸場。 */
+function helipad() {
+  const paint = standard("#e8e2d6", { roughness: 0.9 });
+  const ring = new Mesh(
+    new RingGeometry(0.92, 1.04, 56).rotateX(-Math.PI / 2),
+    paint
+  );
+  const bars = [
+    new BoxGeometry(0.12, 0.004, 0.8).translate(-0.26, 0, 0),
+    new BoxGeometry(0.12, 0.004, 0.8).translate(0.26, 0, 0),
+    new BoxGeometry(0.42, 0.004, 0.12),
+  ].map((geometry) => new Mesh(geometry, paint));
+  const marks = new Group().add(ring, ...bars);
+  for (const mark of marks.children) {
+    mark.receiveShadow = true;
+  }
+  marks.position.y = 0.012;
+  const pad = new Group().add(flagstones(4.8, 3.6, { tile: 0.6 }), marks);
+  pad.position.y = 0.04;
+  return pad;
 }
 
 export const demo: DemoModule = {
-  alt: "目標の高さでホバリングしようとするドローン。比例（P）だけでは振動し、微分（D）を加えると揺れが収まるが、重力のせいで目標より少し下で止まる。積分（I）を加えるとその誤差も消える。右下のグラフは高さの履歴。",
-  camera: { position: [3.4, 3.2, 5.6], target: [0, 2.2, 0] },
+  alt: "離着陸場の上で、目標の高さの輪に合わせて浮こうとするドローン。比例（P）だけでは上下に揺れ続け、微分（D）を加えると揺れが収まるが、重力のせいで輪より少し下で止まる。積分（I）を加えるとその誤差も消える。機体の横の矢印は 3 つの項が出す推力、グラフは高さの変化。",
+  camera: { position: [2.6, 3.4, 8], target: [0.55, 2.2, 0] },
+  studio: { floor: false },
   controls: [
     {
       type: "range",
@@ -89,81 +142,108 @@ export const demo: DemoModule = {
       type: "select",
       key: "target",
       label: "目標の高さ",
-      value: "3",
+      value: "2.5",
       options: [
         { value: "1.5", label: "1.5 m" },
-        { value: "3", label: "3 m" },
-        { value: "4.2", label: "4.2 m" },
+        { value: "2.5", label: "2.5 m" },
+        { value: "3.5", label: "3.5 m" },
       ],
     },
     { type: "button", key: "gust", label: "下向きの突風" },
   ],
   legend: [
-    { color: palette.amber, label: "目標の高さ" },
+    { color: palette.coral, label: "目標の高さ" },
     { color: palette.cyan, label: "実際の高さ" },
+    { color: palette.amber, label: "P の推力" },
+    { color: palette.lime, label: "I の推力" },
+    { color: palette.violet, label: "D の推力" },
   ],
   setup(context) {
     const { scene, params } = context;
-    const craft = drone();
-    craft.scale.setScalar(1.3);
-    scene.add(craft);
-    // 高さの目盛り付きポール
-    const ruler = new Mesh(
-      new CylinderGeometry(0.025, 0.025, 5, 8),
-      standard("#4b576b")
+    const craft = drone({ core: palette.cyan });
+    craft.scale.setScalar(1.25);
+    const trees = plantField("broadleaf", TREES.length);
+    for (const [x, z, height] of TREES) {
+      trees.plant(new Vector3(x, 0, z), height, x * 3);
+    }
+    trees.commit();
+    const pole = measuringPole();
+    pole.position.set(POLE.x, 0, 0);
+    const hoop = new Mesh(
+      new TorusGeometry(1.05, 0.025, 8, 72).rotateX(Math.PI / 2),
+      standard(palette.coral, { emissive: 0.7 })
     );
-    ruler.position.set(-1.6, 2.5, 0);
-    scene.add(ruler);
-    for (let meter = 1; meter <= 4; meter++) {
-      const tick = new Mesh(
-        new BoxGeometry(0.22, 0.02, 0.02),
-        standard(palette.muted)
-      );
-      tick.position.set(-1.6, meter, 0);
+    scene.add(meadow(14, 11), helipad(), trees, pole, craft, hoop);
+    for (let meter = 1; meter <= POLE.height; meter++) {
       const label = context.label(`${meter} m`, {
         tone: "muted",
         color: palette.muted,
       });
-      label.position.set(-1.95, meter, 0);
-      scene.add(tick, label);
+      label.position.set(POLE.x - 0.45, meter, 0);
+      scene.add(label);
     }
-    const pad = new Mesh(
-      new RingGeometry(0.5, 0.7, 48),
-      standard(palette.amber, { emissive: 0.4 })
-    );
-    pad.rotation.x = -Math.PI / 2;
-    pad.position.y = 0.01;
-    const targetLine = polyline(
-      [new Vector3(-2, 3, 0), new Vector3(2, 3, 0)],
-      palette.amber,
-      {
-        width: 2,
-        dashed: true,
-        dashSize: 0.15,
-        gapSize: 0.1,
-      }
-    );
-    const targetLabel = context.label("目標", { color: palette.amber });
-    scene.add(pad, targetLine, targetLabel);
+    const terms = TERMS.map(({ name, color, x }) => {
+      const shaft = arrow(color, { radius: 0.035 });
+      const label = context.label(name, { color, short: "" });
+      scene.add(shaft, label);
+      return { shaft, label, x };
+    });
 
-    const graph = hudGraph(context, {
-      title: "高さ（直近 5 秒）",
+    const graph = historyGraph(context, {
+      title: "高さ（m、直近 5 秒）",
       min: 0,
       max: 5,
-      xLabel: "時間",
+      seconds: 5,
+      series: [{ color: palette.coral, dashed: true }, { color: palette.cyan }],
     });
-    const history = Array.from({ length: HISTORY }, () => 0);
-    let height = 0.1;
+    let height = FLOOR;
     let velocity = 0;
     let integral = 0;
-    let previousError = 0;
     let thrust = 0;
     let gust = 0;
+
+    const advance = (h: number, goal: number) => {
+      const kp = Number(params["kp"]);
+      const kd = Number(params["kd"]);
+      const ki = Number(params["ki"]);
+      const error = goal - height;
+      // D 項は誤差ではなく測定値（高さ）の変化から取る。目標を切り替えても推力が跳ねない
+      const wanted = kp * error + ki * integral - kd * velocity;
+      thrust = clamp(wanted, 0, MAX_THRUST);
+      // 推力が上限や 0 に張り付いている間は、張り付きを強める向きの積み上げを止める
+      const isStuck =
+        wanted !== thrust && Math.sign(error) === Math.sign(wanted - thrust);
+      if (ki === 0) {
+        integral = 0;
+      } else if (!isStuck) {
+        integral += error * h;
+      }
+      const push = gust > 0 ? GUST : 0;
+      velocity += ((thrust - push) / MASS - GRAVITY) * h;
+      height += velocity * h;
+      if (height < FLOOR) {
+        height = FLOOR;
+        velocity = Math.max(0, velocity);
+      }
+    };
+
+    /** 3 つの項が出す推力を、機体の右に矢印で並べる。 */
+    const drawTerms = (forces: readonly number[]) => {
+      for (const [index, { shaft, label, x }] of terms.entries()) {
+        const length = clamp(forces[index] ?? 0, -MAX_THRUST, MAX_THRUST);
+        shaft.visible = Math.abs(length) > MIN_FORCE;
+        shaft.set(
+          new Vector3(x, height, 0),
+          new Vector3(0, length * FORCE_SCALE, 0)
+        );
+        label.position.set(x, height - Math.sign(length || 1) * 0.2, 0);
+      }
+    };
 
     return {
       action(key) {
         if (key === "gust") {
-          gust = 0.35;
+          gust = GUST_SECONDS;
         }
       },
       update({ dt, time }) {
@@ -171,67 +251,24 @@ export const demo: DemoModule = {
         const kd = Number(params["kd"]);
         const ki = Number(params["ki"]);
         const goal = Number(params["target"]);
-        const h = dt / SUBSTEPS;
         const steps = dt > 0 ? SUBSTEPS : 0;
         for (let step = 0; step < steps; step++) {
-          const error = goal - height;
-          integral = Math.max(-5, Math.min(5, integral + error * h));
-          const derivative = (error - previousError) / h;
-          previousError = error;
-          thrust = Math.max(
-            0,
-            Math.min(MAX_THRUST, kp * error + ki * integral + kd * derivative)
-          );
-          const disturbance = gust > 0 ? -35 : 0;
-          const acceleration = (thrust + disturbance) / MASS - GRAVITY;
-          velocity += acceleration * h;
-          height += velocity * h;
-          if (height < 0.1) {
-            height = 0.1;
-            velocity = Math.max(0, velocity);
-          }
+          advance(dt / SUBSTEPS, goal);
         }
         gust = Math.max(0, gust - dt);
         craft.position.set(0, height, 0);
         craft.rotation.z = Math.sin(time * 1.3) * 0.02;
-        for (const [index, rotor] of craft.rotors.entries()) {
-          rotor.rotation.y +=
-            dt * (8 + thrust * 3) * (index % 2 === 0 ? 1 : -1);
-        }
-        targetLine.setPoints([
-          new Vector3(-2, goal, 0),
-          new Vector3(2, goal, 0),
-        ]);
-        targetLabel.position.set(-2.4, goal, 0);
-
-        if (dt > 0) {
-          history.shift();
-          history.push(height);
-          graph.setSeries([
-            { fn: () => goal, color: palette.amber, dashed: true },
-            {
-              fn: (t) =>
-                history[Math.min(HISTORY - 1, Math.floor(t * (HISTORY - 1)))] ??
-                0,
-              color: palette.cyan,
-            },
-          ]);
-          graph.setMarker(1);
-        }
+        craft.spin(dt * (6 + thrust * 1.6));
+        hoop.position.y = goal;
         const error = goal - height;
+        drawTerms([kp * error, ki * integral, -kd * velocity]);
+        graph.push([goal, height], dt);
         context.readout("誤差 e", `${error.toFixed(3)} m`);
         context.readout(
           "推力",
           `${thrust.toFixed(1)} N（重力 ${(MASS * GRAVITY).toFixed(1)} N）`
         );
-        context.readout("積分項 Ki·∫e", (ki * integral).toFixed(2));
-        context.caption(
-          kd === 0
-            ? "P だけ：誤差に比例した力は『ばね』と同じ。減速する力がないので上下に揺れ続ける。"
-            : ki === 0
-              ? `P + D：揺れは収まるが、重力を支える推力を誤差から作るため、目標の約 ${((MASS * GRAVITY) / Math.max(kp, 0.1)).toFixed(2)} m 下で釣り合ってしまう。`
-              : "P + I + D：誤差を積み上げた I 項が重力分の推力を肩代わりし、定常誤差が 0 に近づく。"
-        );
+        context.caption(describe(kp, ki, kd, goal));
       },
     };
   },

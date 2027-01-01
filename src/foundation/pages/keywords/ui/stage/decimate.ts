@@ -4,6 +4,12 @@
  * 列を先頭から k 個だけ適用すれば、好きな面数の形をすぐに作れる（プログレッシブメッシュ）。
  */
 
+import type { Surface } from "./triangle-surface";
+import { length3 } from "./numeric";
+
+/** 減らした形。owner は、元の頂点がどの頂点にまとめられたか。 */
+export type Reduced = Surface & { owner: Uint32Array };
+
 type Quadric = Float64Array; // 対称 4×4 行列の上三角 10 要素
 
 const quadric = () => new Float64Array(10);
@@ -29,36 +35,24 @@ function addPlane(
 }
 
 /** 点 (x, y, z) の二次誤差 vᵀQv。 */
-function evaluate(q: Quadric, x: number, y: number, z: number) {
-  const [
-    q0 = 0,
-    q1 = 0,
-    q2 = 0,
-    q3 = 0,
-    q4 = 0,
-    q5 = 0,
-    q6 = 0,
-    q7 = 0,
-    q8 = 0,
-    q9 = 0,
-  ] = q;
-  return (
-    q0 * x * x +
-    2 * q1 * x * y +
-    2 * q2 * x * z +
-    2 * q3 * x +
-    q4 * y * y +
-    2 * q5 * y * z +
-    2 * q6 * y +
-    q7 * z * z +
-    2 * q8 * z +
-    q9
-  );
-}
+const evaluate = (q: Quadric, x: number, y: number, z: number) =>
+  x *
+    ((q[0] ?? 0) * x + 2 * ((q[1] ?? 0) * y + (q[2] ?? 0) * z + (q[3] ?? 0))) +
+  y * ((q[4] ?? 0) * y + 2 * ((q[5] ?? 0) * z + (q[6] ?? 0))) +
+  z * ((q[7] ?? 0) * z + 2 * (q[8] ?? 0)) +
+  (q[9] ?? 0);
 
 /** 誤差が最小になる位置（3×3 の連立方程式）。解けなければ null。 */
 function optimal(q: Quadric): [number, number, number] | null {
-  const [a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0, i = 0] = q;
+  const a = q[0] ?? 0;
+  const b = q[1] ?? 0;
+  const c = q[2] ?? 0;
+  const d = q[3] ?? 0;
+  const e = q[4] ?? 0;
+  const f = q[5] ?? 0;
+  const g = q[6] ?? 0;
+  const h = q[7] ?? 0;
+  const i = q[8] ?? 0;
   // | a b c | |x|   |-d|
   // | b e f | |y| = |-g|
   // | c f h | |z|   |-i|
@@ -73,18 +67,6 @@ function optimal(q: Quadric): [number, number, number] | null {
   const z =
     (a * (e * -i + g * f) - b * (b * -i + g * c) - d * (b * f - e * c)) / det;
   return [x, y, z];
-}
-
-/** 3 点が作る三角形の法線（正規化しない）。 */
-function triangleNormal(r: number[][]) {
-  const [r0 = [0, 0, 0], r1 = [0, 0, 0], r2 = [0, 0, 0]] = r;
-  const ux = (r1[0] ?? 0) - (r0[0] ?? 0);
-  const uy = (r1[1] ?? 0) - (r0[1] ?? 0);
-  const uz = (r1[2] ?? 0) - (r0[2] ?? 0);
-  const vx = (r2[0] ?? 0) - (r0[0] ?? 0);
-  const vy = (r2[1] ?? 0) - (r0[1] ?? 0);
-  const vz = (r2[2] ?? 0) - (r0[2] ?? 0);
-  return [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx];
 }
 
 export type Collapse = {
@@ -159,12 +141,11 @@ class Heap {
 }
 
 /**
- * positions（x, y, z の並び）と triangles（3 つずつの頂点番号）から、縮約の列を作る。
+ * 縮約の列を作る。
  * 面が裏返る縮約はしない。境界の辺には、面に垂直な平面の誤差を足して形を保つ。
  */
 export function qemSequence(
-  positions: Float32Array,
-  triangles: Uint32Array,
+  { positions, triangles }: Surface,
   minTriangles = 8
 ) {
   const vertexCount = positions.length / 3;
@@ -182,7 +163,7 @@ export function qemSequence(
     }
   }
   const quadrics = Array.from({ length: vertexCount }, quadric);
-  const edgeUse = new Map<string, number>();
+  const edgeUse = new Map<number, number>();
   countEdgeUsage(triCount, tris, pos, quadrics, edgeUse);
   // 境界の辺：辺を含み、面に垂直な平面を強い重みで足す（輪郭が崩れないように）
   collectValidTriangles(triCount, tris, edgeUse, pos, quadrics);
@@ -205,25 +186,11 @@ export function qemSequence(
     const bx = pos[b * 3] ?? 0;
     const by = pos[b * 3 + 1] ?? 0;
     const bz = pos[b * 3 + 2] ?? 0;
-    const candidates: [number, number, number][] = [
-      [ax, ay, az],
-      [bx, by, bz],
-      [(ax + bx) / 2, (ay + by) / 2, (az + bz) / 2],
-    ];
-    // 最適な位置が辺から遠く離れる場合（ほぼ平らな所で起きやすい）は使わない
-    if (
-      best &&
-      Math.hypot(
-        best[0] - (ax + bx) / 2,
-        best[1] - (ay + by) / 2,
-        best[2] - (az + bz) / 2
-      ) <
-        Math.hypot(ax - bx, ay - by, az - bz) * 2
-    ) {
-      candidates.unshift(best);
-    }
+    const mx = (ax + bx) / 2;
+    const my = (ay + by) / 2;
+    const mz = (az + bz) / 2;
     let cost = Number.POSITIVE_INFINITY;
-    for (const [x, y, z] of candidates) {
+    const consider = (x: number, y: number, z: number) => {
       const value = evaluate(combined, x, y, z);
       if (value < cost) {
         cost = value;
@@ -231,15 +198,27 @@ export function qemSequence(
         target[1] = y;
         target[2] = z;
       }
+    };
+    // 最適な位置が辺から遠く離れる場合（ほぼ平らな所で起きやすい）は使わない
+    if (
+      best &&
+      length3(best[0] - mx, best[1] - my, best[2] - mz) <
+        length3(ax - bx, ay - by, az - bz) * 2
+    ) {
+      consider(...best);
     }
+    consider(ax, ay, az);
+    consider(bx, by, bz);
+    consider(mx, my, mz);
     return Math.max(0, cost);
   };
-  const pushEdges = (v: number) => {
+  /** v につながる辺をキューに入れる。from より小さい番号の相手とは結ばない。 */
+  const pushEdges = (v: number, from = 0) => {
     const neighbors = new Set<number>();
     for (const t of vertexTris[v] ?? []) {
       for (let k = 0; k < 3; k++) {
         const other = tris[t * 3 + k] ?? 0;
-        if (other !== v) {
+        if (other !== v && other >= from) {
           neighbors.add(other);
         }
       }
@@ -253,11 +232,12 @@ export function qemSequence(
       });
     }
   };
+  // 最初は、どの辺も番号の小さい頂点の側から 1 回だけ入れる
   for (let v = 0; v < vertexCount; v++) {
-    pushEdges(v);
+    pushEdges(v, v);
   }
 
-  /** v を新しい位置へ動かしたとき、v の周りの面が裏返らないか。 */
+  /** v を (x, y, z) へ動かしたとき、v の周りの面が裏返らないか。skipWith を含む面は消えるので調べない。 */
   const flips = (
     v: number,
     skipWith: number,
@@ -266,28 +246,18 @@ export function qemSequence(
     z: number
   ) => {
     for (const t of vertexTris[v] ?? []) {
-      const corners = [
-        tris[t * 3] ?? 0,
-        tris[t * 3 + 1] ?? 0,
-        tris[t * 3 + 2] ?? 0,
-      ];
-      if (corners.includes(skipWith)) {
-        continue; // 消える面
+      // v の次と、その次の頂点（面の並び順のまま）
+      let corner = 0;
+      while (corner < 2 && tris[t * 3 + corner] !== v) {
+        corner++;
       }
-      const p = corners.map((c) =>
-        c === v
-          ? [x, y, z]
-          : [pos[c * 3] ?? 0, pos[c * 3 + 1] ?? 0, pos[c * 3 + 2] ?? 0]
-      );
-      const q = corners.map((c) => [
-        pos[c * 3] ?? 0,
-        pos[c * 3 + 1] ?? 0,
-        pos[c * 3 + 2] ?? 0,
-      ]);
-      const [n0 = 0, n1 = 0, n2 = 0] = triangleNormal(p);
-      const [m0 = 0, m1 = 0, m2 = 0] = triangleNormal(q);
-      const lengths = Math.hypot(n0, n1, n2) * Math.hypot(m0, m1, m2);
-      if (lengths < 1e-18 || (n0 * m0 + n1 * m1 + n2 * m2) / lengths < 0.2) {
+      const p = tris[t * 3 + ((corner + 1) % 3)] ?? 0;
+      const q = tris[t * 3 + ((corner + 2) % 3)] ?? 0;
+      if (
+        p !== skipWith &&
+        q !== skipWith &&
+        turnsOver(pos, v, p, q, x, y, z)
+      ) {
         return true;
       }
     }
@@ -348,12 +318,49 @@ export function qemSequence(
   return sequence;
 }
 
+/** 辺を、向きによらない 1 つの数で表す。 */
+export const edgeKey = (p: number, q: number) =>
+  Math.min(p, q) * 1e6 + Math.max(p, q);
+
+/** 三角形 (v, p, q) の v を (x, y, z) へ動かすと、面の向きが大きく変わるか。 */
+function turnsOver(
+  pos: Float64Array,
+  v: number,
+  p: number,
+  q: number,
+  x: number,
+  y: number,
+  z: number
+) {
+  const px = pos[p * 3] ?? 0;
+  const py = pos[p * 3 + 1] ?? 0;
+  const pz = pos[p * 3 + 2] ?? 0;
+  const ex = (pos[q * 3] ?? 0) - px;
+  const ey = (pos[q * 3 + 1] ?? 0) - py;
+  const ez = (pos[q * 3 + 2] ?? 0) - pz;
+  // 動かさない辺 p→q と、動かす前後の頂点へ向かう辺の外積
+  const ax = (pos[v * 3] ?? 0) - px;
+  const ay = (pos[v * 3 + 1] ?? 0) - py;
+  const az = (pos[v * 3 + 2] ?? 0) - pz;
+  const bx = x - px;
+  const by = y - py;
+  const bz = z - pz;
+  const n0 = ey * az - ez * ay;
+  const n1 = ez * ax - ex * az;
+  const n2 = ex * ay - ey * ax;
+  const m0 = ey * bz - ez * by;
+  const m1 = ez * bx - ex * bz;
+  const m2 = ex * by - ey * bx;
+  const lengths = length3(n0, n1, n2) * length3(m0, m1, m2);
+  return lengths < 1e-18 || (n0 * m0 + n1 * m1 + n2 * m2) / lengths < 0.2;
+}
+
 function countEdgeUsage(
   triCount: number,
   tris: Int32Array<ArrayBuffer>,
   pos: Float64Array<ArrayBuffer>,
   quadrics: Float64Array<ArrayBuffer>[],
-  edgeUse: Map<string, number>
+  edgeUse: Map<number, number>
 ) {
   for (let t = 0; t < triCount; t++) {
     const a = tris[t * 3] ?? 0;
@@ -368,7 +375,7 @@ function countEdgeUsage(
     let nx = uy * vz - uz * vy;
     let ny = uz * vx - ux * vz;
     let nz = ux * vy - uy * vx;
-    const area = Math.hypot(nx, ny, nz);
+    const area = length3(nx, ny, nz);
     if (area < 1e-12) {
       continue;
     }
@@ -388,7 +395,7 @@ function countEdgeUsage(
       [b, c],
       [c, a],
     ] as const) {
-      const key = p < q ? `${p},${q}` : `${q},${p}`;
+      const key = edgeKey(p, q);
       edgeUse.set(key, (edgeUse.get(key) ?? 0) + 1);
     }
   }
@@ -397,7 +404,7 @@ function countEdgeUsage(
 function collectValidTriangles(
   triCount: number,
   tris: Int32Array<ArrayBuffer>,
-  edgeUse: Map<string, number>,
+  edgeUse: Map<number, number>,
   pos: Float64Array<ArrayBuffer>,
   quadrics: Float64Array<ArrayBuffer>[]
 ) {
@@ -410,7 +417,7 @@ function collectValidTriangles(
       [b, c],
       [c, a],
     ] as const) {
-      const key = p < q ? `${p},${q}` : `${q},${p}`;
+      const key = edgeKey(p, q);
       if (edgeUse.get(key) !== 1) {
         continue;
       }
@@ -429,7 +436,7 @@ function collectValidTriangles(
       let nx = ey * fnz - ez * fny;
       let ny = ez * fnx - ex * fnz;
       let nz = ex * fny - ey * fnx;
-      const length = Math.hypot(nx, ny, nz);
+      const length = length3(nx, ny, nz);
       if (length < 1e-12) {
         continue;
       }
@@ -441,7 +448,7 @@ function collectValidTriangles(
         ny * (pos[p * 3 + 1] ?? 0) +
         nz * (pos[p * 3 + 2] ?? 0)
       );
-      const weight = Math.hypot(ex, ey, ez) * 1000;
+      const weight = length3(ex, ey, ez) * 1000;
       addPlane(quadrics[p] ?? quadric(), nx, ny, nz, d, weight);
       addPlane(quadrics[q] ?? quadric(), nx, ny, nz, d, weight);
     }
@@ -482,116 +489,98 @@ function remapCollapsedTriangles(
   return triangleCount;
 }
 
-/** 縮約の列の先頭 count 個を適用した形（三角形ごとの位置の配列）。 */
+/** 縮約の列の先頭 count 個を適用した形。頂点の番号は元の形のまま使う。 */
 export function applyCollapses(
-  positions: Float32Array,
-  triangles: Uint32Array,
+  source: Surface,
   sequence: readonly Collapse[],
   count: number
-) {
-  const vertexCount = positions.length / 3;
-  const parent = new Int32Array(vertexCount);
-  for (let v = 0; v < vertexCount; v++) {
-    parent[v] = v;
+): Reduced {
+  const owner = new Uint32Array(source.positions.length / 3);
+  for (let v = 0; v < owner.length; v++) {
+    owner[v] = v;
   }
-  const pos = Float32Array.from(positions);
-  for (let n = 0; n < Math.min(count, sequence.length); n++) {
-    const step = sequence[n];
-    if (!step) {
-      continue;
-    }
-    parent[step.remove] = step.keep;
-    pos[step.keep * 3] = step.x;
-    pos[step.keep * 3 + 1] = step.y;
-    pos[step.keep * 3 + 2] = step.z;
+  const positions = Float32Array.from(source.positions);
+  for (const step of sequence.slice(0, count)) {
+    owner[step.remove] = step.keep;
+    positions[step.keep * 3] = step.x;
+    positions[step.keep * 3 + 1] = step.y;
+    positions[step.keep * 3 + 2] = step.z;
   }
-  const find = (v: number) => {
+  for (let v = 0; v < owner.length; v++) {
     let root = v;
-    while (parent[root] !== root) {
-      root = parent[root] ?? root;
+    while (owner[root] !== root) {
+      root = owner[root] ?? root;
     }
-    return root;
-  };
-  const out: number[] = [];
+    owner[v] = root;
+  }
+  return { positions, triangles: mergeTriangles(source, owner), owner };
+}
+
+/** 頂点をまとめたあとに残る三角形。つぶれたものと、同じ向きに重なったものは除く。 */
+function mergeTriangles({ positions, triangles }: Surface, owner: Uint32Array) {
+  const span = positions.length / 3;
+  const kept: number[] = [];
+  const seen = new Set<number>();
   for (let t = 0; t < triangles.length; t += 3) {
-    const a = find(triangles[t] ?? 0);
-    const b = find(triangles[t + 1] ?? 0);
-    const c = find(triangles[t + 2] ?? 0);
+    const a = owner[triangles[t] ?? 0] ?? 0;
+    const b = owner[triangles[t + 1] ?? 0] ?? 0;
+    const c = owner[triangles[t + 2] ?? 0] ?? 0;
     if (a === b || b === c || c === a) {
       continue;
     }
-    for (const v of [a, b, c]) {
-      out.push(pos[v * 3] ?? 0, pos[v * 3 + 1] ?? 0, pos[v * 3 + 2] ?? 0);
+    // いちばん小さい番号から始まるように回し、並び順（表裏）は変えない
+    const least = Math.min(a, b, c);
+    let ring = [a, b, c];
+    if (least === b) {
+      ring = [b, c, a];
+    } else if (least === c) {
+      ring = [c, a, b];
+    }
+    const key =
+      ((ring[0] ?? 0) * span + (ring[1] ?? 0)) * span + (ring[2] ?? 0);
+    if (!seen.has(key)) {
+      seen.add(key);
+      kept.push(a, b, c);
     }
   }
-  return new Float32Array(out);
+  return new Uint32Array(kept);
 }
 
-/** 頂点クラスタリング：空間を格子に分け、同じマスの頂点を平均の 1 点にまとめる（比較用）。 */
-export function clusterVertices(
-  positions: Float32Array,
-  triangles: Uint32Array,
-  cells: number
-) {
-  let minX = Number.POSITIVE_INFINITY;
-  let minY = Number.POSITIVE_INFINITY;
-  let minZ = Number.POSITIVE_INFINITY;
-  let maxX = Number.NEGATIVE_INFINITY;
-  let maxY = Number.NEGATIVE_INFINITY;
-  let maxZ = Number.NEGATIVE_INFINITY;
-  for (let v = 0; v < positions.length; v += 3) {
-    minX = Math.min(minX, positions[v] ?? 0);
-    minY = Math.min(minY, positions[v + 1] ?? 0);
-    minZ = Math.min(minZ, positions[v + 2] ?? 0);
-    maxX = Math.max(maxX, positions[v] ?? 0);
-    maxY = Math.max(maxY, positions[v + 1] ?? 0);
-    maxZ = Math.max(maxZ, positions[v + 2] ?? 0);
-  }
-  const size = Math.max(maxX - minX, maxY - minY, maxZ - minZ) / cells + 1e-9;
-  const cellOf = new Map<string, number>();
+/** 頂点クラスタリング：空間を 1 辺 size の格子に分け、同じマスの頂点を平均の 1 点にまとめる。 */
+export function clusterVertices(source: Surface, size: number): Reduced {
+  const min = [0, 1, 2].map((axis) => {
+    let least = Number.POSITIVE_INFINITY;
+    for (let at = axis; at < source.positions.length; at += 3) {
+      least = Math.min(least, source.positions[at] ?? 0);
+    }
+    return least;
+  });
+  const cellAt = (at: number) =>
+    Math.floor(((source.positions[at] ?? 0) - (min[at % 3] ?? 0)) / size);
+  const owner = new Uint32Array(source.positions.length / 3);
+  const cells = new Map<number, number>();
   const sums: number[] = [];
   const counts: number[] = [];
-  const mapping = new Int32Array(positions.length / 3);
-  for (let v = 0; v < positions.length / 3; v++) {
-    const x = positions[v * 3] ?? 0;
-    const y = positions[v * 3 + 1] ?? 0;
-    const z = positions[v * 3 + 2] ?? 0;
-    const key = `${Math.floor((x - minX) / size)},${Math.floor((y - minY) / size)},${Math.floor((z - minZ) / size)}`;
-    let cell = cellOf.get(key);
+  for (let v = 0; v < owner.length; v++) {
+    const at = v * 3;
+    const key = cellAt(at) + 4096 * (cellAt(at + 1) + 4096 * cellAt(at + 2));
+    let cell = cells.get(key);
     if (cell === undefined) {
       cell = counts.length;
-      cellOf.set(key, cell);
+      cells.set(key, cell);
       counts.push(0);
       sums.push(0, 0, 0);
     }
-    mapping[v] = cell;
+    owner[v] = cell;
     counts[cell] = (counts[cell] ?? 0) + 1;
-    sums[cell * 3] = (sums[cell * 3] ?? 0) + x;
-    sums[cell * 3 + 1] = (sums[cell * 3 + 1] ?? 0) + y;
-    sums[cell * 3 + 2] = (sums[cell * 3 + 2] ?? 0) + z;
-  }
-  const out: number[] = [];
-  const seen = new Set<string>();
-  for (let t = 0; t < triangles.length; t += 3) {
-    const a = mapping[triangles[t] ?? 0] ?? 0;
-    const b = mapping[triangles[t + 1] ?? 0] ?? 0;
-    const c = mapping[triangles[t + 2] ?? 0] ?? 0;
-    if (a === b || b === c || c === a) {
-      continue;
-    }
-    const key = [a, b, c].toSorted((p, q) => p - q).join(",");
-    if (seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    for (const cell of [a, b, c]) {
-      const n = counts[cell] ?? 1;
-      out.push(
-        (sums[cell * 3] ?? 0) / n,
-        (sums[cell * 3 + 1] ?? 0) / n,
-        (sums[cell * 3 + 2] ?? 0) / n
-      );
+    for (let axis = 0; axis < 3; axis++) {
+      sums[cell * 3 + axis] =
+        (sums[cell * 3 + axis] ?? 0) + (source.positions[at + axis] ?? 0);
     }
   }
-  return new Float32Array(out);
+  const positions = Float32Array.from(
+    sums,
+    (sum, at) => sum / (counts[Math.floor(at / 3)] ?? 1)
+  );
+  return { positions, triangles: mergeTriangles(source, owner), owner };
 }

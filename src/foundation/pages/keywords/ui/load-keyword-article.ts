@@ -5,6 +5,7 @@ import { loadMdxScope, renderMdx } from "@/shared/lib/mdx";
 import type { Locale } from "@/shared/lib/routing";
 import { getKeywordCategories } from "../model/catalog";
 import type { Keyword } from "../model/catalog";
+import { parseKeywordSources } from "../model/sources";
 
 const fileExists = async (file: string) => {
   try {
@@ -37,10 +38,10 @@ const resolveRelated = async (value: unknown): Promise<Keyword[]> => {
   });
 };
 
-/** キーワード解説の MDX を描画し、frontmatter の関連キーワードを解決する。 */
+/** キーワード解説の MDX を描画し、frontmatter の関連キーワードと参考資料を読む。 */
 export async function loadKeywordArticle(keyword: Keyword, locale: Locale) {
   if (!keyword.contentPath) {
-    return { mdxContent: undefined, related: [] };
+    return { mdxContent: undefined, related: [], sources: [] };
   }
 
   const directory = path.join(
@@ -62,6 +63,7 @@ export async function loadKeywordArticle(keyword: Keyword, locale: Locale) {
     scope,
   });
   const related = await resolveRelated(data["related"]);
+  const sources = parseKeywordSources(data["sources"]);
 
-  return { mdxContent, related };
+  return { mdxContent, related, sources };
 }

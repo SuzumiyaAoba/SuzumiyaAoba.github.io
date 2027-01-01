@@ -1,7 +1,5 @@
 import {
-  ConeGeometry,
   Euler,
-  Group,
   InstancedMesh,
   Matrix4,
   Mesh,
@@ -10,14 +8,17 @@ import {
   SphereGeometry,
   Vector3,
 } from "three";
-import { palette, polyline, rng, standard } from "../../kit";
+import { palette, polyline, rng, segments, standard, TAU } from "../../kit";
+import { spaceship, starfield } from "../../space";
 import type { DemoModule } from "../../types";
 
 const RADIUS = 2;
-const CENTER = new Vector3(0, 2.2, 0);
+const CENTER = new Vector3(0, 2.1, 0);
 const STEPS = 12;
 const SAMPLES = 90;
 const FORWARD = new Vector3(0, 0, 1);
+/** nlerp と slerp は同じ経路を通る。点の間隔を見比べられるように、nlerp を少し外側に描く。 */
+const NLERP_SCALE = 1.09;
 
 type Method = "euler" | "nlerp" | "slerp";
 const methods: readonly Method[] = ["euler", "nlerp", "slerp"];
@@ -25,6 +26,57 @@ const colors: Record<Method, string> = {
   euler: palette.coral,
   nlerp: palette.amber,
   slerp: palette.cyan,
+};
+
+const captions: Record<Method, string> = {
+  slerp:
+    "slerp：四元数を 4 次元の単位球上で大円に沿って補間。最短の回転を一定の角速度でたどる。",
+  nlerp:
+    "nlerp：成分を直線補間して正規化。経路は同じ大円だが、中央ほど速く端ほど遅い。",
+  euler:
+    "オイラー角の補間：3 つの角度を別々に動かすので、先端が遠回りの経路を描き、途中で不自然にねじれる。",
+};
+
+/** 球の緯線と経線。 */
+function graticule() {
+  const points: Vector3[] = [];
+  const at = (latitude: number, longitude: number) =>
+    new Vector3().setFromSphericalCoords(
+      RADIUS,
+      Math.PI / 2 - latitude,
+      longitude
+    );
+  const arc = (point: (share: number) => Vector3) => {
+    for (let index = 0; index < 48; index++) {
+      points.push(point(index / 48), point((index + 1) / 48));
+    }
+  };
+  for (const latitude of [-60, -30, 0, 30, 60]) {
+    arc((share) => at((latitude * Math.PI) / 180, share * TAU));
+  }
+  for (let index = 0; index < 12; index++) {
+    arc((share) => at((share - 0.5) * Math.PI, (index / 12) * TAU));
+  }
+  const lines = segments(points, "#8ea3cc", { width: 1, opacity: 0.22 });
+  lines.position.copy(CENTER);
+  return lines;
+}
+
+/** 端の姿勢で止まる秒数。 */
+const HOLD = 0.6;
+
+/** 行き・停止・帰り・停止をくり返す補間の割合。local は 1 周の中での秒数。 */
+const roundTrip = (local: number, duration: number) => {
+  if (local < duration) {
+    return local / duration;
+  }
+  if (local < duration + HOLD) {
+    return 1;
+  }
+  if (local < duration * 2 + HOLD) {
+    return 1 - (local - duration - HOLD) / duration;
+  }
+  return 0;
 };
 
 function interpolate(
@@ -62,7 +114,8 @@ function interpolate(
 
 export const demo: DemoModule = {
   alt: "宇宙船の向きを 2 つの姿勢の間で補間するデモ。オイラー角をそのまま補間すると先端が遠回りの曲がった経路を通り、球面線形補間（Slerp）では最短の大円に沿って一定の角速度で回る。等間隔の t の位置が球面上の点で示される。",
-  camera: { position: [5.2, 4.6, 6.2], target: [0, 2.1, 0] },
+  camera: { position: [4.4, 3.9, 5.2], target: [0, 1.95, 0] },
+  studio: { floor: false, fog: false },
   controls: [
     {
       type: "select",
@@ -92,7 +145,7 @@ export const demo: DemoModule = {
     { color: palette.amber, label: "nlerp（正規化 lerp）" },
     { color: palette.cyan, label: "slerp" },
   ],
-  hint: "球面上の点は t を 1/12 ずつ進めたときの先端の位置です。間隔が均一なのは slerp だけです。",
+  hint: "点は、t を 1/12 ずつ進めたときの船首の向きです。nlerp は slerp と同じ経路を通りますが、間隔を見比べやすいように少し外側に描いています。",
   setup(context) {
     const { scene, params } = context;
     const random = rng(11);
@@ -109,41 +162,10 @@ export const demo: DemoModule = {
       })
     );
     globe.position.copy(CENTER);
-    const wire = new Mesh(
-      new SphereGeometry(RADIUS, 24, 16),
-      new MeshStandardMaterial({
-        color: "#6d86b0",
-        wireframe: true,
-        transparent: true,
-        opacity: 0.12,
-      })
-    );
-    wire.position.copy(CENTER);
-    scene.add(globe, wire);
+    scene.add(starfield(), globe, graticule());
 
-    const ship = new Group();
-    const hull = new Mesh(
-      new ConeGeometry(0.28, 1.1, 24),
-      standard("#d9dee7", { metalness: 0.5, roughness: 0.3 })
-    );
-    hull.rotation.x = Math.PI / 2;
-    const finMaterial = standard(palette.cyan, { emissive: 0.3 });
-    for (const side of [-1, 1]) {
-      const fin = new Mesh(new ConeGeometry(0.16, 0.6, 3), finMaterial);
-      fin.rotation.set(Math.PI / 2, 0, (side * Math.PI) / 2);
-      fin.position.set(side * 0.3, 0, -0.3);
-      ship.add(fin);
-    }
-    const nose = new Mesh(
-      new SphereGeometry(0.06, 12, 8),
-      standard(palette.amber, { emissive: 2 })
-    );
-    nose.position.z = 0.55;
-    ship.add(hull, nose);
+    const ship = spaceship("#4f8fb8");
     ship.position.copy(CENTER);
-    ship.traverse((child) => {
-      child.castShadow = true;
-    });
     scene.add(ship);
 
     const paths = methods.map((method) => {
@@ -162,10 +184,7 @@ export const demo: DemoModule = {
       scene.add(mesh);
       return mesh;
     });
-    const endLabels = [
-      context.label("開始", { tone: "muted" }),
-      context.label("目標", { tone: "muted" }),
-    ];
+    const endLabels = [context.label("開始"), context.label("目標")];
     scene.add(...endLabels);
     const q = new Quaternion();
     const tip = new Vector3();
@@ -178,14 +197,15 @@ export const demo: DemoModule = {
       return out
         .copy(FORWARD)
         .applyQuaternion(q)
-        .multiplyScalar(RADIUS)
+        .multiplyScalar(RADIUS * (method === "nlerp" ? NLERP_SCALE : 1))
         .add(CENTER);
     };
 
     return {
       action(key) {
         if (key === "randomize") {
-          from.copy(to);
+          // 途中で押しても飛ばないように、いまの姿勢から始める
+          from.setFromQuaternion(ship.quaternion);
           to.set(
             (random() - 0.5) * 2.8,
             (random() - 0.5) * 6,
@@ -199,16 +219,7 @@ export const demo: DemoModule = {
         rebuildInterpolationPaths();
         const duration = Number(params["duration"]);
         clock += dt;
-        const cycle = duration * 2 + 1.2;
-        const local = clock % cycle;
-        const t =
-          local < duration
-            ? local / duration
-            : local < duration + 0.6
-              ? 1
-              : local < duration * 2 + 0.6
-                ? 1 - (local - duration - 0.6) / duration
-                : 0;
+        const t = roundTrip(clock % ((duration + HOLD) * 2), duration);
         const method =
           methods.find((item) => item === params["method"]) ?? "slerp";
         interpolate(method, from, to, t, ship.quaternion);
@@ -226,13 +237,7 @@ export const demo: DemoModule = {
           `${((a.angleTo(b) * 180) / Math.PI).toFixed(1)}°`
         );
         context.readout("t", t.toFixed(2));
-        context.caption(
-          method === "slerp"
-            ? "slerp：四元数を 4 次元の単位球上で大円に沿って補間。最短の回転を一定の角速度でたどる。"
-            : method === "nlerp"
-              ? "nlerp：成分を直線補間して正規化。経路は同じ大円だが、中央ほど速く端ほど遅い。"
-              : "オイラー角の補間：3 つの角度を別々に動かすので、先端が遠回りの経路を描き、途中で不自然にねじれる。"
-        );
+        context.caption(captions[method]);
       },
     };
 
@@ -255,12 +260,13 @@ export const demo: DemoModule = {
             mesh.instanceMatrix.needsUpdate = true;
           }
         }
-        endLabels[0]?.position
-          .copy(tipOf("slerp", 0, new Vector3()))
-          .add(new Vector3(0, 0.25, 0));
-        endLabels[1]?.position
-          .copy(tipOf("slerp", 1, new Vector3()))
-          .add(new Vector3(0, 0.25, 0));
+        // 札は球の外側に置いて、点や船と重ねない
+        for (const [index, label] of endLabels.entries()) {
+          tipOf("slerp", index, label.position)
+            .sub(CENTER)
+            .multiplyScalar(1.26)
+            .add(CENTER);
+        }
       }
     }
   },

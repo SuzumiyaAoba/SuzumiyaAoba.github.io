@@ -1,39 +1,74 @@
 import { Group, Vector2, Vector3 } from "three";
-import { palette, polyline } from "../../kit";
+import { fixedStep, palette, polyline } from "../../kit";
+import { gapCourse, Player } from "../../platformer";
+import type { Input } from "../../platformer";
 import {
   courseView,
-  gapCourse,
-  PLAYER,
-  Player,
+  duskBackdrop,
+  FRONT_Z,
+  hitboxFrame,
   playerView,
+  sideView,
   timelineHud,
-} from "../../platformer";
-import type { Block } from "../../platformer";
+} from "../../platformer-view";
 import type { DemoModule } from "../../types";
 
-// 1 回のジャンプで進む距離（約 4.6 m）と、足場 1 つ分の間隔をそろえてある。
-// 着地した瞬間に跳べば次の足場の同じ位置に降りられるが、跳ばなければ足場の端から落ちる。
+/** 計算の刻み。操作パネルの 10 ms の目盛りを割り切れる長さにする。 */
+const STEP = 1 / 200;
+// 1 回のジャンプで進む距離（約 4.6 m）と、足場の間隔をそろえてある。
+// 着地した瞬間に跳べば次の足場の同じ位置に降り、跳ばなければ足場の端から落ちる。
 const PLATFORM = 2.4;
 const GAP = 2.2;
-const TAKEOFF = 0.6;
 const COUNT = 10;
+const COURSE_END = (COUNT - 1) * (PLATFORM + GAP) + PLATFORM;
+/** 最初のジャンプの踏み切り位置。 */
+const TAKEOFF = 0.8;
+const START = new Vector2(-1.6, 0);
+const FALL_LIMIT = -5;
+const TRAIL_LENGTH = 420;
 
-/** 真下の足場の上面の高さ。 */
-function groundBelow(blocks: readonly Block[], x: number, y: number) {
-  let best = Number.NEGATIVE_INFINITY;
-  for (const block of blocks) {
-    const top = block.y + block.h;
-    if (x > block.x && x < block.x + block.w && top <= y + 1e-3) {
-      best = Math.max(best, top);
+const RUN: Input = { move: 1, jumpPressed: false, jumpHeld: true };
+
+const milliseconds = (value: number) => `${Math.round(value * 1000)} ms`;
+
+/** jumped は直前の着地で跳べたか。まだ着地していなければ null。 */
+const describe = (jumped: boolean | null, early: number, buffer: number) => {
+  if (jumped === null) {
+    return `着地の ${milliseconds(early)} 前にジャンプを押す。押したことは ${milliseconds(buffer)} のあいだ覚えておく。`;
+  }
+  if (early === 0) {
+    return "着地したときに押しているので、入力バッファがなくても跳べる。";
+  }
+  if (jumped) {
+    return `着地の ${milliseconds(early)} 前に押した入力を、入力バッファがまだ覚えている（${milliseconds(buffer)} 以内）ので、着地と同時に跳ぶ。`;
+  }
+  return buffer === 0
+    ? "押したときはまだ空中なので、入力は捨てられる。着地しても跳ばず、足場の端から落ちる。"
+    : `着地の ${milliseconds(early)} 前に押した入力を、${milliseconds(buffer)} で忘れてしまった。着地しても跳ばず、足場の端から落ちる。`;
+};
+
+/** いまの状態から、何もしないで着地するまでの刻みの数を先に計算する。 */
+const stepsToLand = (player: Player) => {
+  const ghost = new Player(player.blocks, player.position);
+  ghost.velocity.copy(player.velocity);
+  ghost.jumped = true;
+  for (let step = 1; step < 400; step++) {
+    ghost.update(STEP, RUN);
+    if (ghost.onGround) {
+      return step;
     }
   }
-  return best;
-}
+  return Number.POSITIVE_INFINITY;
+};
+
+/** 体の中ほどの高さの点。 */
+const pointAt = (position: Vector2) =>
+  new Vector3(position.x, position.y + 0.5, FRONT_Z);
 
 export const demo: DemoModule = {
-  alt: "着地の少し前に押したジャンプボタンを覚えておき、着地した瞬間に跳ばせる入力バッファのデモ。小さな足場が穴を挟んで並んでいて、着地したらすぐに跳ばないと落ちてしまう。プレイヤーは着地の少し前にボタンを押す。入力バッファがないと、押した瞬間はまだ空中なので無視され、着地しても跳ばずに穴へ落ちる。バッファがあれば、押した入力を覚えておいて着地と同時に跳ぶ。",
-  camera: { position: [0, 2, 20], target: [0, 0.5, 0], orbit: false },
-  studio: { floor: false, fog: false, background: "#1f1d1b" },
+  alt: "着地の少し前に押したジャンプを覚えておき、着地した瞬間に跳ばせる入力バッファのデモ。小さな足場が穴をはさんで並び、着地してすぐに跳ばないと端から落ちる。プレイヤーは着地の少し前にボタンを押す。バッファがあれば、覚えておいた入力で着地と同時に跳ぶ。バッファがないと、押したときはまだ空中なので入力が捨てられ、着地しても跳ばずに落ちる。",
+  camera: sideView([0, 1.2], 5),
+  studio: { floor: false, fog: false },
   controls: [
     {
       type: "range",
@@ -43,7 +78,7 @@ export const demo: DemoModule = {
       max: 0.25,
       step: 0.01,
       value: 0.12,
-      format: (value) => `${Math.round(value * 1000)} ms`,
+      format: milliseconds,
     },
     {
       type: "range",
@@ -53,11 +88,21 @@ export const demo: DemoModule = {
       max: 0.2,
       step: 0.01,
       value: 0.08,
-      format: (value) => `${Math.round(value * 1000)} ms`,
+      format: milliseconds,
+    },
+    {
+      type: "range",
+      key: "speed",
+      label: "再生の速さ",
+      min: 0.1,
+      max: 1,
+      step: 0.05,
+      value: 0.5,
+      format: (value) => `${Math.round(value * 100)}%`,
     },
   ],
   legend: [
-    { color: palette.sky, label: "入力を覚えている時間（バッファ）" },
+    { color: palette.sky, label: "入力を覚えているあいだの道すじ" },
     { color: palette.amber, label: "ジャンプを押した瞬間" },
     { color: palette.coral, label: "着地した瞬間" },
   ],
@@ -66,133 +111,151 @@ export const demo: DemoModule = {
     const blocks = gapCourse(COUNT, PLATFORM, GAP);
     const world = new Group();
     scene.add(world);
-    courseView(blocks, world);
-    const start = new Vector2(-3, 0);
-    let player = new Player(blocks, start.clone());
-    const avatar = playerView(palette.amber);
-    world.add(avatar);
-    const trail = polyline([], palette.amber, { width: 2, opacity: 0.6 });
-    world.add(trail);
-    const trailPoints: Vector3[] = [];
-    const timeline = timelineHud(context, "ジャンプを押してから着地するまで");
+    duskBackdrop(context, world);
+    courseView(context, blocks, world);
+    const player = new Player(blocks, START);
+    const avatar = playerView(palette.violet);
+    const trail = polyline([], palette.ink, { width: 2, opacity: 0.55 });
+    const memory = polyline([], palette.sky, { width: 7, opacity: 0.9 });
+    world.add(avatar, trail, memory);
+    const pressedBox = hitboxFrame(world, palette.amber);
+    const landedBox = hitboxFrame(world, palette.coral);
+    const timeline = timelineHud(context, {
+      title: "ジャンプを押してから着地するまで",
+      from: -70,
+      to: 290,
+      bandColor: palette.sky,
+    });
 
-    let observer = 0;
-    let pressedThisAir = false;
-    let pressedAt = -1;
-    let landedAt = -1;
+    const run = fixedStep(STEP);
+    const points: Vector3[] = [];
+    const remembered: Vector3[] = [];
+    const shown = new Vector2();
+    /** ボタンを押した位置と、着地した位置。 */
+    let pressedAt: Vector2 | null = null;
+    let landedAt: Vector2 | null = null;
+    /** 着地するまでの残りの刻み。落下が始まるまでは分からない。 */
+    let remaining = Number.POSITIVE_INFINITY;
+    let predicted = false;
+    let outcome: boolean | null = null;
     let success = 0;
     let fail = 0;
-    let waitingResult = false;
-    return {
-      update({ dt }) {
-        if (dt <= 0) {
-          return;
-        }
-        const h = Math.min(dt, 1 / 60);
-        const buffer = Number(params["buffer"]);
-        const early = Number(params["early"]);
-        let jumpPressed = false;
-        // 自動操縦：落下中、着地までの時間が early を切ったらボタンを押す
-        jumpPressed = updateAirborneInput(jumpPressed, early, h);
-        const wasGround = player.onGround;
-        player.update(h, { move: 1, jumpPressed, jumpHeld: true }, { buffer });
-        if (!wasGround && player.onGround) {
-          landedAt = player.time;
-        }
-        // 結果の判定：着地した直後に跳べたか
-        if (waitingResult && player.onGround && player.time - landedAt > 0.05) {
-          fail++;
-          waitingResult = false;
-        } else if (
-          waitingResult &&
-          !player.onGround &&
-          player.velocity.y > 5 &&
-          landedAt > 0 &&
-          player.time - landedAt < 0.05
-        ) {
-          success++;
-          waitingResult = false;
-        }
-        if (
-          player.position.y < -7 ||
-          player.position.x > (COUNT - 1) * (PLATFORM + GAP) + PLATFORM - 0.5
-        ) {
-          player = new Player(blocks, start.clone());
-          trailPoints.length = 0;
-          pressedThisAir = false;
-          waitingResult = false;
-        }
-        avatar.update(player);
-        trailPoints.push(
-          new Vector3(player.position.x, player.position.y + 0.5, 0.4)
-        );
-        if (trailPoints.length > 240) {
-          trailPoints.shift();
-        }
-        trail.setPoints(trailPoints);
-        observer += (player.position.x + 3 - observer) * (1 - Math.exp(-4 * h));
-        world.position.x = -observer;
-        const center = Math.max(pressedAt, 0);
-        timeline.draw(
-          [center - 0.08, center + 0.3],
-          buffer > 0 ? [center, center + buffer] : null,
-          palette.sky,
-          [
-            { time: center, color: palette.amber, label: "押した" },
-            {
-              time: landedAt >= center - 0.01 ? landedAt : center + early,
-              color: palette.coral,
-              label: "着地",
-            },
-          ]
-        );
-        context.readout("着地と同時に跳べた", `${success}`);
-        context.readout("押したのに跳ばなかった", `${fail}`);
-        context.caption(
-          early <= buffer
-            ? "着地の少し前に押したジャンプを、入力バッファ（青）の間だけ覚えておく。着地した瞬間にまだ覚えていれば、そこで跳ぶ。遊ぶ人は「押したとおりに跳んだ」と感じる。"
-            : "押した瞬間はまだ空中なのでジャンプできず、入力はそのまま捨てられる。着地しても跳ばないので、小さな足場から落ちてしまう。遊ぶ人は「ボタンを押したのに跳ばなかった」と感じる。"
-        );
-      },
+    let observer = START.x + 2;
+
+    const retry = () => {
+      player.place(START);
+      points.length = 0;
+      remembered.length = 0;
+      pressedAt = null;
+      landedAt = null;
+      remaining = Number.POSITIVE_INFINITY;
+      predicted = false;
     };
 
-    function updateAirborneInput(
-      initialJumpPressed: boolean,
-      early: number,
-      h: number
-    ) {
-      let jumpPressed = initialJumpPressed;
-
+    /** この刻みでボタンを押すか。 */
+    const presses = (early: number) => {
       if (player.onGround) {
-        pressedThisAir = false;
-        // 最初の足場では、自分で跳び始める
-        if (
+        const first =
+          pressedAt === null &&
           player.position.x >= TAKEOFF &&
-          player.position.x < TAKEOFF + 0.5 &&
-          !player.jumped
-        ) {
-          jumpPressed = true;
-        }
-      } else if (!pressedThisAir && player.velocity.y < 0) {
-        const ground = groundBelow(
-          blocks,
-          player.position.x + player.velocity.x * 0.1,
-          player.position.y
-        );
-        if (Number.isFinite(ground)) {
-          const drop = player.position.y - ground;
-          const v = -player.velocity.y;
-          const g = PLAYER.gravity * 1.2;
-          const timeToLand = (-v + Math.sqrt(v * v + 2 * g * drop)) / g;
-          if (timeToLand <= early + h) {
-            jumpPressed = true;
-            pressedThisAir = true;
-            pressedAt = player.time + h;
-            waitingResult = true;
-          }
-        }
+          player.position.x < PLATFORM;
+        // 着地した次の刻みで押すのは、着地と同時に押す設定のときだけ
+        return first || (early === 0 && remaining === 0);
       }
-      return jumpPressed;
-    }
+      if (!predicted && player.velocity.y < 0) {
+        predicted = true;
+        remaining = stepsToLand(player);
+      }
+      return early > 0 && remaining === early;
+    };
+    /** 着地した次の刻みで跳べたかどうかを、結果として数える。 */
+    const judge = (jumped: boolean) => {
+      remaining = Number.POSITIVE_INFINITY;
+      outcome = jumped;
+      success += jumped ? 1 : 0;
+      fail += jumped ? 0 : 1;
+    };
+    const advance = () => {
+      const early = Math.round(Number(params["early"]) / STEP);
+      const buffer = Number(params["buffer"]);
+      const waiting = remaining === 0;
+      const jumpPressed = presses(early);
+      if (jumpPressed && (predicted || waiting)) {
+        remembered.length = 0;
+        pressedAt = player.position.clone();
+        landedAt = waiting ? pressedAt : null;
+      }
+      const before = player.events.length;
+      const wasGround = player.onGround;
+      player.update(STEP, { ...RUN, jumpPressed }, { buffer });
+      const jumped = player.events
+        .slice(before)
+        .some((event) => event.kind !== "miss");
+      if (waiting) {
+        judge(jumped);
+      } else if (predicted) {
+        remaining -= 1;
+      }
+      if (!wasGround && player.onGround) {
+        predicted = false;
+        landedAt = player.position.clone();
+      }
+      points.push(pointAt(player.position));
+      if (points.length > TRAIL_LENGTH) {
+        points.shift();
+      }
+      if (pressedAt && player.sincePressed <= buffer + 1e-6) {
+        remembered.push(pointAt(player.position));
+      }
+      if (
+        player.position.y < FALL_LIMIT ||
+        player.position.x > COURSE_END - 0.4
+      ) {
+        retry();
+      }
+    };
+
+    return {
+      change(key) {
+        if (key !== "speed") {
+          success = 0;
+          fail = 0;
+          outcome = null;
+          retry();
+        }
+      },
+      update({ dt }) {
+        const speed = Number(params["speed"]);
+        const buffer = Number(params["buffer"]);
+        const early = Number(params["early"]);
+        const alpha = run(dt * speed, advance);
+        player.at(alpha, shown);
+        avatar.update(player, dt * speed, alpha);
+        trail.setPoints(points);
+        memory.setPoints(remembered);
+        pressedBox.visible = pressedAt !== null;
+        landedBox.visible = landedAt !== null;
+        if (pressedAt) {
+          pressedBox.follow(pressedAt);
+        }
+        if (landedAt) {
+          landedBox.follow(landedAt);
+        }
+        observer += (shown.x + 2 - observer) * (1 - Math.exp(-5 * dt * speed));
+        world.position.x = -observer;
+        timeline.draw(buffer * 1000, [
+          { at: 0, color: palette.amber, label: "押した", side: "left" },
+          {
+            at: early * 1000,
+            color: palette.coral,
+            label: "着地",
+            side: "right",
+          },
+        ]);
+        context.readout("着地と同時に跳べた回数", `${success}`);
+        context.readout("跳ばずに落ちた回数", `${fail}`);
+        context.caption(describe(outcome, early, buffer));
+      },
+    };
   },
 };

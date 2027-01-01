@@ -13,10 +13,24 @@ type Mode = keyof typeof modes;
 const isMode = (value: unknown): value is Mode =>
   typeof value === "string" && Object.hasOwn(modes, value);
 
+/** 強さ 1 のとき、中心から画面の高さ 1 枚分だけ離れた場所での UV のずれ。 */
+const LENS_SHIFT = 0.014;
+/** 強さ 1 のグリッチで、横にずれる最大の量（UV）。 */
+const GLITCH_SHIFT = 0.012;
+
+function describe(mode: Mode, strength: number) {
+  if (mode === "glitch") {
+    return "横の帯ごとに、時間で変わる乱数の分だけ色をずらす。映像信号が乱れたような画面になる。";
+  }
+  return strength === 0
+    ? "ずれが 0 なので 3 色の像がぴったり重なり、縁に色は出ない。"
+    : "赤の像を外側へ、青の像を内側へ動かす。中心はずれず、画面の端ほど輪郭の色の縁が太くなる。";
+}
+
 export const demo: DemoModule = {
   alt: "レンズが色ごとに光を少しずつ違う位置に集めてしまう色収差を、画面上で再現するデモ。赤・緑・青を画面の中心から外側へ向かって少しずつずらして読むので、画面の端ほど物の輪郭に赤や青の縁が出る。被弾したときに一瞬だけ強くすると、衝撃の演出になる。",
   camera: { position: [0, 2.2, 7.5], target: [0, 1.8, -4] },
-  studio: { background: "#07090f" },
+  studio: { background: "#07090f", floor: false },
   controls: [
     {
       type: "range",
@@ -42,8 +56,8 @@ export const demo: DemoModule = {
     { type: "button", key: "hit", label: "被弾（一瞬強くする）" },
   ],
   legend: [
-    { color: palette.coral, label: "赤は外側へ" },
-    { color: palette.sky, label: "青は内側へ" },
+    { color: palette.coral, label: "赤の像" },
+    { color: palette.sky, label: "青の像" },
   ],
   setup(context) {
     const { scene, renderer, camera, params } = context;
@@ -78,9 +92,10 @@ export const demo: DemoModule = {
             vec2 uv = uZoom > 0.5 ? vec2(0.02, 0.62) + vUv * 0.33 : vUv;
             vec2 offset;
             if (uMode < 0.5) {
-              // 中心からの距離の 2 乗に比例して、外向きにずらす
+              // 外向き。大きさは中心からの距離の 3 乗に比例する
               vec2 fromCenter = uv - 0.5;
-              offset = fromCenter * dot(fromCenter * vec2(uAspect, 1.0), fromCenter * vec2(uAspect, 1.0)) * 0.014 * uStrength;
+              vec2 square = fromCenter * vec2(uAspect, 1.0);
+              offset = fromCenter * dot(square, square) * ${LENS_SHIFT} * uStrength;
             } else {
               // グリッチ：横の帯ごとにランダムな量だけ横にずらす
               float band = floor(uv.y * 40.0);
@@ -88,9 +103,10 @@ export const demo: DemoModule = {
               offset = vec2((hash(band * 3.1 + floor(uTime * 12.0)) - 0.5) * 0.02 * jump + 0.002, 0.0) * uStrength;
             }
             vec3 color;
-            color.r = texture2D(uScene, uv + offset).r;
+            // 像を外へ動かすには、内側の位置から読む
+            color.r = texture2D(uScene, uv - offset).r;
             color.g = texture2D(uScene, uv).g;
-            color.b = texture2D(uScene, uv - offset).b;
+            color.b = texture2D(uScene, uv + offset).b;
             if (uVignette > 0.5) {
               vec2 v = (uv - 0.5) * vec2(uAspect, 1.0);
               color *= 1.0 - smoothstep(0.35, 1.1, length(v)) * 0.55;
@@ -125,16 +141,20 @@ export const demo: DemoModule = {
         impact = Math.max(0, impact - dt * 2.5);
         const mode: Mode = isMode(params["mode"]) ? params["mode"] : "lens";
         uniforms.uMode.value = modes[mode];
-        uniforms.uStrength.value = Number(params["strength"]) + impact * 6;
+        const strength = Number(params["strength"]) + impact * 6;
+        uniforms.uStrength.value = strength;
         uniforms.uZoom.value = params["zoom"] === true ? 1 : 0;
         uniforms.uVignette.value = params["vignette"] === true ? 1 : 0;
         uniforms.uTime.value = time;
-        context.readout("現在のずれ", uniforms.uStrength.value.toFixed(2));
-        context.caption(
-          mode === "glitch"
-            ? "横の帯ごとにランダムに色をずらすと、映像信号が乱れたようなグリッチになる。ハッキングやシステム異常の演出に使われる。"
-            : "赤は外側へ、青は内側へ少しずらして読む。中心はずれず、画面の端ほど輪郭に色の縁が出る。レンズで撮ったような質感や、衝撃・めまいの演出になる。"
+        const { x: width } = context.size;
+        const cornerSquare = (uniforms.uAspect.value * 0.5) ** 2 + 0.25;
+        const largest =
+          mode === "glitch" ? GLITCH_SHIFT : 0.5 * cornerSquare * LENS_SHIFT;
+        context.readout(
+          "緑の像からのずれ（最大）",
+          `横 ${(largest * strength * width).toFixed(1)} 画素`
         );
+        context.caption(describe(mode, strength));
       },
     };
   },

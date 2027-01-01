@@ -16,6 +16,10 @@ type Preset = {
   colors: readonly string[];
   additive: boolean;
   intensity: number;
+  /** 説明文に添える、このカーブで何が起きるか。 */
+  /** 周りを照らす光の色と強さ、ゆらぎの幅。 */
+  glow: { color: string; base: number; flicker: number };
+  result: string;
 };
 
 const presets: Record<string, Preset> = {
@@ -24,12 +28,14 @@ const presets: Record<string, Preset> = {
     life: 1.2,
     speed: 1.6,
     spread: 0.25,
-    size: (t) =>
-      0.35 + Math.sin(Math.min(1, t * 1.4) * Math.PI) * 0.45 - t * 0.2,
+    size: (t) => (0.3 + Math.sin(t ** 0.7 * Math.PI) * 0.5) * (1 - t * 0.6),
     alpha: (t) => smoothstep(0, 0.08, t) * (1 - smoothstep(0.55, 1, t)) * 0.55,
     colors: ["#fff4c2", "#ffb347", "#ff5a1f", "#7a1d10"],
     additive: true,
-    intensity: 0.55,
+    // 加算合成で何十枚も重なるので、1 枚ずつは暗くしておく
+    intensity: 0.2,
+    glow: { color: "#ff9448", base: 4, flicker: 0.8 },
+    result: "白く生まれ、膨らみながら赤く冷えて消える。",
   },
   magic: {
     count: 420,
@@ -42,6 +48,8 @@ const presets: Record<string, Preset> = {
     colors: ["#ffffff", "#8fe9ff", "#a88bfa", "#f58fc7"],
     additive: true,
     intensity: 1.4,
+    glow: { color: "#9d7bff", base: 1.5, flicker: 0 },
+    result: "明滅しながら、白から青、紫、桃色へ変わる。",
   },
   smoke: {
     count: 160,
@@ -53,6 +61,8 @@ const presets: Record<string, Preset> = {
     colors: ["#9aa3b0", "#6f7884", "#4b525c", "#343a42"],
     additive: false,
     intensity: 1,
+    glow: { color: "#ff9448", base: 0.2, flicker: 0 },
+    result: "大きく広がりながら、薄くなって消える。",
   },
 };
 
@@ -113,6 +123,12 @@ export const demo: DemoModule = {
     const ages = Float32Array.from({ length: COUNT }, () => random());
     const seeds = Float32Array.from({ length: COUNT }, () => random());
     const origins = new Float32Array(COUNT * 2);
+    const placeOrigin = (index: number, spread: number) => {
+      const angle = random() * TAU;
+      const radius = Math.sqrt(random()) * spread;
+      origins[index * 2] = Math.cos(angle) * radius;
+      origins[index * 2 + 1] = Math.sin(angle) * radius;
+    };
     const color = new Color();
 
     const graph = hudGraph(context, {
@@ -146,8 +162,11 @@ export const demo: DemoModule = {
             `linear-gradient(90deg, ${preset.colors.join(", ")})`
           );
           swatch.style.setProperty("color", "#0b0f16");
-          swatch.style.setProperty("width", "13.5rem");
+          swatch.style.setProperty("justify-self", "stretch");
           swatch.style.setProperty("font-weight", "600");
+          for (let index = 0; index < COUNT; index++) {
+            placeOrigin(index, preset.spread);
+          }
         }
         const system = preset.additive ? additive : alphaBlend;
         additive.visible = preset.additive;
@@ -155,19 +174,16 @@ export const demo: DemoModule = {
         animateParticleSizes(preset, system, dt, time, useCurves);
         system.setCount(COUNT);
         system.commit();
-        light.intensity =
-          key === "fire"
-            ? 4 + Math.sin(time * 11) * 0.8
-            : key === "magic"
-              ? 1.5
-              : 0.2;
-        light.color.set(key === "magic" ? "#9d7bff" : "#ff9448");
-        graph.setMarker((time * 0.4) % 1);
+        const { glow } = preset;
+        light.intensity = glow.base + Math.sin(time * 11) * glow.flicker;
+        light.color.set(glow.color);
+        // 縦線は、1 粒の年齢が進む様子
+        graph.setMarker(ages[0] ?? 0);
         context.readout("粒子", `${preset.count} 個`);
         context.caption(
           useCurves
-            ? "粒子ごとの年齢 t（0〜1）でカーブを引き、大きさ・色・不透明度を決める。1 つの放出設定から、炎の誕生から消滅までの変化が生まれる。"
-            : "カーブなし：大きさも色も一定のまま。噴き出した瞬間に現れ、突然消える、平板な噴水になる。"
+            ? `粒子ごとの年齢 t（0〜1）でカーブを引き、大きさ・色・不透明度を決める。${preset.result}`
+            : "カーブなし：大きさも色も一定のまま。噴き出した瞬間に現れ、寿命が来ると突然消える。"
         );
       },
     };
@@ -189,10 +205,7 @@ export const demo: DemoModule = {
         let age = (ages[index] ?? 0) + dt / life;
         if (age >= 1) {
           age -= 1;
-          const angle = random() * TAU;
-          const radius = Math.sqrt(random()) * preset.spread;
-          origins[index * 2] = Math.cos(angle) * radius;
-          origins[index * 2 + 1] = Math.sin(angle) * radius;
+          placeOrigin(index, preset.spread);
         }
         ages[index] = age;
         const t = age;
@@ -207,23 +220,23 @@ export const demo: DemoModule = {
           index * 3
         );
         system.rotations[index] = seed * TAU + t * 2;
-        if (useCurves) {
-          system.sizes[index] = preset.size(t) * (0.8 + seed * 0.4);
-          gradient(preset.colors, t, color).multiplyScalar(
-            preset.additive ? preset.intensity : 1
-          );
-          system.colors.set(
-            [color.r, color.g, color.b, preset.alpha(t)],
-            index * 4
-          );
-        } else {
-          system.sizes[index] = preset.size(0.35);
-          gradient(preset.colors, 0.3, color);
-          system.colors.set(
-            [color.r, color.g, color.b, preset.additive ? 0.5 : 0.35],
-            index * 4
-          );
-        }
+        // カーブなしでは、どの年齢でも同じ大きさ・色・不透明度にする
+        const look = useCurves
+          ? {
+              size: preset.size(t) * (0.8 + seed * 0.4),
+              tint: t,
+              alpha: preset.alpha(t),
+            }
+          : {
+              size: preset.size(0.35),
+              tint: 0.3,
+              alpha: preset.additive ? 0.5 : 0.35,
+            };
+        system.sizes[index] = look.size;
+        gradient(preset.colors, look.tint, color).multiplyScalar(
+          preset.intensity
+        );
+        system.colors.set([color.r, color.g, color.b, look.alpha], index * 4);
       }
     }
   },

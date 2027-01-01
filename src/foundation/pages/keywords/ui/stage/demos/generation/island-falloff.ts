@@ -1,20 +1,29 @@
-import {
-  BufferAttribute,
-  Color,
-  Mesh,
-  MeshStandardMaterial,
-  PlaneGeometry,
-} from "three";
-import { fbm2, palette, smoothstep, terrainColor } from "../../kit";
-import type { DemoModule } from "../../types";
+import { Vector3 } from "three";
+import { landAndWater, paintGround } from "../../land-and-water";
+import { clamp, fbm2, mix, palette, polyline, smoothstep } from "../../kit";
+import type { DemoModule, DemoParams } from "../../types";
+import { hudCanvas } from "../../widgets";
 
-const SIZE = 9;
-const N = 160;
-const SEA = 0.36;
-const HEIGHT = 2.4;
+const WIDTH = 10;
+const LENGTH = 6.4;
+const COLUMNS = 201;
+const ROWS = 129;
+const COUNT = COLUMNS * ROWS;
+/** 海面の標高。ノイズの高さは、およそ 0〜1 に収まる。 */
+const SEA = 0.34;
+/** 標高 1 を何 m に見せるか。 */
+const HEIGHT = 2.7;
+const DEPTH = 0.75;
+const SNOW = 1.25;
+const FIGURE_HEIGHT = 236;
+const MIDDLE = Math.floor(ROWS / 2) * COLUMNS;
 
-/** 中心からの「距離」（0 が中心、1 が端）。形ごとに測り方が違う。 */
-function distanceFor(shape: string, u: number, v: number, warp: number) {
+const uAt = (index: number) => ((index % COLUMNS) / (COLUMNS - 1)) * 2 - 1;
+const vAt = (index: number) =>
+  (Math.floor(index / COLUMNS) / (ROWS - 1)) * 2 - 1;
+
+/** 中心で 0、マップの端で 1 になる「距離」。 */
+function distanceTo(shape: string, u: number, v: number) {
   if (shape === "square") {
     return Math.max(Math.abs(u), Math.abs(v));
   }
@@ -22,28 +31,87 @@ function distanceFor(shape: string, u: number, v: number, warp: number) {
     return (u ** 4 + v ** 4) ** 0.25;
   }
   if (shape === "warped") {
-    // 座標をノイズでずらした円：入り江や岬のある形になる
+    // 測る前に、座標をノイズでずらす
     return Math.hypot(
-      u + warp * fbm2(u * 1.3 + 7, v * 1.3, 3),
-      v + warp * fbm2(u * 1.3, v * 1.3 + 3, 3)
+      u + 0.6 * fbm2(u * 1.7 + 7, v * 1.7, 3),
+      v + 0.6 * fbm2(u * 1.7, v * 1.7 + 3, 3)
     );
   }
   return Math.hypot(u, v);
 }
 
+/** 海面より下は浅く見せる。上は標高をそのまま m に直す。 */
+const metres = (level: number) =>
+  level > SEA
+    ? (level - SEA) * HEIGHT
+    : -DEPTH * (1 - Math.exp(((level - SEA) * 2.4) / DEPTH));
+
+function describe(params: DemoParams, edge: number) {
+  if (Number(params["strength"]) === 0) {
+    return "ノイズの高さをそのまま使っている。マップの端に来た陸地は、そこで途切れてしまう。";
+  }
+  if (edge > 0) {
+    return "マスクが弱く、端の陸地がまだ海面より上に残っている。強くすると、端まで海に沈む。";
+  }
+  return params["way"] === "multiply"
+    ? "高さにマスクを掛けている。海に近いほど起伏が小さくなり、海岸は平らで、なめらかな形になる。"
+    : "マスクの分だけ高さを引いている。起伏は端まで残るので、海岸に入り江や小島ができる。";
+}
+
+/** 標高を並べた図を、真上から見た絵にする。 */
+function planPainter(
+  paint: CanvasRenderingContext2D | null,
+  colorAt: (index: number) => readonly [number, number, number]
+) {
+  const image = document.createElement("canvas");
+  image.width = COLUMNS;
+  image.height = ROWS;
+  const inner = image.getContext("2d");
+  return (x: number, y: number, width: number, height: number) => {
+    if (!(paint && inner)) {
+      return;
+    }
+    const pixels = inner.createImageData(COLUMNS, ROWS);
+    for (let index = 0; index < COUNT; index++) {
+      const [r, g, b] = colorAt(index);
+      pixels.data.set([r, g, b, 255], index * 4);
+    }
+    inner.putImageData(pixels, 0, 0);
+    paint.drawImage(image, x, y, width, height);
+  };
+}
+
+const gray = (value: number) => {
+  const level = 24 + 214 * clamp(value);
+  return [level, level, level * 0.97] as const;
+};
+
+/** 断面の図での、高さの値の縦の位置。 */
+const sectionY = (value: number) => 222 - clamp(value, -0.14, 1.12) * 100;
+
 export const demo: DemoModule = {
-  alt: "ノイズで作った地形に、中心から離れるほど低くなるマスク（減衰マスク）を掛けて、海に囲まれた島の形に整えるデモ。ノイズだけの地形は、マップの端で陸地が途切れてしまう。中心からの距離で高さを下げると、端は必ず海になり、島の輪郭はノイズの凸凹を残したまま自然な海岸線になる。距離の測り方（円・四角・角の丸い四角・ゆがめた円）で島の形が変わる。右下の図は、中央の横一列のノイズ・マスク・結果の高さ。",
-  camera: { position: [0, 7.2, 8.4], target: [0, -0.2, 0], fov: 42 },
+  alt: "ノイズで作った地形の高さを、中心から離れるほど大きく下げて（減衰マスク）、海に囲まれた島に整えるデモ。マスクがないと、陸地がマップの端で途切れる。マスクを強くするにつれて端が海に沈み、島になる。図は、真上から見たノイズ・マスク・結果と、マップの真ん中を横に切った断面。距離の測り方で島の大まかな形が、マスクの使い方（引く・掛ける）で海岸の様子が変わる。",
+  camera: { position: [0, 8.8, 9.9], target: [0, 0, 1.5], fov: 37 },
   studio: { floor: false },
   controls: [
     {
       type: "range",
       key: "strength",
-      label: "マスクの強さ（0 でなし）",
+      label: "マスクの強さ",
       min: 0,
-      max: 1.5,
+      max: 1,
       step: 0.05,
-      value: 1,
+      value: 0.75,
+    },
+    {
+      type: "select",
+      key: "way",
+      label: "マスクの使い方",
+      value: "subtract",
+      options: [
+        { value: "subtract", label: "高さから引く" },
+        { value: "multiply", label: "高さに掛ける" },
+      ],
     },
     {
       type: "select",
@@ -63,17 +131,8 @@ export const demo: DemoModule = {
       label: "下がり始める距離",
       min: 0,
       max: 0.9,
-      step: 0.02,
-      value: 0.35,
-    },
-    {
-      type: "range",
-      key: "power",
-      label: "下がり方のカーブ",
-      min: 0.3,
-      max: 4,
       step: 0.05,
-      value: 1.3,
+      value: 0.45,
     },
     {
       type: "range",
@@ -84,189 +143,205 @@ export const demo: DemoModule = {
       step: 1,
       value: 3,
     },
-    {
-      type: "toggle",
-      key: "overlay",
-      label: "マスクを地形に重ねて表示",
-      value: false,
-    },
   ],
   legend: [
-    { color: "#b0b8c4", label: "ノイズ（元の高さ）" },
-    { color: palette.coral, label: "マスク（中心 1 → 端 0）" },
+    { color: "#b0b8c4", label: "ノイズ" },
+    { color: palette.coral, label: "引く量、または掛ける割合" },
     { color: palette.lime, label: "結果の高さ" },
+    { color: palette.sky, label: "海面" },
   ],
   setup(context) {
-    const { scene, params } = context;
-    const geometry = new PlaneGeometry(SIZE, SIZE, N - 1, N - 1);
-    geometry.rotateX(-Math.PI / 2);
-    const colors = new Float32Array(N * N * 3);
-    geometry.setAttribute("color", new BufferAttribute(colors, 3));
-    const terrain = new Mesh(
-      geometry,
-      new MeshStandardMaterial({
-        vertexColors: true,
-        roughness: 0.9,
-        flatShading: false,
-      })
-    );
-    terrain.castShadow = true;
-    terrain.receiveShadow = true;
-    scene.add(terrain);
-    const water = new Mesh(
-      new PlaneGeometry(SIZE * 1.6, SIZE * 1.6),
-      new MeshStandardMaterial({
-        color: "#2a6f9e",
-        transparent: true,
-        opacity: 0.72,
-        roughness: 0.15,
-        metalness: 0.1,
-      })
-    );
-    water.rotation.x = -Math.PI / 2;
-    water.position.y = 0.001;
-    scene.add(water);
+    const { params } = context;
+    const view = landAndWater(context, {
+      columns: COLUMNS,
+      rows: ROWS,
+      width: WIDTH,
+      length: LENGTH,
+      depth: DEPTH,
+    });
+    const cut = polyline([], palette.lime, { width: 3 });
+    view.overlay.add(cut);
+    const { paint, setTitle } = hudCanvas(context, {
+      title: "ノイズ − 引く量 = 結果",
+      height: FIGURE_HEIGHT,
+    });
 
-    const canvas = document.createElement("canvas");
-    canvas.width = 440;
-    canvas.height = 180;
-    canvas.style.width = "220px";
-    canvas.style.height = "90px";
-    const figure = document.createElement("figure");
-    figure.className = "keyword-stage-graph";
-    const caption = document.createElement("figcaption");
-    caption.textContent = "中央の一列の断面";
-    figure.append(caption, canvas);
-    context.hud(figure);
+    const noise = new Float32Array(COUNT);
+    const mask = new Float32Array(COUNT);
+    const result = new Float32Array(COUNT);
+    /** いま表示している高さ（m）。目標の高さへ、なめらかに近づける。 */
+    const shown = new Float32Array(COUNT);
+    let moving = true;
 
-    let signature = "";
-    const noise = new Float32Array(N * N);
-    const mask = new Float32Array(N * N);
-    const result = new Float32Array(N * N);
-    const color = new Color();
-    const maskColor = new Color(palette.coral);
-
-    const build = () => {
+    const roll = () => {
       const seed = Number(params["seed"]);
+      for (let index = 0; index < COUNT; index++) {
+        const x = uAt(index) * 1.9 + seed * 13.1;
+        const y = vAt(index) * 1.25 - seed * 7.7;
+        noise[index] = 0.5 + 1.05 * fbm2(x, y, 6);
+      }
+    };
+    const measure = () => {
       const shape = String(params["shape"]);
       const inner = Number(params["inner"]);
-      const power = Number(params["power"]);
-      const strength = Number(params["strength"]);
-      for (let j = 0; j < N; j++) {
-        for (let i = 0; i < N; i++) {
-          const u = (i / (N - 1)) * 2 - 1;
-          const v = (j / (N - 1)) * 2 - 1;
-          const index = j * N + i;
-          const n =
-            fbm2(u * 2.2 + seed * 13.1, v * 2.2 - seed * 7.7, 6) * 0.9 + 0.5;
-          // マスク：下がり始める距離から端（距離 1）までを、なめらかに 1 → 0 へ
-          const d = distanceFor(shape, u, v, 0.35);
-          const falloff = (1 - smoothstep(inner, 1, d)) ** power;
-          noise[index] = n;
-          mask[index] = falloff;
-          // マスクの強さに応じて、端ほど高さを引き下げる
-          result[index] =
-            n - (1 - falloff) * strength * 0.75 + (strength > 0 ? 0.08 : 0);
+      for (let index = 0; index < COUNT; index++) {
+        const distance = distanceTo(shape, uAt(index), vAt(index));
+        mask[index] = 1 - smoothstep(inner, 1, distance);
+      }
+    };
+    /** 高さから引く量。掛けるときは、掛ける割合。 */
+    const effect = (index: number) => {
+      const down = Number(params["strength"]) * (1 - (mask[index] ?? 0));
+      return params["way"] === "multiply" ? 1 - down : down;
+    };
+    const combine = () => {
+      const isProduct = params["way"] === "multiply";
+      for (let index = 0; index < COUNT; index++) {
+        const n = noise[index] ?? 0;
+        result[index] = isProduct ? n * effect(index) : n - effect(index);
+      }
+      moving = true;
+    };
+
+    const drawNoise = planPainter(paint, (index) => gray(noise[index] ?? 0));
+    const drawMask = planPainter(paint, (index) => {
+      const amount = effect(index);
+      return [30 + 225 * amount, 26 + 88 * amount, 26 + 82 * amount];
+    });
+    const drawResult = planPainter(paint, (index) => {
+      const level = result[index] ?? 0;
+      const shade = clamp((level - SEA) * 1.8);
+      return level > SEA
+        ? [mix(104, 236, shade), mix(132, 238, shade), mix(76, 230, shade)]
+        : [38, 88, 116];
+    });
+    const drawSection = (canvas: CanvasRenderingContext2D) => {
+      const line = (
+        values: (column: number) => number,
+        color: string,
+        width: number
+      ) => {
+        canvas.strokeStyle = color;
+        canvas.lineWidth = width;
+        canvas.beginPath();
+        for (let column = 0; column < COLUMNS; column++) {
+          canvas.lineTo(
+            (column / (COLUMNS - 1)) * 432,
+            sectionY(values(column))
+          );
         }
+        canvas.stroke();
+      };
+      canvas.setLineDash([7, 7]);
+      line(() => SEA, palette.sky, 2);
+      canvas.setLineDash([]);
+      line((column) => noise[MIDDLE + column] ?? 0, "#b0b8c4", 2.5);
+      line((column) => effect(MIDDLE + column), palette.coral, 2.5);
+      line((column) => result[MIDDLE + column] ?? 0, palette.lime, 4);
+    };
+    const drawFigure = () => {
+      if (!paint) {
+        return;
       }
-      const positions = geometry.getAttribute("position");
-      for (let index = 0; index < N * N; index++) {
-        const h = result[index] ?? 0;
-        positions.setY(index, (h - SEA) * HEIGHT * (h < SEA ? 0.4 : 1));
-      }
-      positions.needsUpdate = true;
-      geometry.computeVertexNormals();
-      const normals = geometry.getAttribute("normal");
-      const overlay = params["overlay"] === true;
-      for (let index = 0; index < N * N; index++) {
-        terrainColor(result[index] ?? 0, 1 - normals.getY(index), color);
-        if (overlay) {
-          color.lerp(maskColor, (1 - (mask[index] ?? 0)) * 0.7);
-        }
-        colors.set([color.r, color.g, color.b], index * 3);
-      }
-      geometry.getAttribute("color").needsUpdate = true;
-      // 断面の図
-      const context2d = canvas.getContext("2d");
-      drawFalloffPreview(context2d);
+      paint.clearRect(0, 0, 432, FIGURE_HEIGHT);
+      drawNoise(0, 0, 128, 82);
+      drawMask(152, 0, 128, 82);
+      drawResult(304, 0, 128, 82);
+      paint.fillStyle = palette.ink;
+      paint.font = "24px sans-serif";
+      paint.textAlign = "center";
+      const isProduct = params["way"] === "multiply";
+      setTitle(`ノイズ ${isProduct ? "× 掛ける割合" : "− 引く量"} = 結果`);
+      paint.fillText(isProduct ? "×" : "−", 140, 49);
+      paint.fillText("=", 292, 49);
+      paint.strokeStyle = palette.lime;
+      paint.lineWidth = 2;
+      paint.beginPath();
+      paint.moveTo(304, 41);
+      paint.lineTo(432, 41);
+      paint.stroke();
+      drawSection(paint);
+    };
+
+    let edgeLand = 0;
+    const count = () => {
       let land = 0;
-      let edgeLand = 0;
-      ({ land, edgeLand } = countCoastlineEdges(land, edgeLand));
-      context.readout("陸地の割合", `${Math.round((land / (N * N)) * 100)}%`);
-      context.readout("マップの端にかかった陸地", `${edgeLand} マス`);
+      let edge = 0;
+      let rim = 0;
+      for (let index = 0; index < COUNT; index++) {
+        const column = index % COLUMNS;
+        const isEdge =
+          column === 0 ||
+          column === COLUMNS - 1 ||
+          index < COLUMNS ||
+          index >= COUNT - COLUMNS;
+        const isLand = (result[index] ?? 0) > SEA;
+        rim += isEdge ? 1 : 0;
+        land += isLand ? 1 : 0;
+        edge += isLand && isEdge ? 1 : 0;
+      }
+      edgeLand = edge / rim;
+      context.readout("陸地の割合", `${Math.round((land / COUNT) * 100)}%`);
+      context.readout(
+        "マップの端のうち、陸地の所",
+        `${Math.round(edgeLand * 100)}%`
+      );
+    };
+
+    const rebuild = () => {
+      combine();
+      count();
+      drawFigure();
+    };
+    roll();
+    measure();
+    rebuild();
+    // マスクのない地形から始めて、端が沈んでいく所を見せる
+    for (let index = 0; index < COUNT; index++) {
+      shown[index] = metres(noise[index] ?? 0);
+    }
+
+    const settle = (dt: number) => {
+      const step = 1 - Math.exp(-3.2 * dt);
+      let farthest = 0;
+      for (let index = 0; index < COUNT; index++) {
+        const now = shown[index] ?? 0;
+        const gap = metres(result[index] ?? 0) - now;
+        farthest = Math.max(farthest, Math.abs(gap));
+        shown[index] = now + gap * step;
+      }
+      moving = farthest > 0.002;
+    };
+    const drawCut = () => {
+      const points: Vector3[] = [];
+      for (let column = 0; column < COLUMNS; column++) {
+        const index = MIDDLE + column;
+        const height = Math.max(0, shown[index] ?? 0);
+        points.push(new Vector3(view.xAt(index), height + 0.02, 0));
+      }
+      cut.setPoints(points);
     };
 
     return {
-      update() {
-        const key = ["strength", "shape", "inner", "power", "seed", "overlay"]
-          .map((name) => String(params[name]))
-          .join("|");
-        if (key !== signature) {
-          signature = key;
-          build();
+      change(key) {
+        if (key === "seed") {
+          roll();
+        } else if (key === "shape" || key === "inner") {
+          measure();
         }
-        context.caption(
-          Number(params["strength"]) === 0
-            ? "マスクなし：ノイズの高さをそのまま使うと、陸地がマップの端で切れてしまい、島ではなく大陸の一部を切り取ったように見える。"
-            : "中心からの距離で「下がり始める距離」より外側の高さを引き下げる。ノイズの凸凹は残るので、海岸線は円や四角のままにはならず、入り江や岬のある自然な形になる。"
-        );
+        rebuild();
+      },
+      update({ dt }) {
+        view.advance(dt);
+        if (moving) {
+          settle(dt);
+          view.show(shown, (index, slope, out) =>
+            paintGround(shown[index] ?? 0, slope, SNOW, out)
+          );
+          drawCut();
+        }
+        context.caption(describe(params, edgeLand));
       },
     };
-
-    function countCoastlineEdges(initialLand: number, initialEdgeLand: number) {
-      let land = initialLand;
-      let edgeLand = initialEdgeLand;
-
-      for (let j = 0; j < N; j++) {
-        for (let i = 0; i < N; i++) {
-          const above = (result[j * N + i] ?? 0) > SEA;
-          if (above) {
-            land++;
-            if (i === 0 || j === 0 || i === N - 1 || j === N - 1) {
-              edgeLand++;
-            }
-          }
-        }
-      }
-      return { land, edgeLand };
-    }
-
-    function drawFalloffPreview(context2d: CanvasRenderingContext2D | null) {
-      if (context2d) {
-        context2d.clearRect(0, 0, canvas.width, canvas.height);
-        const row = Math.floor(N / 2) * N;
-        const yOf = (value: number) =>
-          canvas.height -
-          14 -
-          Math.max(-0.2, Math.min(1.2, value)) * (canvas.height - 30);
-        context2d.strokeStyle = "#3b7fc4";
-        context2d.lineWidth = 2;
-        context2d.setLineDash([6, 6]);
-        context2d.beginPath();
-        context2d.moveTo(0, yOf(SEA));
-        context2d.lineTo(canvas.width, yOf(SEA));
-        context2d.stroke();
-        context2d.setLineDash([]);
-        for (const [values, stroke] of [
-          [noise, "#b0b8c4"],
-          [mask, palette.coral],
-          [result, palette.lime],
-        ] as const) {
-          context2d.strokeStyle = stroke;
-          context2d.lineWidth = 4;
-          context2d.beginPath();
-          for (let i = 0; i < N; i++) {
-            const x = (i / (N - 1)) * canvas.width;
-            const y = yOf(values[row + i] ?? 0);
-            if (i === 0) {
-              context2d.moveTo(x, y);
-            } else {
-              context2d.lineTo(x, y);
-            }
-          }
-          context2d.stroke();
-        }
-      }
-    }
   },
 };

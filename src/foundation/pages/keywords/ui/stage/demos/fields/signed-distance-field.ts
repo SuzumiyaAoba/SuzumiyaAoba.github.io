@@ -7,28 +7,48 @@ import {
   SphereGeometry,
   Vector3,
 } from "three";
-import { marker, palette, polyline } from "../../kit";
+import { marker, palette, polyline, segments, TAU } from "../../kit";
 import { glslSdf, raymarchWorld } from "../../raymarch";
 import { gradient, sdBox, sdSphere, sdTorus } from "../../sdf";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
 import { handle } from "../../widgets";
 
-const BOX_ANGLE = 0.6;
-const cosBox = Math.cos(BOX_ANGLE);
-const sinBox = Math.sin(BOX_ANGLE);
+const BOX = { center: new Vector3(-0.9, 0.62, 0), half: 0.56, angle: 0.6 };
+const SPHERE = { center: new Vector3(0.85, 0.75, 0.2), radius: 0.62 };
+const TORUS = {
+  center: new Vector3(0.1, 0.22, 1.35),
+  major: 0.55,
+  minor: 0.18,
+};
+/** 箱の角を丸める半径。 */
+const ROUND = 0.12;
+const cosBox = Math.cos(BOX.angle);
+const sinBox = Math.sin(BOX.angle);
 
-const sphereX = (time: number) => 0.85 + Math.sin(time * 0.7) * 0.35;
+const sphereX = (time: number) => SPHERE.center.x + Math.sin(time * 0.7) * 0.35;
 
 /** GLSL と同じ形を CPU でも評価する（探査点の距離表示用）。 */
 function field(time: number) {
+  const inner = BOX.half - ROUND;
   return (x: number, y: number, z: number) => {
-    const bx = x + 0.9;
-    const by = y - 0.62;
+    const bx = x - BOX.center.x;
+    const by = y - BOX.center.y;
     const rx = cosBox * bx - sinBox * z;
     const rz = sinBox * bx + cosBox * z;
-    const box = sdBox(rx, by, rz, 0.44, 0.44, 0.44) - 0.12;
-    const sphere = sdSphere(x - sphereX(time), y - 0.75, z - 0.2, 0.62);
-    const torus = sdTorus(x - 0.1, y - 0.22, z - 1.35, 0.55, 0.18);
+    const box = sdBox(rx, by, rz, inner, inner, inner) - ROUND;
+    const sphere = sdSphere(
+      x - sphereX(time),
+      y - SPHERE.center.y,
+      z - SPHERE.center.z,
+      SPHERE.radius
+    );
+    const torus = sdTorus(
+      x - TORUS.center.x,
+      y - TORUS.center.y,
+      z - TORUS.center.z,
+      TORUS.major,
+      TORUS.minor
+    );
     return Math.min(box, sphere, torus);
   };
 }
@@ -36,20 +56,94 @@ function field(time: number) {
 const sceneGlsl = /* glsl */ `
   ${glslSdf}
   float sceneShapes(vec3 p, out float id) {
-    vec3 q = p - vec3(-0.9, 0.62, 0.0);
-    q.xz = rot2(-${BOX_ANGLE.toFixed(2)}) * q.xz;
-    float box = sdRoundBox(q, vec3(0.56), 0.12);
-    float sphere = sdSphere(p - vec3(0.85 + sin(uTime * 0.7) * 0.35, 0.75, 0.2), 0.62);
-    float torus = sdTorus(p - vec3(0.1, 0.22, 1.35), vec2(0.55, 0.18));
+    vec3 q = p - vec3(${BOX.center.toArray().join(", ")});
+    q.xz = rot2(-${BOX.angle.toFixed(2)}) * q.xz;
+    float box = sdRoundBox(q, vec3(${BOX.half}), ${ROUND});
+    float sphere = sdSphere(p - vec3(${SPHERE.center.x} + sin(uTime * 0.7) * 0.35, ${SPHERE.center.y}, ${SPHERE.center.z}), ${SPHERE.radius});
+    float torus = sdTorus(p - vec3(${TORUS.center.toArray().join(", ")}), vec2(${TORUS.major}, ${TORUS.minor}));
     float d = min(box, min(sphere, torus));
     id = d == box ? 0.0 : d == sphere ? 1.0 : 2.0;
     return d;
   }
 `;
 
+/** 円を線分の並びにする。u と v は円を張る単位ベクトル。 */
+function circle(center: Vector3, u: Vector3, v: Vector3, radius: number) {
+  const count = 48;
+  const at = (index: number) => {
+    const angle = (index / count) * TAU;
+    return center
+      .clone()
+      .addScaledVector(u, Math.cos(angle) * radius)
+      .addScaledVector(v, Math.sin(angle) * radius);
+  };
+  return Array.from({ length: count }, (_, index) => [
+    at(index),
+    at(index + 1),
+  ]).flat();
+}
+
+const X = new Vector3(1, 0, 0);
+const Y = new Vector3(0, 1, 0);
+const Z = new Vector3(0, 0, 1);
+
+/** 切り取った部分も形が分かるように、箱とトーラスの輪郭を線にする。 */
+function staticOutline() {
+  const u = new Vector3(cosBox, 0, -sinBox);
+  const v = new Vector3(sinBox, 0, cosBox);
+  const corner = (sx: number, sy: number, sz: number) =>
+    BOX.center
+      .clone()
+      .addScaledVector(u, sx * BOX.half)
+      .addScaledVector(Y, sy * BOX.half)
+      .addScaledVector(v, sz * BOX.half);
+  const ring = [
+    [-1, -1],
+    [1, -1],
+    [1, 1],
+    [-1, 1],
+  ] as const;
+  const box = ring.flatMap(([a, b], index) => {
+    const [c, d] = ring[(index + 1) % 4] ?? [0, 0];
+    return [
+      corner(a, 1, b),
+      corner(c, 1, d),
+      corner(a, -1, b),
+      corner(c, -1, d),
+      corner(a, -1, b),
+      corner(a, 1, b),
+    ];
+  });
+  const tubes = Array.from({ length: 12 }, (_, index) => {
+    const angle = (index / 12) * TAU;
+    const radial = new Vector3(Math.cos(angle), 0, Math.sin(angle));
+    const center = TORUS.center.clone().addScaledVector(radial, TORUS.major);
+    return circle(center, radial, Y, TORUS.minor);
+  });
+  return [...box, ...tubes.flat()];
+}
+
+const sphereOutline = () => {
+  const origin = new Vector3();
+  return [
+    ...circle(origin, X, Y, SPHERE.radius),
+    ...circle(origin, Z, Y, SPHERE.radius),
+    ...circle(origin, X, Z, SPHERE.radius),
+  ];
+};
+
+function describe(params: DemoParams, distance: number) {
+  if (params["probe"] !== true) {
+    return "断面の各点に、最も近い表面までの距離を色で描いた。白い線が距離 0、つまり形の輪郭。";
+  }
+  return distance < 0
+    ? "探査点が形の内側に入ったので、距離は負になる。絶対値は、最も近い表面までの長さ。"
+    : "探査点の距離を半径とする球は、最も近い表面にちょうど接する。球の中にはどの形も入らない。";
+}
+
 export const demo: DemoModule = {
-  alt: "角の丸い箱・球・トーラスを符号付き距離場で表したデモ。水平な断面に、各点から最も近い表面までの距離を色の縞で描いている。外側はオレンジ、内側は青で、白い線が表面（距離 0）。探査点を動かすと、その点の距離を半径とする球が、どこかの表面にちょうど接する。",
-  camera: { position: [3.6, 4.4, 5.6], target: [0, 0.5, 0.3] },
+  alt: "角の丸い箱・球・トーラスを符号付き距離場で表したデモ。水平な断面に、各点から最も近い表面までの距離を色の縞で描いている。外側はオレンジ、内側は青で、白い線が表面（距離 0）。探査点を動かすと、その点の距離を半径とする球が、最も近い表面にちょうど接する。",
+  camera: { position: [2.9, 4.1, 5.3], target: [0.05, 0.35, 0.45] },
   studio: { floor: false },
   controls: [
     {
@@ -60,12 +154,14 @@ export const demo: DemoModule = {
       max: 1.4,
       step: 0.01,
       value: 0.55,
+      format: (value) => `${value.toFixed(2)} m`,
     },
     {
       type: "toggle",
       key: "cut",
       label: "断面より上を切り取る",
       value: true,
+      hint: "切り取った部分は輪郭の線で示します。",
     },
     { type: "toggle", key: "bands", label: "等距離線を表示", value: true },
     { type: "toggle", key: "move", label: "球を動かす", value: true },
@@ -74,9 +170,13 @@ export const demo: DemoModule = {
   legend: [
     { color: palette.amber, label: "外側（距離 > 0）" },
     { color: palette.sky, label: "内側（距離 < 0）" },
-    { color: palette.lime, label: "探査点と最寄りの表面" },
+    {
+      color: palette.lime,
+      label: "探査点と、最も近い表面",
+      when: [{ key: "probe", is: [true] }],
+    },
   ],
-  hint: "緑の探査点を断面の上でドラッグしてください。距離を半径とする球は、必ずどれかの形にちょうど接します。",
+  hint: "緑の探査点は断面の上でドラッグできます。床は距離場に含めていません。",
   setup(context) {
     const { scene, params } = context;
     const uniforms = { uTime: { value: 0 }, uCut: { value: 0.55 } };
@@ -88,8 +188,7 @@ export const demo: DemoModule = {
         vec4 surface(vec3 p, vec3 n) {
           float id;
           sceneShapes(p, id);
-          if (p.y > uCut - 0.002) return vec4(0.2, 0.25, 0.32, 0.8);
-          if (id < 0.5) return vec4(0.78, 0.8, 0.86, 0.5);
+          if (id < 0.5) return vec4(0.78, 0.76, 0.72, 0.5);
           if (id < 1.5) return vec4(0.95, 0.55, 0.35, 0.3);
           return vec4(0.45, 0.8, 0.75, 0.4);
         }
@@ -148,6 +247,11 @@ export const demo: DemoModule = {
     slice.position.set(0, 0.55, 0.3);
     scene.add(slice);
 
+    const outline = { width: 1.2, opacity: 0.55 };
+    const fixedGhost = segments(staticOutline(), palette.base, outline);
+    const movingGhost = segments(sphereOutline(), palette.base, outline);
+    scene.add(fixedGhost, movingGhost);
+
     const probe = handle(palette.lime, 0.08);
     probe.position.set(-1.7, 0.55, 1.5);
     scene.add(probe);
@@ -158,7 +262,7 @@ export const demo: DemoModule = {
       new MeshStandardMaterial({
         color: palette.lime,
         transparent: true,
-        opacity: 0.12,
+        opacity: 0.14,
         depthWrite: false,
         roughness: 0.3,
       })
@@ -169,9 +273,9 @@ export const demo: DemoModule = {
     context.draggable(probe, {
       clamp: (position) =>
         position.set(
-          Math.max(-2.8, Math.min(2.8, position.x)),
+          Math.max(-2.6, Math.min(2.6, position.x)),
           Number(params["height"]),
-          Math.max(-2, Math.min(2.6, position.z))
+          Math.max(-1.8, Math.min(2.4, position.z))
         ),
     });
 
@@ -186,8 +290,16 @@ export const demo: DemoModule = {
         }
         uniforms.uTime.value = time;
         const height = Number(params["height"]);
+        const cut = params["cut"] === true;
         slice.position.y = height;
-        uniforms.uCut.value = params["cut"] === true ? height - 0.004 : 99;
+        uniforms.uCut.value = cut ? height - 0.004 : 99;
+        fixedGhost.visible = cut;
+        movingGhost.visible = cut;
+        movingGhost.position.set(
+          sphereX(time),
+          SPHERE.center.y,
+          SPHERE.center.z
+        );
         probe.position.y = height;
         sliceUniforms.uBands.value = params["bands"] === true ? 1 : 0;
         const showProbe = params["probe"] === true;
@@ -202,18 +314,21 @@ export const demo: DemoModule = {
         bubble.scale.setScalar(Math.max(0.001, Math.abs(distance)));
         nearest.position.copy(target);
         link.setPoints([probe.position, target]);
-        readoutLabel.position.copy(probe.position).add(new Vector3(0, 0.28, 0));
+        readoutLabel.position.copy(probe.position);
+        readoutLabel.position.y += 0.3;
         readoutLabel.setText(
-          `d = ${distance >= 0 ? "+" : ""}${distance.toFixed(2)}`
+          `d = ${distance >= 0 ? "+" : "−"}${Math.abs(distance).toFixed(2)}`
         );
         for (const item of [probe, nearest, link, bubble, readoutLabel]) {
           item.visible = showProbe;
         }
-        context.readout("探査点の距離", `${distance.toFixed(3)} m`);
-        context.readout("内外", distance >= 0 ? "外側" : "内側");
-        context.caption(
-          "SDF は空間の各点に「最も近い表面までの距離」を持たせ、内側を負にしたもの。距離 0 の等値線（白）が形そのもので、距離を半径とする球の中には何もない。"
+        context.readout(
+          "探査点の距離",
+          showProbe ? `${distance.toFixed(3)} m` : ""
         );
+        const side = distance >= 0 ? "外側" : "内側";
+        context.readout("内外", showProbe ? side : "");
+        context.caption(describe(params, distance));
       },
     };
   },

@@ -1,32 +1,47 @@
+import { Vector3 } from "three";
+import { gridOverlay } from "../../grid-overlay";
+import { fixedStep, mix, palette } from "../../kit";
 import {
-  CylinderGeometry,
-  DataTexture,
-  Mesh,
-  MeshBasicMaterial,
-  NearestFilter,
-  PlaneGeometry,
-  RGBAFormat,
-  Vector3,
-} from "three";
-import { palette, standard } from "../../kit";
-import { particleView } from "../../particleFluid";
+  LIQUID_LOOKS,
+  liquidView,
+  SPEED_COLORS,
+  stirringRod,
+} from "../../liquid";
 import { PicFluid } from "../../pic2d";
-import type { PicObstacle } from "../../pic2d";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
 
-const WIDTH = 3.2;
-const HEIGHT = 2.2;
-const SPACING = 0.045;
-const RADIUS = 0.3 * SPACING;
+const CELL = 0.045;
+/** 水のある範囲のマスの数（外側に 1 マスずつ壁が付く）。 */
+const CELLS_X = 80;
+const CELLS_Y = 40;
+const WIDTH = CELLS_X * CELL;
+const HEIGHT = CELLS_Y * CELL;
 const ORIGIN = new Vector3(-WIDTH / 2, 0, 0);
-const PADDLE = 0.2;
-const MAX = 4000;
+const COLUMN = { width: 1.2, height: 1.5 };
+const STEP = 1 / 60;
+/** ダムを崩してから、次に崩すまでの秒数。 */
+const CYCLE = 9;
+
+const describe = (params: DemoParams) => {
+  const flip = Number(params["flip"]);
+  if (params["grid"] === true) {
+    return "粒子の速度をマスの辺に集め、水のあるマス（青）だけで圧力を解く。矢印は、直したあとの格子の速度。";
+  }
+  if (flip <= 0.05) {
+    return "PIC だけ。格子でならした速度をそのまま写すので、細かい動きが消え、とろりと落ち着く。";
+  }
+  if (flip >= 0.98) {
+    return "FLIP だけ。格子で変わった分だけを足すので勢いは残るが、粒子ごとの速度がばらつく。";
+  }
+  return "格子で変わった分を粒子に足す FLIP に、PIC を少し混ぜ、勢いを残しながらばらつきを抑える。";
+};
 
 export const demo: DemoModule = {
-  alt: "粒子と格子を組み合わせて水を計算する PIC・FLIP のデモ。水は粒子として運ばれるが、速度はいったん格子に集めて、格子の上で圧力を解き、流れが縮まないように直してから粒子へ戻す。格子の速度をそのまま粒子に写す PIC は、受け渡しのたびに速度がならされて水あめのように粘る。格子で起きた速度の変化分だけを粒子に足す FLIP は、細かい動きが残って水しぶきが上がる。",
-  camera: { position: [0, 1.2, 4.4], target: [0, 1, 0] },
+  alt: "水槽の左に積んだ水の柱が崩れ、棒にぶつかって跳ね、平らな水面に落ち着くまでを、粒子と格子を組み合わせて計算するデモ。水は約 2,700 個の粒子で運び、速度はいったん格子に集めて、縮まない流れに直してから粒子へ戻す。格子の速度をそのまま写す PIC はとろりと動き、格子で変わった分だけを足す FLIP はしぶきが上がる。棒はドラッグで動かせる。",
+  camera: { position: [0.6, 1.6, 4.3], target: [0, 0.8, 0], fov: 34 },
   controls: [
     { type: "button", key: "dam", label: "ダムを崩す" },
+    { type: "toggle", key: "loop", label: "自動でくり返す", value: true },
     {
       type: "range",
       key: "flip",
@@ -34,82 +49,103 @@ export const demo: DemoModule = {
       min: 0,
       max: 1,
       step: 0.01,
-      value: 0.9,
-      hint: "0 = PIC（なめらかだが粘る）、1 = FLIP（生き生きしているが粒がばらつく）。",
+      value: 0.95,
+      hint: "0 は PIC だけ、1 は FLIP だけです。",
     },
-    { type: "toggle", key: "grid", label: "水のあるセルを表示", value: false },
+    {
+      type: "toggle",
+      key: "grid",
+      label: "格子の速度と、水のあるマスを表示",
+      value: false,
+    },
+    {
+      type: "select",
+      key: "look",
+      label: "表示",
+      value: "both",
+      options: LIQUID_LOOKS,
+    },
   ],
   legend: [
-    { color: "#1d5fd6", label: "遅い" },
-    { color: "#bfeaff", label: "速い" },
-    { color: palette.coral, label: "ドラッグで動かす棒" },
+    { color: SPEED_COLORS[0], label: "遅い粒子" },
+    { color: SPEED_COLORS[1], label: "速い粒子" },
+    {
+      color: palette.amber,
+      label: "格子の速度",
+      when: [{ key: "grid", is: [true] }],
+    },
+    { color: palette.coral, label: "動かせる棒" },
   ],
-  hint: "水槽の中をドラッグすると、棒で水をかき混ぜられます。",
+  hint: "棒をドラッグすると、水をかき混ぜられます。",
   setup(context) {
-    const { scene, params, pointer } = context;
-    const fluid = new PicFluid(WIDTH, HEIGHT, SPACING, RADIUS, MAX);
-    const view = particleView(context, {
-      capacity: MAX,
+    const { params } = context;
+    const fluid = new PicFluid({
+      cellsX: CELLS_X + 2,
+      cellsY: CELLS_Y + 2,
+      cell: CELL,
+      capacity: 3000,
+    });
+    const view = liquidView(context, {
+      origin: ORIGIN,
       width: WIDTH,
       height: HEIGHT,
-      origin: ORIGIN,
-      particleRadius: RADIUS * 1.25,
+      spacing: 2 * fluid.radius,
+      capacity: fluid.capacity,
+      // 計算の座標は、外側の壁 1 マスぶんずれている
+      offset: CELL,
     });
-    const data = new Uint8Array(fluid.numX * fluid.numY * 4);
-    const texture = context.track(
-      new DataTexture(data, fluid.numX, fluid.numY, RGBAFormat)
-    );
-    texture.magFilter = NearestFilter;
-    const cells = new Mesh(
-      new PlaneGeometry(fluid.numX * fluid.h, fluid.numY * fluid.h),
-      new MeshBasicMaterial({
-        map: texture,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-      })
-    );
-    cells.position.set(
-      ORIGIN.x + (fluid.numX * fluid.h) / 2,
-      ORIGIN.y + (fluid.numY * fluid.h) / 2,
-      -0.2
-    );
-    scene.add(cells);
-    const paddle = new Mesh(
-      new CylinderGeometry(PADDLE, PADDLE, 0.5, 32),
-      standard(palette.coral, { roughness: 0.4 })
-    );
-    paddle.rotation.x = Math.PI / 2;
-    paddle.visible = false;
-    scene.add(paddle);
-
+    const rod = stirringRod(context, {
+      origin: ORIGIN,
+      width: WIDTH,
+      height: HEIGHT,
+      radius: 0.17,
+      x: 2.35,
+      y: 0.24,
+      onDrag: () => context.setParam("loop", false),
+    });
+    const drawGrid = gridOverlay(context, {
+      // 水槽の手前の面（奥行き 0.225）のすぐ前に置く
+      origin: ORIGIN.clone().setZ(0.23),
+      cellsX: CELLS_X,
+      cellsY: CELLS_Y,
+      cell: CELL,
+      sample(i, j, out) {
+        const k = (j + 1) * fluid.columns + i + 1;
+        out.filled = fluid.hasWater(i + 1, j + 1);
+        // 速度はマスの辺にあるので、向かい合う辺の平均をマスの中心の速度とする
+        out.vx = mix(fluid.u[k] ?? 0, fluid.u[k + 1] ?? 0, 0.5);
+        out.vy = mix(fluid.v[k] ?? 0, fluid.v[k + fluid.columns] ?? 0, 0.5);
+      },
+    });
+    let clock = 0;
     const dam = () => {
-      const dx = 2 * RADIUS;
-      const dy = (Math.sqrt(3) / 2) * dx;
-      let count = 0;
-      for (let i = 0; i < Math.floor((1.1 - 2 * RADIUS) / dx); i++) {
-        for (let j = 0; j < Math.floor((1.5 - 2 * RADIUS) / dy); j++) {
-          if (count >= MAX) {
-            break;
-          }
-          fluid.pos[2 * count] =
-            fluid.h + RADIUS + dx * i + (j % 2 === 0 ? 0 : RADIUS);
-          fluid.pos[2 * count + 1] = fluid.h + RADIUS + dy * j;
-          fluid.vel[2 * count] = 0;
-          fluid.vel[2 * count + 1] = 0;
-          count++;
-        }
+      fluid.fill((x, y) => x < COLUMN.width && y < COLUMN.height);
+      clock = 0;
+    };
+    const advance = () => {
+      clock += STEP;
+      if (clock > CYCLE && params["loop"] === true) {
+        dam();
       }
-      fluid.count = count;
-      fluid.affine.fill(0);
-      fluid.restDensity = 0;
-      fluid.u.fill(0);
-      fluid.v.fill(0);
+      rod.move(STEP);
+      const { x, y, r, vx, vy } = rod.rod;
+      fluid.step({
+        dt: STEP,
+        gravity: -9.81,
+        mode: "flip",
+        flipRatio: Number(params["flip"]),
+        iterations: 50,
+        rod: { x: x + CELL, y: y + CELL, r, vx, vy },
+      });
     };
     dam();
+    // 開いた瞬間に、水が棒へ向かって崩れ出しているところから始める
+    for (let k = 0; k < 25; k++) {
+      advance();
+    }
+    const run = fixedStep(STEP, 3);
+    let roughness = 0;
 
-    const hit = new Vector3();
-    let previous: { x: number; y: number } | null = null;
     return {
       action(key) {
         if (key === "dam") {
@@ -117,77 +153,16 @@ export const demo: DemoModule = {
         }
       },
       update({ dt }) {
-        const found = pointer.down
-          ? context.pointerOnPlane(
-              { normal: [0, 0, 1], origin: [0, 0, 0] },
-              hit
-            )
-          : null;
-        let obstacle: PicObstacle = null;
-        if (found && dt > 0) {
-          const x = found.x - ORIGIN.x;
-          const y = found.y - ORIGIN.y;
-          obstacle = {
-            x,
-            y,
-            r: PADDLE,
-            vx: previous ? (x - previous.x) / dt : 0,
-            vy: previous ? (y - previous.y) / dt : 0,
-          };
-          previous = { x, y };
-          paddle.position.set(found.x, found.y, 0);
-        } else {
-          previous = null;
-        }
-        paddle.visible = obstacle !== null;
-        const flip = Number(params["flip"]);
-        if (dt > 0) {
-          fluid.step({
-            dt: Math.min(dt, 1 / 30),
-            gravity: -9.81,
-            mode: flip <= 0 ? "pic" : "flip",
-            flipRatio: flip,
-            pressureIterations: 50,
-            obstacle,
-          });
-        }
-        view.update(
-          fluid.count,
-          (i) => [fluid.pos[2 * i] ?? 0, fluid.pos[2 * i + 1] ?? 0],
-          (i) =>
-            Math.hypot(fluid.vel[2 * i] ?? 0, fluid.vel[2 * i + 1] ?? 0) / 3
-        );
-        const showGrid = params["grid"] === true;
-        cells.visible = showGrid;
-        renderFluidGrid(showGrid);
+        run(dt, advance);
+        rod.sync(dt);
+        view.show(fluid, String(params["look"]));
+        drawGrid(params["grid"] === true);
+        roughness = mix(roughness, fluid.roughness(), 0.1);
         context.readout("粒子", `${fluid.count}`);
-        context.readout("格子", `${fluid.numX}×${fluid.numY}`);
-        context.caption(
-          "毎ステップ、①粒子を動かし、②粒子の速度を近くの格子点へ重み付きで集め、③格子の上で圧力を解いて縮まない流れに直し、④格子の速度を粒子へ戻す。PIC は④で格子の速度そのものを写し、FLIP は③で変わった分だけを粒子の速度に足す。"
-        );
+        context.readout("格子", `${CELLS_X}×${CELLS_Y}`);
+        context.readout("粒子と格子の速度の差", `${roughness.toFixed(2)} m/s`);
+        context.caption(describe(params));
       },
     };
-
-    function renderFluidGrid(showGrid: boolean) {
-      if (showGrid) {
-        for (let i = 0; i < fluid.numX; i++) {
-          for (let j = 0; j < fluid.numY; j++) {
-            const type = fluid.typeAt(i, j);
-            const k = (j * fluid.numX + i) * 4;
-            const rgb =
-              type === 0
-                ? [40, 110, 200]
-                : type === 2
-                  ? [90, 96, 110]
-                  : [14, 18, 26];
-            data[k] = rgb[0] ?? 0;
-            data[k + 1] = rgb[1] ?? 0;
-            data[k + 2] = rgb[2] ?? 0;
-            data[k + 3] = ((i + j) % 2) * 40 + 200;
-          }
-        }
-        texture.needsUpdate = true;
-      }
-    }
   },
 };

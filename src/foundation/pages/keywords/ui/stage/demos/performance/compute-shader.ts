@@ -7,15 +7,24 @@ import {
   Points,
   RGBAFormat,
   ShaderMaterial,
+  Vector2,
 } from "three";
-import type { Texture } from "three";
+import type { Texture, WebGLRenderer } from "three";
 import { GPUComputationRenderer } from "three/addons/misc/GPUComputationRenderer.js";
 import type { Variable } from "three/addons/misc/GPUComputationRenderer.js";
 import { palette, rng } from "../../kit";
 import type { DemoModule } from "../../types";
 import { historyGraph } from "../../widgets";
+import { length3 } from "../../numeric";
 
-/** 流れの場（ABC 流れ：各成分が自分の座標によらないので、発散が 0 の渦巻く流れ）と、殻へ引き寄せる力。 */
+/** 粒子がまとまる球の半径と、そこへ引き寄せる強さ。 */
+const SHELL = 2.4;
+/** 60 fps のとき、1 フレームに使える時間（ミリ秒）。 */
+const FRAME_BUDGET = 1000 / 60;
+const GRAPH_MAX = 30;
+const SIZES = [128, 256, 512] as const;
+
+/** 流れの場（ABC 流れ：各成分が自分の座標によらないので、発散が 0 の渦巻く流れ）と、球へ引き寄せる力。 */
 const FLOW_GLSL = /* glsl */ `
   vec3 flow(vec3 p, float t) {
     vec3 f = vec3(
@@ -24,7 +33,7 @@ const FLOW_GLSL = /* glsl */ `
       sin(p.x * 1.4 + t * 0.5) + cos(p.y * 1.6 - t * 0.3)
     ) * 0.9;
     float r = max(length(p), 1e-3);
-    return f - p / r * (r - 2.4) * 1.6;
+    return f - p / r * (r - ${SHELL}) * 1.6;
   }
 `;
 
@@ -50,39 +59,159 @@ const positionShader = /* glsl */ `
   }
 `;
 
-/** CPU 版の同じ計算。 */
-function flowCpu(
-  x: number,
-  y: number,
-  z: number,
-  t: number,
-  out: Float32Array,
-  o: number
-) {
-  let fx = (Math.sin(y * 1.3 + t * 0.3) + Math.cos(z * 1.1 - t * 0.2)) * 0.9;
-  let fy = (Math.sin(z * 1.5 + t * 0.4) + Math.cos(x * 1.2 + t * 0.1)) * 0.9;
-  let fz = (Math.sin(x * 1.4 + t * 0.5) + Math.cos(y * 1.6 - t * 0.3)) * 0.9;
-  const r = Math.max(Math.hypot(x, y, z), 1e-3);
-  const pull = ((r - 2.4) * 1.6) / r;
-  fx -= x * pull;
-  fy -= y * pull;
-  fz -= z * pull;
-  out[o] = fx;
-  out[o + 1] = fy;
-  out[o + 2] = fz;
+type Shown = { position: Texture; velocity: Texture };
+
+/** 粒子 1 個を 1 画素として、位置と速度をテクスチャに持つ。GPU 版と CPU 版で受け渡せる。 */
+function particleState(size: number) {
+  const count = size * size;
+  const random = rng(3);
+  const position = new Float32Array(count * 4);
+  const velocity = new Float32Array(count * 4);
+  for (let i = 0; i < count; i++) {
+    let point = [1, 1, 1];
+    while (point.reduce((sum, value) => sum + value * value, 0) > 1) {
+      point = point.map(() => random() * 2 - 1);
+    }
+    position.set(
+      point.map((value) => value * SHELL),
+      i * 4
+    );
+  }
+  const texture = (data: Float32Array<ArrayBuffer>) => {
+    const result = new DataTexture(data, size, size, RGBAFormat, FloatType);
+    result.needsUpdate = true;
+    return result;
+  };
+  const shown = { position: texture(position), velocity: texture(velocity) };
+
+  /** velocityShader と positionShader と同じ計算を、1 個ずつ行う。 */
+  const step = (dt: number, t: number) => {
+    const blend = 1 - Math.exp(-dt * 2);
+    for (let o = 0; o < position.length; o += 4) {
+      const x = position[o] ?? 0;
+      const y = position[o + 1] ?? 0;
+      const z = position[o + 2] ?? 0;
+      const vx = velocity[o] ?? 0;
+      const vy = velocity[o + 1] ?? 0;
+      const vz = velocity[o + 2] ?? 0;
+      const r = Math.max(length3(x, y, z), 1e-3);
+      const pull = ((r - SHELL) * 1.6) / r;
+      const fx =
+        (Math.sin(y * 1.3 + t * 0.3) + Math.cos(z * 1.1 - t * 0.2)) * 0.9 -
+        x * pull;
+      const fy =
+        (Math.sin(z * 1.5 + t * 0.4) + Math.cos(x * 1.2 + t * 0.1)) * 0.9 -
+        y * pull;
+      const fz =
+        (Math.sin(x * 1.4 + t * 0.5) + Math.cos(y * 1.6 - t * 0.3)) * 0.9 -
+        z * pull;
+      velocity[o] = vx + (fx - vx) * blend;
+      velocity[o + 1] = vy + (fy - vy) * blend;
+      velocity[o + 2] = vz + (fz - vz) * blend;
+      position[o] = x + vx * dt;
+      position[o + 1] = y + vy * dt;
+      position[o + 2] = z + vz * dt;
+    }
+    // 変わった値を、次の描画のときに GPU へ送る
+    shown.position.needsUpdate = true;
+    shown.velocity.needsUpdate = true;
+  };
+  const dispose = () => {
+    shown.position.dispose();
+    shown.velocity.dispose();
+  };
+  return { size, position, velocity, shown, step, dispose };
+}
+type ParticleState = ReturnType<typeof particleState>;
+
+/** 同じ計算を GPU で行う。結果は GPU のテクスチャに残る。 */
+function gpuParticles(renderer: WebGLRenderer, state: ParticleState) {
+  const { size } = state;
+  const gpu = new GPUComputationRenderer(size, size, renderer);
+  const position = gpu.addVariable(
+    "texturePosition",
+    positionShader,
+    state.shown.position
+  );
+  const velocity = gpu.addVariable(
+    "textureVelocity",
+    velocityShader,
+    state.shown.velocity
+  );
+  const variables = [position, velocity];
+  for (const variable of variables) {
+    gpu.setVariableDependencies(variable, variables);
+    variable.material.uniforms["uDt"] = { value: 0 };
+    variable.material.uniforms["uTime"] = { value: 0 };
+  }
+  const error = gpu.init();
+  if (error !== null) {
+    throw new Error(error);
+  }
+  const step = (dt: number, time: number) => {
+    for (const { material } of variables) {
+      material.uniforms["uDt"] = { value: dt };
+      material.uniforms["uTime"] = { value: time };
+    }
+    gpu.compute();
+  };
+  const textureOf = (variable: Variable) =>
+    gpu.getCurrentRenderTarget(variable).texture;
+  const read = (variable: Variable, out: Float32Array) => {
+    const target = gpu.getCurrentRenderTarget(variable);
+    renderer.readRenderTargetPixels(target, 0, 0, size, size, out);
+  };
+  /** CPU の続きから計算できるように、状態を書き込む。 */
+  const load = () => {
+    for (const target of position.renderTargets) {
+      gpu.renderTexture(state.shown.position, target);
+    }
+    for (const target of velocity.renderTargets) {
+      gpu.renderTexture(state.shown.velocity, target);
+    }
+  };
+  /** GPU の結果を CPU へ読み戻す。GPU の計算が終わるまで待つ。 */
+  const save = () => {
+    read(position, state.position);
+    read(velocity, state.velocity);
+    state.shown.position.needsUpdate = true;
+    state.shown.velocity.needsUpdate = true;
+  };
+  const shown = (): Shown => ({
+    position: textureOf(position),
+    velocity: textureOf(velocity),
+  });
+  return { step, load, save, shown, dispose: () => gpu.dispose() };
 }
 
-const SIZES = [128, 256, 512] as const;
+/** 各頂点に、自分の粒子が入っている画素の位置を持たせる。 */
+function particlePoints(size: number, material: ShaderMaterial) {
+  const count = size * size;
+  const reference = new Float32Array(count * 2);
+  for (let i = 0; i < count; i++) {
+    reference[i * 2] = ((i % size) + 0.5) / size;
+    reference[i * 2 + 1] = (Math.floor(i / size) + 0.5) / size;
+  }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute(
+    "position",
+    new BufferAttribute(new Float32Array(count * 3), 3)
+  );
+  geometry.setAttribute("reference", new BufferAttribute(reference, 2));
+  const points = new Points(geometry, material);
+  points.frustumCulled = false;
+  return points;
+}
 
 export const demo: DemoModule = {
-  alt: "大量の粒子の位置と速度の計算を、GPU で並列に行うデモ。粒子 1 個ごとの計算は同じで互いに独立しているので、GPU の何千もの演算器で一斉に計算できる。同じ計算を CPU で 1 個ずつ行う場合と、1 フレームの更新にかかる時間を比べる。WebGL にはコンピュートシェーダーがないので、このデモでは、位置と速度をテクスチャに入れ、画素ごとのシェーダー（フラグメントシェーダー）で計算して別のテクスチャに書く、昔ながらの方法（GPGPU）で同じことをしている。",
+  alt: "大量の粒子の位置と速度を、GPU で並列に計算するデモ。粒子 1 個ごとの計算は互いに独立しているので、多数の演算器で同時に進められる。同じ計算を CPU で 1 個ずつ行う場合と、1 フレームに CPU が使う時間を比べる。WebGL にはコンピュートシェーダーがないので、位置と速度をテクスチャに入れ、画素ごとのシェーダーで計算している。",
   camera: {
     position: [0, 2.5, 8.5],
     target: [0, 0, 0],
     fov: 45,
     autoRotate: 8,
   },
-  studio: { floor: false, background: "#05080d" },
+  studio: { floor: false },
   controls: [
     {
       type: "select",
@@ -111,227 +240,159 @@ export const demo: DemoModule = {
     { color: palette.amber, label: "速い粒子" },
   ],
   setup(context) {
-    const { scene, params, renderer } = context;
-    const material = new ShaderMaterial({
-      uniforms: {
-        uPosition: { value: null as Texture | null },
-        uVelocity: { value: null as Texture | null },
-        uPointSize: { value: 1.6 * Math.min(2, window.devicePixelRatio || 1) },
-      },
-      vertexShader: /* glsl */ `
-        attribute vec2 reference;
-        uniform sampler2D uPosition;
-        uniform sampler2D uVelocity;
-        uniform float uPointSize;
-        varying float vSpeed;
-        void main() {
-          vec3 p = texture2D(uPosition, reference).xyz;
-          vSpeed = length(texture2D(uVelocity, reference).xyz);
-          vec4 mv = modelViewMatrix * vec4(p, 1.0);
-          gl_Position = projectionMatrix * mv;
-          gl_PointSize = uPointSize;
-        }
-      `,
-      fragmentShader: /* glsl */ `
-        varying float vSpeed;
-        void main() {
-          vec3 slow = vec3(0.24, 0.55, 1.0);
-          vec3 fast = vec3(1.0, 0.7, 0.3);
-          gl_FragColor = vec4(mix(slow, fast, clamp(vSpeed / 2.4, 0.0, 1.0)) * 0.35, 1.0);
-        }
-      `,
-      transparent: true,
-      depthWrite: false,
-      blending: AdditiveBlending,
-    });
+    const { scene, params, renderer, camera } = context;
+    const pointSize = 1.6 * renderer.getPixelRatio();
+    const material = context.track(
+      new ShaderMaterial({
+        uniforms: {
+          uPosition: { value: null as Texture | null },
+          uVelocity: { value: null as Texture | null },
+          uPointSize: { value: pointSize },
+          uGlow: { value: 0.35 },
+        },
+        vertexShader: /* glsl */ `
+          attribute vec2 reference;
+          uniform sampler2D uPosition;
+          uniform sampler2D uVelocity;
+          uniform float uPointSize;
+          varying float vSpeed;
+          void main() {
+            vec3 p = texture2D(uPosition, reference).xyz;
+            vSpeed = length(texture2D(uVelocity, reference).xyz);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+            gl_PointSize = uPointSize;
+          }
+        `,
+        // 画面に出す色のまま足し合わせる
+        fragmentShader: /* glsl */ `
+          uniform float uGlow;
+          varying float vSpeed;
+          void main() {
+            vec3 slow = vec3(0.24, 0.55, 1.0);
+            vec3 fast = vec3(1.0, 0.7, 0.3);
+            float t = clamp(vSpeed / 2.4, 0.0, 1.0);
+            gl_FragColor = vec4(mix(slow, fast, t) * uGlow, 1.0);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        blending: AdditiveBlending,
+      })
+    );
     const graph = historyGraph(context, {
-      title: "1 フレームの更新時間（ミリ秒、CPU 側）",
+      title: "CPU の時間（ミリ秒）",
       min: 0,
-      max: 20,
-      series: [{ color: palette.amber }],
+      max: GRAPH_MAX,
+      seconds: 6,
+      series: [
+        { color: palette.amber, label: "計算と描画命令" },
+        { color: palette.muted, label: "60 fps の 1 フレーム", dashed: true },
+      ],
     });
 
-    let size = 0;
-    let points: Points | null = null;
-    let gpu: GPUComputationRenderer | null = null;
-    let positionVar: Variable | null = null;
-    let velocityVar: Variable | null = null;
-    let cpuPosition = new Float32Array(0);
-    let cpuVelocity = new Float32Array(0);
-    let cpuPositionTexture: DataTexture | null = null;
-    let cpuVelocityTexture: DataTexture | null = null;
-    const flowOut = new Float32Array(3);
-    let simTime = 0;
+    let state = particleState(SIZES[0]);
+    let gpu = gpuParticles(renderer, state);
+    let points = particlePoints(SIZES[0], material);
+    let device = "gpu";
+    let time = 0;
+    /** 切り替えた直後の、準備の時間を含むフレームは測らない。 */
+    let settling = 0;
+    let stepCost = 0;
+    let renderCost = 0;
     let smoothed = 0;
     let fps = 60;
+    const buffer = new Vector2();
 
-    const rebuild = (nextSize: number) => {
-      size = nextSize;
-      if (points) {
-        scene.remove(points);
-        points.geometry.dispose();
-      }
-      gpu?.dispose();
-      cpuPositionTexture?.dispose();
-      cpuVelocityTexture?.dispose();
-      const count = size * size;
-      const random = rng(3);
-      cpuPosition = new Float32Array(count * 4);
-      cpuVelocity = new Float32Array(count * 4);
-      for (let i = 0; i < count; i++) {
-        // 球の内側にばらまく
-        let x = 0;
-        let y = 0;
-        let z = 0;
-        do {
-          x = random() * 2 - 1;
-          y = random() * 2 - 1;
-          z = random() * 2 - 1;
-        } while (x * x + y * y + z * z > 1);
-        cpuPosition.set([x * 2.4, y * 2.4, z * 2.4, 1], i * 4);
-      }
-      gpu = new GPUComputationRenderer(size, size, renderer);
-      const position0 = gpu.createTexture();
-      const velocity0 = gpu.createTexture();
-      position0.image.data?.set(cpuPosition);
-      positionVar = gpu.addVariable(
-        "texturePosition",
-        positionShader,
-        position0
-      );
-      velocityVar = gpu.addVariable(
-        "textureVelocity",
-        velocityShader,
-        velocity0
-      );
-      gpu.setVariableDependencies(positionVar, [positionVar, velocityVar]);
-      gpu.setVariableDependencies(velocityVar, [positionVar, velocityVar]);
-      positionVar.material.uniforms["uDt"] = { value: 0 };
-      velocityVar.material.uniforms["uDt"] = { value: 0 };
-      velocityVar.material.uniforms["uTime"] = { value: 0 };
-      const error = gpu.init();
-      if (error !== null) {
-        throw new Error(error);
-      }
-      cpuPositionTexture = new DataTexture(
-        cpuPosition,
-        size,
-        size,
-        RGBAFormat,
-        FloatType
-      );
-      cpuVelocityTexture = new DataTexture(
-        cpuVelocity,
-        size,
-        size,
-        RGBAFormat,
-        FloatType
-      );
-      cpuPositionTexture.needsUpdate = true;
-      cpuVelocityTexture.needsUpdate = true;
-      const reference = new Float32Array(count * 2);
-      for (let j = 0; j < size; j++) {
-        for (let i = 0; i < size; i++) {
-          reference.set(
-            [(i + 0.5) / size, (j + 0.5) / size],
-            (j * size + i) * 2
-          );
-        }
-      }
-      const geometry = new BufferGeometry();
-      geometry.setAttribute(
-        "position",
-        new BufferAttribute(new Float32Array(count * 3), 3)
-      );
-      geometry.setAttribute("reference", new BufferAttribute(reference, 2));
-      points = new Points(geometry, material);
-      points.frustumCulled = false;
+    /** 粒子の数や画面の大きさが変わっても、重なった所の明るさをそろえる。 */
+    const setGlow = () => {
+      renderer.getDrawingBufferSize(buffer);
+      const covered = state.size ** 2 * pointSize ** 2;
+      const glow = (0.1 * buffer.x * buffer.y) / covered;
+      material.uniforms["uGlow"] = { value: Math.min(0.6, glow) };
+    };
+    const show = ({ position, velocity }: Shown) => {
+      material.uniforms["uPosition"] = { value: position };
+      material.uniforms["uVelocity"] = { value: velocity };
+    };
+    const disposeParticles = () => {
+      gpu.dispose();
+      state.dispose();
+      points.geometry.dispose();
+    };
+    const settle = () => {
+      settling = 3;
+      graph.clear();
+    };
+    const rebuild = (size: number) => {
+      scene.remove(points);
+      disposeParticles();
+      state = particleState(size);
+      gpu = gpuParticles(renderer, state);
+      points = particlePoints(size, material);
       scene.add(points);
+      setGlow();
+      settle();
+    };
+    scene.add(points);
+    context.onResize(setGlow);
+    // 送信と描画命令にかかる時間も測る（GPU が描き終わるのは待たない）
+    context.setRender(() => {
+      const start = performance.now();
+      renderer.render(scene, camera);
+      renderCost = performance.now() - start;
+    });
+
+    const switchDevice = (next: string) => {
+      if (next === "cpu") {
+        gpu.save();
+      } else {
+        gpu.load();
+      }
+      device = next;
+      settle();
+    };
+    const record = (dt: number) => {
+      const cost = stepCost + renderCost;
+      if (settling > 0) {
+        settling--;
+        smoothed = cost;
+        return;
+      }
+      smoothed += (cost - smoothed) * 0.1;
+      fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
+      graph.push([smoothed, FRAME_BUDGET], dt);
     };
 
     return {
       update({ dt }) {
-        const nextSize = Number(params["size"]);
-        if (nextSize !== size && SIZES.some((s) => s === nextSize)) {
-          rebuild(nextSize);
+        const size = Number(params["size"]);
+        if (size !== state.size && SIZES.some((item) => item === size)) {
+          rebuild(size);
+          device = "gpu";
         }
-        const step = Math.min(dt, 1 / 30);
-        simTime += step;
-        const onGpu = params["device"] !== "cpu";
-        const start = performance.now();
-        if (onGpu && gpu && positionVar && velocityVar) {
-          const velocityUniforms = velocityVar.material.uniforms;
-          const positionUniforms = positionVar.material.uniforms;
-          if (
-            velocityUniforms["uDt"] &&
-            velocityUniforms["uTime"] &&
-            positionUniforms["uDt"]
-          ) {
-            velocityUniforms["uDt"].value = step;
-            velocityUniforms["uTime"].value = simTime;
-            positionUniforms["uDt"].value = step;
-          }
-          gpu.compute();
-          material.uniforms["uPosition"] = {
-            value: gpu.getCurrentRenderTarget(positionVar).texture,
-          };
-          material.uniforms["uVelocity"] = {
-            value: gpu.getCurrentRenderTarget(velocityVar).texture,
-          };
-        } else if (cpuPositionTexture && cpuVelocityTexture) {
-          // 同じ計算を CPU で 1 個ずつ
-          const count = size * size;
-          const blend = 1 - Math.exp(-step * 2);
-          for (let i = 0; i < count; i++) {
-            const o = i * 4;
-            const x = cpuPosition[o] ?? 0;
-            const y = cpuPosition[o + 1] ?? 0;
-            const z = cpuPosition[o + 2] ?? 0;
-            flowCpu(x, y, z, simTime, flowOut, 0);
-            const vx =
-              (cpuVelocity[o] ?? 0) +
-              ((flowOut[0] ?? 0) - (cpuVelocity[o] ?? 0)) * blend;
-            const vy =
-              (cpuVelocity[o + 1] ?? 0) +
-              ((flowOut[1] ?? 0) - (cpuVelocity[o + 1] ?? 0)) * blend;
-            const vz =
-              (cpuVelocity[o + 2] ?? 0) +
-              ((flowOut[2] ?? 0) - (cpuVelocity[o + 2] ?? 0)) * blend;
-            cpuVelocity[o] = vx;
-            cpuVelocity[o + 1] = vy;
-            cpuVelocity[o + 2] = vz;
-            cpuPosition[o] = x + vx * step;
-            cpuPosition[o + 1] = y + vy * step;
-            cpuPosition[o + 2] = z + vz * step;
-          }
-          cpuPositionTexture.needsUpdate = true;
-          cpuVelocityTexture.needsUpdate = true;
-          material.uniforms["uPosition"] = { value: cpuPositionTexture };
-          material.uniforms["uVelocity"] = { value: cpuVelocityTexture };
+        const nextDevice = params["device"] === "cpu" ? "cpu" : "gpu";
+        if (nextDevice !== device) {
+          switchDevice(nextDevice);
         }
-        const elapsed = performance.now() - start;
-        smoothed += (elapsed - smoothed) * 0.1;
-        fps += (1 / Math.max(dt, 1e-3) - fps) * 0.05;
-        graph.push([smoothed]);
-        context.readout("粒子の数", (size * size).toLocaleString());
-        context.readout(
-          "更新にかかった時間（CPU 側）",
-          `${smoothed.toFixed(2)} ms`
-        );
+        if (dt > 0) {
+          record(dt);
+          const step = Math.min(dt, 1 / 30);
+          time += step;
+          const start = performance.now();
+          (device === "gpu" ? gpu : state).step(step, time);
+          stepCost = performance.now() - start;
+        }
+        show(device === "gpu" ? gpu.shown() : state.shown);
+        context.readout("粒子の数", (state.size ** 2).toLocaleString());
+        context.readout("CPU の時間", `${smoothed.toFixed(2)} ms`);
         context.readout("フレームレート", `${fps.toFixed(0)} fps`);
         context.caption(
-          onGpu
-            ? "GPU では、粒子 1 個ごとの計算（流れの場を読んで速度と位置を更新）を、何千もの演算器で一斉に行う。CPU は命令を出すだけなので、CPU 側の時間はほとんどかからない。位置と速度は、読むテクスチャと書くテクスチャを毎フレーム入れ替えて保持している（ピンポンバッファ）。"
-            : "同じ計算を CPU で 1 個ずつ行うと、粒子の数に比例して時間がかかる。26 万個では、1 フレームの予算（60 fps なら 16.7 ms）の大半を、この計算だけで使ってしまう。結果を毎フレーム GPU へ送り直す時間もかかる。"
+          device === "gpu"
+            ? "粒子ごとの計算を GPU が並列に進める。CPU は計算と描画を命じるだけなので、粒子を増やしても CPU の時間はほとんど変わらない。"
+            : "同じ計算を CPU で 1 個ずつ行い、結果を毎フレーム GPU へ送る。CPU の時間は、粒子の数にほぼ比例して増える。"
         );
       },
-      dispose() {
-        gpu?.dispose();
-        cpuPositionTexture?.dispose();
-        cpuVelocityTexture?.dispose();
-        points?.geometry.dispose();
-        material.dispose();
-      },
+      dispose: disposeParticles,
     };
   },
 };

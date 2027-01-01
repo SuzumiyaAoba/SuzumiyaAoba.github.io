@@ -1,18 +1,14 @@
-import {
-  BoxGeometry,
-  Group,
-  Mesh,
-  PlaneGeometry,
-  SphereGeometry,
-  TorusGeometry,
-  Vector3,
-} from "three";
-import { palette, rng, standard, trail } from "../../kit";
-import { hudGraph } from "../../widgets";
+import { CylinderGeometry, Group, Mesh, TorusGeometry, Vector3 } from "three";
+import { cannon, MUZZLE } from "../../cannon";
+import { flagstones } from "../../flagstones";
+import { part, solidProp } from "../../flora";
+import { marker, palette, rng, segments, standard, trail } from "../../kit";
+import { moonlight } from "../../night";
+import { hudGraph, reserveRight } from "../../widgets";
 import type { DemoModule } from "../../types";
 
-const WALL_Z = -1.5;
 const SUBSTEPS = 8;
+const FOV = 40;
 const RATIOS = [0.35, 1, 2.5] as const;
 const COLORS = [palette.coral, palette.cyan, palette.violet] as const;
 const NAMES = [
@@ -20,6 +16,13 @@ const NAMES = [
   "ζ = 1（臨界減衰）",
   "ζ = 2.5（過減衰）",
 ] as const;
+
+/** 砲台の間隔と、砲身の高さ、的までの距離（m）。 */
+const LANE = 3.7;
+const HEIGHT = 0.85;
+const RANGE = 3.2;
+/** 砲台から見た的の向き（ラジアン。正面が 0、右が正）。 */
+const BEARINGS = [-0.46, 0, 0.46] as const;
 
 /** 初期ずれ 1・初速 0 から目標へ向かうときの「進み具合」（0 → 1）。 */
 function stepResponse(zeta: number, omega: number, t: number) {
@@ -50,29 +53,45 @@ function settleTime(zeta: number, omega: number) {
   return last;
 }
 
-function reticle(color: string) {
-  const group = new Group();
-  const material = standard(color, { emissive: 1.1 });
-  group.add(new Mesh(new TorusGeometry(0.34, 0.025, 10, 48), material));
-  for (const [x, y] of [
-    [1, 0],
-    [-1, 0],
-    [0, 1],
-    [0, -1],
-  ] as const) {
-    const bar = new Mesh(
-      new BoxGeometry(x === 0 ? 0.03 : 0.22, y === 0 ? 0.03 : 0.22, 0.03),
-      material
-    );
-    bar.position.set(x * 0.4, y * 0.4, 0);
-    group.add(bar);
-  }
-  return group;
+/** 砲台から bearing の向きへ distance だけ離れた、砲身の高さの点。 */
+const aimAt = (bearing: number, distance: number, out = new Vector3()) =>
+  out.set(Math.sin(bearing) * distance, HEIGHT, -Math.cos(bearing) * distance);
+
+/** 的に描く円。 */
+const disc = (radius: number, z: number, color: string) =>
+  part(
+    new CylinderGeometry(radius, radius, 0.04, 24)
+      .rotateX(Math.PI / 2)
+      .translate(0, 0, z),
+    color
+  );
+
+/** 柱に付いた丸い的。+Z を向く。狙う的は、まわりの輪が光る。 */
+function bullseye() {
+  const board = solidProp([
+    disc(0.32, 0, "#d9d4ca"),
+    disc(0.22, 0.012, "#a8443d"),
+    disc(0.11, 0.024, "#d9d4ca"),
+    part(
+      new CylinderGeometry(0.035, 0.05, HEIGHT, 8).translate(
+        0,
+        -HEIGHT / 2,
+        -0.05
+      ),
+      "#6f665b"
+    ),
+  ]);
+  const lamp = new Mesh(
+    new TorusGeometry(0.37, 0.035, 10, 40),
+    standard(palette.amber, { emissive: 1.6 })
+  );
+  return Object.assign(new Group().add(board, lamp), { lamp });
 }
 
 export const demo: DemoModule = {
-  alt: "壁の上を跳び移る標的を、減衰比の異なる 3 つの照準が追いかけるデモ。不足減衰の照準は行き過ぎて揺れ、過減衰はゆっくり遅れ、臨界減衰は揺れずに最も速く標的に収まる。",
-  camera: { position: [0, 2.4, 7.4], target: [0, 2, WALL_Z] },
+  alt: "横に並んだ 3 台の砲台が、点灯した的へ向き直るデモ。3 台は減衰比だけが違う。不足減衰の砲台は的を行き過ぎて左右に揺れ、過減衰の砲台は遅れてゆっくり近づき、臨界減衰の砲台は揺れずに最も早く的に収まる。",
+  camera: { position: [0, 6.3, 7.3], target: [0, 0.1, 0], fov: FOV },
+  studio: false,
   bloom: { strength: 0.6, radius: 0.4, threshold: 0.85 },
   controls: [
     {
@@ -88,7 +107,7 @@ export const demo: DemoModule = {
     {
       type: "range",
       key: "interval",
-      label: "標的が移る間隔",
+      label: "的が切り替わる間隔",
       min: 0.6,
       max: 3,
       step: 0.1,
@@ -100,45 +119,65 @@ export const demo: DemoModule = {
   setup(context) {
     const { scene, params } = context;
     const random = rng(21);
-    const wall = new Mesh(
-      new PlaneGeometry(9, 4.6),
-      standard("#1a2230", { roughness: 0.9 })
-    );
-    wall.position.set(0, 2.3, WALL_Z - 0.02);
-    wall.receiveShadow = true;
-    scene.add(wall);
-    const target = new Mesh(
-      new SphereGeometry(0.16, 32, 24),
-      standard(palette.amber, { emissive: 0.7 })
-    );
-    const goal = new Vector3(0, 2.3, WALL_Z + 0.1);
-    target.position.copy(goal);
-    scene.add(target);
+    scene.add(moonlight(), flagstones(12.6, 6.6, { tile: 0.6 }));
 
-    const aims = RATIOS.map((zeta, index) => {
-      const mesh = reticle(COLORS[index] ?? palette.ink);
-      const line = trail(50, COLORS[index] ?? palette.ink, { width: 2 });
-      scene.add(mesh, line);
-      return {
-        zeta,
-        mesh,
-        line,
-        position: goal.clone(),
-        velocity: new Vector3(),
-      };
+    const turrets = RATIOS.map((zeta, index) => {
+      const color = COLORS[index] ?? palette.ink;
+      const lane = new Group();
+      lane.position.set((index - 1) * LANE, 0, 1.75);
+      const { group, head } = cannon(HEIGHT);
+      const boards = BEARINGS.map((bearing) => {
+        const board = bullseye();
+        aimAt(bearing, RANGE + 0.08, board.position);
+        board.rotation.y = -bearing;
+        return board;
+      });
+      const beam = segments([], color, { width: 3.4 });
+      const dot = marker(color, 0.075);
+      dot.material.emissiveIntensity = 2.4;
+      const sweep = trail(30, color, { width: 3 });
+      const label = context.label(`ζ = ${zeta}`, { color });
+      // 砲身やビームに重ならないように、奥の的の上に出す
+      label.position.set(0, HEIGHT + 0.85, -RANGE);
+      lane.add(group, ...boards, beam, dot, sweep, label);
+      scene.add(lane);
+      return { zeta, head, boards, beam, dot, sweep, bearing: 0, speed: 0 };
     });
 
+    reserveRight(context, FOV, 200);
     const graph = hudGraph(context, {
-      title: "標的が移ってからの進み具合",
+      title: "止まった状態から切り替わったときの進み具合",
       min: -0.1,
       max: 1.5,
       xMax: 1.5,
-      xLabel: "秒",
+      xLabel: "1.5 秒",
     });
     let lastOmega = 0;
     let settleTimes: number[] = [];
     let sinceJump = 0;
-    const force = new Vector3();
+    let lit = 1;
+
+    /** 砲台の向きを、的の向きへ引くばねとダンパーで動かす。 */
+    const turn = (
+      turret: (typeof turrets)[number],
+      goal: number,
+      omega: number,
+      dt: number
+    ) => {
+      const h = dt / SUBSTEPS;
+      const steps = dt > 0 ? SUBSTEPS : 0;
+      for (let step = 0; step < steps; step++) {
+        const pull =
+          omega * omega * (goal - turret.bearing) -
+          2 * turret.zeta * omega * turret.speed;
+        turret.speed += pull * h;
+        turret.bearing += turret.speed * h;
+      }
+      turret.head.rotation.y = Math.PI / 2 - turret.bearing;
+      const end = aimAt(turret.bearing, RANGE, turret.dot.position);
+      turret.beam.setPoints([aimAt(turret.bearing, MUZZLE), end]);
+      turret.sweep.push(end);
+    };
 
     return {
       update({ dt }) {
@@ -156,26 +195,15 @@ export const demo: DemoModule = {
         sinceJump += dt;
         if (sinceJump > Number(params["interval"])) {
           sinceJump = 0;
-          goal.set((random() - 0.5) * 7, 0.7 + random() * 3.2, WALL_Z + 0.1);
-          target.position.copy(goal);
+          // いまの的とは別の的を選ぶ
+          lit = (lit + 1 + Math.floor(random() * 2)) % BEARINGS.length;
         }
         graph.setMarker(Math.min(1.5, sinceJump));
-        const k = omega * omega;
-        const h = dt / SUBSTEPS;
-        for (const aim of aims) {
-          const c = 2 * aim.zeta * omega;
-          const steps = dt > 0 ? SUBSTEPS : 0;
-          for (let step = 0; step < steps; step++) {
-            force
-              .copy(goal)
-              .sub(aim.position)
-              .multiplyScalar(k)
-              .addScaledVector(aim.velocity, -c);
-            aim.velocity.addScaledVector(force, h);
-            aim.position.addScaledVector(aim.velocity, h);
+        for (const turret of turrets) {
+          turn(turret, BEARINGS[lit] ?? 0, omega, dt);
+          for (const [index, board] of turret.boards.entries()) {
+            board.lamp.visible = index === lit;
           }
-          aim.mesh.position.copy(aim.position).setZ(WALL_Z + 0.2);
-          aim.line.push(aim.mesh.position);
         }
         for (const index of RATIOS.keys()) {
           context.readout(
@@ -184,7 +212,7 @@ export const demo: DemoModule = {
           );
         }
         context.caption(
-          "同じ硬さ（ω）でも、減衰が足りなければ揺れ、多すぎれば遅れる。ζ = 1 は『揺れない範囲で最も速い』境界。"
+          "同じ硬さ（ω）でも、減衰が足りなければ揺れ、多すぎれば遅れる。ζ = 1 は「揺れない範囲で最も速い」境界。"
         );
       },
     };

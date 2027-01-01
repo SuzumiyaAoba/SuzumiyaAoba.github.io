@@ -1,23 +1,50 @@
-import {
-  CircleGeometry,
-  Color,
-  ConeGeometry,
-  CylinderGeometry,
-  DirectionalLight,
-  FogExp2,
-  HemisphereLight,
-  Mesh,
-  Vector3,
-} from "three";
+import { Color } from "three";
 import { atmosphereSky, sunlightColor } from "../../atmosphere";
-import { palette, rng, standard } from "../../kit";
-import type { DemoModule } from "../../types";
+import { palette } from "../../kit";
+import { landscape } from "../../landscape";
+import type { DemoModule, DemoParams } from "../../types";
 
 const DEGREE = Math.PI / 180;
+/** 緑の光（550 nm）が 1 km で弱まる割合。空気の分子と、量 1 のときの微粒子。 */
+const MOLECULES = 0.0135;
+const PARTICLES = 0.0231;
+/** 黒い物と空の明るさの差が 2% になる距離を視程とする（コシュミーダーの式）。 */
+const VISIBILITY = 3.912;
+
+const describe = (params: DemoParams) => {
+  const haze = Number(params["haze"]);
+  const g = Number(params["g"]);
+  if (haze < 0.3) {
+    return params["rayleigh"] === true
+      ? "微粒子がないと、空気の分子による散乱だけになる。太陽の周りに光の輪はなく、遠い山は青くかすむ。"
+      : "空気の分子も微粒子もない状態。光を散らすものがないので空は黒く、遠い山もかすまない。";
+  }
+  if (params["rayleigh"] !== true) {
+    return "微粒子による散乱だけの空。色ごとの差がほとんどないので、青みのない白から灰色の空になる。";
+  }
+  if (g < 0.2) {
+    return "散乱の向きの偏りをなくした状態。太陽の周りの光の輪が消え、空全体が同じように白くかすむ。";
+  }
+  if (haze >= 8) {
+    return "微粒子が多いと、太陽の周りから地平線まで白く光り、10 km ほど先の山もかすみに溶け込む。";
+  }
+  if (g >= 0.9) {
+    return "光の進む向きへの偏りが強いと、明るい部分が太陽のすぐ近くに集まり、輪の外側は暗くなる。";
+  }
+  if (Number(params["elevation"]) <= 5) {
+    return "太陽が低いと、光は空気の中を長く通って青を失う。微粒子はその光を散乱するので、光の輪も橙に染まる。";
+  }
+  return "微粒子は光の進む向きに強く散乱するので、太陽の近くほど明るい。色をほとんど選ばないため、光もかすみも白っぽい。";
+};
 
 export const demo: DemoModule = {
-  alt: "空気中のちり・水滴・排気ガスのような、光の波長と同じくらいの大きさの粒子による散乱（ミー散乱）のデモ。色による違いがほとんどないので白っぽく、光の進む向きに強く散乱する。粒子が多い日は、太陽の周りに明るい光の輪ができ、地平線付近が白くかすむ。",
-  camera: { position: [0, 1.2, 6], target: [0, 2, -4], fov: 55 },
+  alt: "空気中のちりや水滴のような、光の波長と同じくらいの大きさの粒子による散乱（ミー散乱）のデモ。逆光の山並みの上に太陽があり、粒子が増えると、太陽の周りに白く明るい光の輪が広がり、遠くの山が白くかすむ。色による違いが小さく、光の進む向きに強く散乱する。",
+  camera: {
+    position: [0, 1.35, 0],
+    target: [0, 1.95, -10],
+    fov: 44,
+    orbit: false,
+  },
   studio: false,
   controls: [
     {
@@ -27,7 +54,7 @@ export const demo: DemoModule = {
       min: 0,
       max: 12,
       step: 0.1,
-      value: 4,
+      value: 2,
     },
     {
       type: "range",
@@ -45,7 +72,7 @@ export const demo: DemoModule = {
       min: 1,
       max: 45,
       step: 0.5,
-      value: 12,
+      value: 14,
       format: (value) => `${value}°`,
     },
     {
@@ -56,87 +83,62 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.ink, label: "ミー散乱：色によらず白く、前方に強い" },
+    { color: palette.ink, label: "ミー散乱：白っぽく、太陽の近くで明るい" },
+    { color: palette.sky, label: "レイリー散乱：青く、空全体に広がる" },
   ],
   setup(context) {
-    const { scene, params } = context;
-    const random = rng(6);
-    const sky = atmosphereSky(context);
-    const sunLight = new DirectionalLight("#ffffff", 2.5);
-    const skyLight = new HemisphereLight("#9ab4e0", "#1d1d18", 0.5);
-    scene.add(sunLight, skyLight);
-    const ground = new Mesh(
-      new CircleGeometry(60, 64),
-      standard("#2e3a2c", { roughness: 1 })
-    );
-    ground.rotation.x = -Math.PI / 2;
-    scene.add(ground);
-    // 遠くまで並ぶ木（かすみで遠くほど白く見える）
-    const trunk = standard("#2a2118", { roughness: 1 });
-    const leaves = standard("#1f3524", { roughness: 1 });
-    for (let index = 0; index < 40; index++) {
-      const distance = 3 + random() * 40;
-      const angle = (random() - 0.5) * 1.6;
-      const x = Math.sin(angle) * distance;
-      const z = -Math.cos(angle) * distance;
-      const scale = 0.8 + random() * 0.8;
-      const stem = new Mesh(new CylinderGeometry(0.06, 0.08, 0.8, 8), trunk);
-      stem.position.set(x, 0.4 * scale, z);
-      stem.scale.setScalar(scale);
-      const crown = new Mesh(new ConeGeometry(0.5, 1.6, 12), leaves);
-      crown.position.set(x, (0.8 + 0.8) * scale, z);
-      crown.scale.setScalar(scale);
-      scene.add(stem, crown);
-    }
-    const sun = new Vector3();
-    const color = new Color();
-    const fog = new FogExp2("#a8b8c8", 0.01);
-    const clearAir = new Color("#6f8fb8");
-    const hazeColor = new Color("#d8d4cc");
-    const previousFog = scene.fog;
-    scene.fog = fog;
+    const { scene, camera, params, renderer } = context;
+    const land = landscape(context, {
+      offset: [11.3, 5.8],
+      relief: [0.42, 0.07],
+      peaks: [
+        { x: 2.6, z: -7.5, height: 0.8, radius: 2.4 },
+        { x: -7, z: -24, height: 1.4, radius: 6 },
+      ],
+    });
+    const { uniforms } = atmosphereSky(context, land);
+    context.setRender(() => {
+      land.prepare();
+      renderer.render(scene, camera);
+    });
+    const clearSky = new Color(0.32, 0.46, 0.72);
+    const hazeSky = new Color(0.75, 0.72, 0.66);
 
     return {
       update() {
         const haze = Number(params["haze"]);
         const elevation = Number(params["elevation"]) * DEGREE;
         const rayleigh = params["rayleigh"] === true ? 1 : 0;
-        sun.set(0.15, Math.sin(elevation), -Math.cos(elevation)).normalize();
-        sky.uniforms.uSun.value.copy(sun);
-        sky.uniforms.uMieScale.value = haze;
-        sky.uniforms.uRayleighScale.value = rayleigh;
-        sky.uniforms.uG.value = Number(params["g"]);
-        sunlightColor(sun, rayleigh, haze, color);
-        sunLight.color.copy(color);
-        sunLight.position.copy(sun).multiplyScalar(10);
-        // 遠景ほど、かすみの色に近づける（簡易的な空気遠近）
-        const fogDensity = 0.004 + haze * 0.004;
-        fog.density = fogDensity;
-        fog.color
-          .copy(clearAir)
-          .lerp(hazeColor, Math.min(1, haze / 8))
-          .multiply(color)
-          .multiplyScalar(1.1);
+        uniforms.uSun.value
+          .set(
+            -0.16 * Math.cos(elevation),
+            Math.sin(elevation),
+            -Math.cos(elevation)
+          )
+          .normalize();
+        uniforms.uMieScale.value = haze;
+        uniforms.uRayleighScale.value = rayleigh;
+        uniforms.uG.value = Number(params["g"]);
+        // 山に当たる光。空からの光は、青空とかすみの色を混ぜて近似する
+        sunlightColor(
+          uniforms.uSun.value,
+          rayleigh,
+          haze,
+          uniforms.uSunLight.value
+        ).multiplyScalar(4);
+        const airy = 1 - Math.exp(-rayleigh - haze * 0.4);
+        uniforms.uSkyLight.value
+          .copy(clearSky)
+          .lerp(hazeSky, rayleigh === 0 ? 1 : Math.min(1, haze / 10))
+          .multiplyScalar(airy * (0.35 + Math.sin(elevation)));
+        const extinction = MOLECULES * rayleigh + PARTICLES * haze;
         context.readout(
-          "微粒子の量",
-          `レイリーの ${(haze * 0.34).toFixed(1)} 倍相当`
+          "見通せる距離（視程）",
+          extinction > 0
+            ? `約 ${Math.round(VISIBILITY / extinction)} km`
+            : "かすみなし"
         );
-        context.readout(
-          "かすみ具合",
-          fogDensity > 0.03
-            ? "濃い"
-            : fogDensity > 0.015
-              ? "中程度"
-              : "澄んでいる"
-        );
-        context.caption(
-          haze < 0.5
-            ? "微粒子が少ないと、空気の分子によるレイリー散乱だけになり、空は深い青で太陽の周りもすっきりしている。"
-            : "ちりや水滴による散乱は色をほとんど選ばないので白っぽく、光の進む向きに集中する。太陽の近くほど明るい光の輪になり、地平線が白くかすむ。"
-        );
-      },
-      dispose() {
-        scene.fog = previousFog;
+        context.caption(describe(params));
       },
     };
   },

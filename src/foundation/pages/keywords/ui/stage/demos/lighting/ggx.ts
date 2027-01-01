@@ -15,18 +15,55 @@ import { hudGraph } from "../../widgets";
 
 const FACETS = 22;
 const FACET_SIZE = 0.13;
-const PATCH_CENTER = new Vector3(-2.3, 0.35, 0);
-const SPHERE_CENTER = new Vector3(1.6, 1.1, 0);
+const PATCH_CENTER = new Vector3(-2.4, 0.35, 0);
+const SPHERE_RADIUS = 0.82;
+/** 「裾」の値を読む角度（度）。 */
+const TAIL_DEGREES = 30;
 
-const distributions = { ggx: 0, beckmann: 1, phong: 2 } as const;
-type Distribution = keyof typeof distributions;
-const isDistribution = (value: unknown): value is Distribution =>
-  typeof value === "string" && Object.hasOwn(distributions, value);
+/** 比べる分布。index はシェーダーでの番号（0 は GGX）。 */
+const rivals = {
+  beckmann: { index: 1, label: "Beckmann", density: beckmannD },
+  phong: { index: 2, label: "Blinn-Phong", density: blinnPhongD },
+} as const;
+type Rival = keyof typeof rivals;
+const isRival = (value: unknown): value is Rival =>
+  typeof value === "string" && Object.hasOwn(rivals, value);
+
+/** 中心の値を 1 としたとき、法線から TAIL_DEGREES ずれた向きの値（%）。 */
+const tail = (
+  density: (cosH: number, roughness: number) => number,
+  roughness: number
+) => {
+  const angle = (TAIL_DEGREES * Math.PI) / 180;
+  const ratio = density(Math.cos(angle), roughness) / density(1, roughness);
+  return `${(ratio * 100).toFixed(ratio < 0.01 ? 4 : 1)}%`;
+};
+
+function describe(roughness: number, rival: string) {
+  if (roughness < 0.2) {
+    return "粗さが小さいと微小面の向きがそろい、反射が鏡の方向に集まる。ハイライトは小さく鋭い。";
+  }
+  if (roughness > 0.75) {
+    return "粗さが大きいと微小面の向きがばらつき、反射が広い範囲に散る。ハイライトは広がって暗くなる。";
+  }
+  return `GGX は中心が鋭く、周りに長い裾を持つ。${rival} は裾が短く、ハイライトの縁が早く途切れる。`;
+}
+
+const sphereVertex = /* glsl */ `
+  varying vec3 vNormal;
+  varying vec3 vWorld;
+  void main() {
+    vec4 world = modelMatrix * vec4(position, 1.0);
+    vWorld = world.xyz;
+    vNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * world;
+  }
+`;
 
 export const demo: DemoModule = {
-  alt: "表面を顕微鏡で見たときの小さな面（微小面）の向きのばらつきを GGX 分布で表すデモ。左は微小面の集まりで、各面が光を鏡のように反射する向きを線で示している。粗さを上げると微小面の向きがばらつき、反射が広がる。右の球では GGX・Beckmann・Blinn-Phong の 3 つの分布によるハイライトを比べられ、GGX はハイライトの周りに長い裾を持つ。",
-  camera: { position: [0, 2.6, 7], target: [-0.2, 0.9, 0] },
-  bloom: { strength: 0.5, radius: 0.4, threshold: 0.9 },
+  alt: "表面を顕微鏡で見たときの小さな面（微小面）の向きのばらつきを GGX 分布で表すデモ。左は微小面の集まりで、各面が光を鏡のように反射する向きを線で示している。粗さを上げると微小面の向きがばらつき、反射が広がる。右の 2 つの球は、同じ粗さの GGX と、Beckmann または Blinn-Phong で描いたもの。GGX はハイライトの周りに長い裾を持つ。",
+  camera: { position: [0, 2.6, 7], target: [0, 0.9, 0] },
+  bloom: { strength: 0.25, radius: 0.4, threshold: 0.9 },
   controls: [
     {
       type: "range",
@@ -39,11 +76,10 @@ export const demo: DemoModule = {
     },
     {
       type: "select",
-      key: "distribution",
-      label: "球の分布関数",
-      value: "ggx",
+      key: "rival",
+      label: "GGX と比べる分布",
+      value: "beckmann",
       options: [
-        { value: "ggx", label: "GGX" },
         { value: "beckmann", label: "Beckmann" },
         { value: "phong", label: "Blinn-Phong" },
       ],
@@ -58,7 +94,11 @@ export const demo: DemoModule = {
   ],
   legend: [
     { color: palette.amber, label: "光" },
-    { color: palette.sky, label: "微小面で反射した向き" },
+    {
+      color: palette.sky,
+      label: "微小面で反射した向き",
+      when: [{ key: "rays", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
@@ -86,30 +126,24 @@ export const demo: DemoModule = {
     const rays = segments([], palette.sky, { width: 1, opacity: 0.4 });
     const light = arrow(palette.amber, { radius: 0.03, emissive: 0.9 });
     const patchLabel = context.label("微小面の集まり（拡大図）", {
-      size: "md",
+      short: "微小面",
     });
-    patchLabel.position.copy(PATCH_CENTER).add(new Vector3(0, 1.9, 0));
+    patchLabel.position.copy(PATCH_CENTER).add(new Vector3(0, 2, 0));
     scene.add(base, facets, rays, light, patchLabel);
 
-    const sphereUniforms = {
-      uLight: { value: new Vector3(0.5, 0.8, 0.4).normalize() },
-      uRoughness: { value: 0.4 },
-      uDistribution: { value: 0 },
-    };
-    const sphere = new Mesh(
-      new SphereGeometry(1, 96, 64),
-      new ShaderMaterial({
-        uniforms: sphereUniforms,
-        vertexShader: /* glsl */ `
-          varying vec3 vNormal;
-          varying vec3 vWorld;
-          void main() {
-            vec4 world = modelMatrix * vec4(position, 1.0);
-            vWorld = world.xyz;
-            vNormal = normalize(mat3(modelMatrix) * normal);
-            gl_Position = projectionMatrix * viewMatrix * world;
-          }
-        `,
+    const sharedLight = { value: new Vector3(0.5, 0.8, 0.4).normalize() };
+    const sharedRoughness = { value: 0.4 };
+    const sphereGeometry = new SphereGeometry(SPHERE_RADIUS, 96, 64);
+    /** 同じ光と粗さで、分布だけが違う球。 */
+    const highlightSphere = (x: number, distribution: number, text: string) => {
+      const uniforms = {
+        uLight: sharedLight,
+        uRoughness: sharedRoughness,
+        uDistribution: { value: distribution },
+      };
+      const material = new ShaderMaterial({
+        uniforms,
+        vertexShader: sphereVertex,
         fragmentShader: /* glsl */ `
           uniform vec3 uLight;
           uniform float uRoughness;
@@ -151,17 +185,27 @@ export const demo: DemoModule = {
             #include <colorspace_fragment>
           }
         `,
-      })
+      });
+      const sphere = new Mesh(sphereGeometry, material);
+      sphere.position.set(x, SPHERE_RADIUS + 0.15, 0);
+      sphere.castShadow = true;
+      const label = context.label(text);
+      label.position.set(x, SPHERE_RADIUS * 2 + 0.45, 0);
+      scene.add(sphere, label);
+      return { uniforms, label };
+    };
+    highlightSphere(0.9, 0, "GGX");
+    const compared = highlightSphere(
+      2.85,
+      rivals.beckmann.index,
+      rivals.beckmann.label
     );
-    sphere.position.copy(SPHERE_CENTER);
-    sphere.castShadow = true;
-    scene.add(sphere);
 
     const graph = hudGraph(context, {
       title: "分布の形（対数目盛、中心 = 1、下端 = 1/1000）",
       xLabel: "法線とのずれ",
     });
-    const drawGraph = (roughness: number) => {
+    const drawGraph = (roughness: number, rival: Rival) => {
       const shape =
         (fn: (cosH: number, r: number) => number) => (t: number) => {
           const angle = t * (Math.PI / 3);
@@ -169,114 +213,111 @@ export const demo: DemoModule = {
           // 対数目盛：1 〜 1/1000 を 1 〜 0 に写す
           return Math.max(0, (Math.log10(Math.max(ratio, 1e-6)) + 3) / 3);
         };
+      const { density, label } = rivals[rival];
       graph.setSeries([
         { fn: shape(ggxD), color: palette.amber, label: "GGX" },
-        {
-          fn: shape(beckmannD),
-          color: palette.cyan,
-          label: "Beckmann",
-          dashed: true,
-        },
-        {
-          fn: shape(blinnPhongD),
-          color: palette.pink,
-          label: "Blinn-Phong",
-          dashed: true,
-        },
+        { fn: shape(density), color: palette.cyan, label },
       ]);
     };
 
     const matrix = new Matrix4();
     const rotation = new Quaternion();
     const up = new Vector3(0, 1, 0);
-    const normal = new Vector3();
-    const center = new Vector3();
+    const scale = new Vector3(1, 1, 1);
     const reflected = new Vector3();
     const toLight = new Vector3();
-    const scale = new Vector3(1, 1, 1);
-    let drawn = -1;
+    const normals = Array.from({ length: count }, () => new Vector3());
+    const centers = Array.from(
+      { length: count },
+      (_, index) =>
+        new Vector3(
+          PATCH_CENTER.x + ((index % FACETS) - (FACETS - 1) / 2) * FACET_SIZE,
+          PATCH_CENTER.y + 0.02,
+          PATCH_CENTER.z +
+            (Math.floor(index / FACETS) - (FACETS - 1) / 2) * FACET_SIZE
+        )
+    );
+    const ends = centers.map((center) => center.clone());
+    const lines: Vector3[] = [];
+    let tilted = -1;
+    let drawn = "";
     let angle = 0.6;
 
-    const rebuild = (roughness: number, showRays: boolean) => {
+    /** GGX 分布に従って、微小面の法線を選び直す。 */
+    const tiltFacets = (roughness: number) => {
       const alpha = roughness * roughness;
-      const lines: Vector3[] = [];
-      for (let j = 0; j < FACETS; j++) {
-        for (let i = 0; i < FACETS; i++) {
-          const index = j * FACETS + i;
-          const [u, w] = seeds[index] ?? [0.5, 0.5];
-          // GGX 分布に従って微小面の法線を選ぶ
-          const theta = Math.atan(alpha * Math.sqrt(u / Math.max(1 - u, 1e-6)));
-          const phi = w * TAU;
-          normal.set(
-            Math.sin(theta) * Math.cos(phi),
-            Math.cos(theta),
-            Math.sin(theta) * Math.sin(phi)
-          );
-          rotation.setFromUnitVectors(up, normal);
-          center.set(
-            PATCH_CENTER.x + (i - (FACETS - 1) / 2) * FACET_SIZE,
-            PATCH_CENTER.y + 0.02,
-            PATCH_CENTER.z + (j - (FACETS - 1) / 2) * FACET_SIZE
-          );
-          matrix.compose(center, rotation, scale);
-          facets.setMatrixAt(index, matrix);
-          if (showRays && (i + j) % 2 === 0) {
-            reflected.copy(toLight).multiplyScalar(-1).reflect(normal);
-            if (reflected.y > 0) {
-              lines.push(
-                center.clone(),
-                center.clone().addScaledVector(reflected, 0.9)
-              );
-            }
-          }
-        }
+      for (const [index, normal] of normals.entries()) {
+        const [u, w] = seeds[index] ?? [0.5, 0.5];
+        const theta = Math.atan(alpha * Math.sqrt(u / Math.max(1 - u, 1e-6)));
+        normal.setFromSphericalCoords(1, theta, w * TAU);
+        rotation.setFromUnitVectors(up, normal);
+        matrix.compose(centers[index] ?? up, rotation, scale);
+        facets.setMatrixAt(index, matrix);
       }
       facets.instanceMatrix.needsUpdate = true;
+    };
+
+    /** 市松に選んだ微小面で光を鏡のように反射させ、上へ返る光だけを線にする。 */
+    const traceRays = () => {
+      lines.length = 0;
+      for (const [index, normal] of normals.entries()) {
+        const center = centers[index];
+        const end = ends[index];
+        if (
+          !(center && end) ||
+          (index + Math.floor(index / FACETS)) % 2 === 1
+        ) {
+          continue;
+        }
+        reflected.copy(toLight).negate().reflect(normal);
+        if (reflected.y > 0) {
+          lines.push(center, end.copy(center).addScaledVector(reflected, 0.9));
+        }
+      }
       rays.setPoints(lines);
-      rays.visible = showRays;
     };
 
     return {
       update({ dt }) {
         const roughness = Number(params["roughness"]);
-        const distribution: Distribution = isDistribution(
-          params["distribution"]
-        )
-          ? params["distribution"]
-          : "ggx";
+        const rivalKey = isRival(params["rival"])
+          ? params["rival"]
+          : "beckmann";
+        const rival = rivals[rivalKey];
         if (params["orbit"] === true) {
           angle += dt * 0.5;
         }
         toLight
           .set(Math.cos(angle) * 0.6, 0.75, Math.sin(angle) * 0.6)
           .normalize();
-        sphereUniforms.uLight.value.copy(toLight);
-        sphereUniforms.uRoughness.value = roughness;
-        sphereUniforms.uDistribution.value = distributions[distribution];
-        rebuild(roughness, params["rays"] === true);
+        sharedLight.value.copy(toLight);
+        sharedRoughness.value = roughness;
+        compared.uniforms.uDistribution.value = rival.index;
+        compared.label.setText(rival.label);
+        if (roughness !== tilted) {
+          tilted = roughness;
+          tiltFacets(roughness);
+        }
+        const graphKey = `${roughness}:${rivalKey}`;
+        if (graphKey !== drawn) {
+          drawn = graphKey;
+          drawGraph(roughness, rivalKey);
+        }
+        rays.visible = params["rays"] === true;
+        if (rays.visible) {
+          traceRays();
+        }
         light.set(
-          PATCH_CENTER.clone()
-            .addScaledVector(toLight, 2.2)
-            .setY(PATCH_CENTER.y + toLight.y * 2.2),
+          PATCH_CENTER.clone().addScaledVector(toLight, 2),
           toLight.clone().multiplyScalar(-1.9)
         );
-        if (roughness !== drawn) {
-          drawn = roughness;
-          drawGraph(roughness);
-        }
-        graph.setMarker(0);
         context.readout("α = 粗さ²", (roughness * roughness).toFixed(3));
         context.readout(
-          "ハイライトの裾",
-          distribution === "ggx"
-            ? "長い（GGX）"
-            : distribution === "beckmann"
-              ? "短い"
-              : "短い（古いモデル）"
+          `${TAIL_DEGREES}° ずれた向きの値（GGX、中心比）`,
+          tail(ggxD, roughness)
         );
-        context.caption(
-          "表面は、目に見えないほど小さな鏡（微小面）の集まりとみなせる。その向きの散らばり方を表すのが法線分布関数で、GGX は中心が鋭く、周りに長い裾を持つので、現実の素材のハイライトに近い。"
-        );
+        context.readout("同（比べる分布）", tail(rival.density, roughness));
+        context.caption(describe(roughness, rival.label));
       },
     };
   },

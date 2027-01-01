@@ -28,11 +28,6 @@ export const sdTorus = (
   minor: number
 ) => Math.hypot(Math.hypot(x, z) - major, y) - minor;
 
-export function smin(a: number, b: number, k: number) {
-  const h = Math.max(k - Math.abs(a - b), 0) / Math.max(k, 1e-5);
-  return Math.min(a, b) - h * h * k * 0.25;
-}
-
 /** 中心差分による勾配（正規化済み）。 */
 export function gradient(
   field: (x: number, y: number, z: number) => number,

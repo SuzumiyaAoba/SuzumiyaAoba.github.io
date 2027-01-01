@@ -4,11 +4,25 @@ related:
   - motion/spring-damper
   - physics/joints
   - motion/seek
+sources:
+  - title: "PID Without a PhD"
+    by: "Tim Wescott"
+    url: "https://www.wescottdesign.com/articles/pid/pidWithoutAPhd.pdf"
+  - title: "PID controller"
+    by: "Wikipedia"
+    url: "https://en.wikipedia.org/wiki/Proportional%E2%80%93integral%E2%80%93derivative_controller"
 ---
 
 ## ひとことで
 
-目標値と現在値の**誤差**から、機械に与える操作量（力、トルク、スロットル）を決めるフィードバック制御です。誤差そのもの（P）、誤差の変化の速さ（D）、誤差の累積（I）の 3 つを重み付けして足します。ロボットやドローンの制御で最も広く使われている方式で、ゲームでも「物理で動くものを狙った値へ持っていく」ときの定番です。
+目標値と現在値の**誤差**から、機械に与える操作量（力、トルク、スロットル）を決めるフィードバック制御です。誤差そのもの（P）、誤差の変化の速さ（D）、誤差の累積（I）の 3 つを重み付けして足します。工場の設備からドローンまで広く使われている方式で、ゲームでは、物理で動くものを狙った位置や角度へ持っていくときに使います。
+
+## デモで試すこと
+
+1. 初期状態（P + D）では、ドローンは少し浮き上がり過ぎてから落ち着きますが、止まるのは目標の輪より約 0.49 m 下です。
+2. 「Ki（積分）」を 5〜10 程度に上げると、ゆっくりと輪の高さまで上がり、定常偏差が消えます。機体の横の矢印を見ると、重力を支える役が P から I へ移っていきます。
+3. 「Ki」を 0 に戻し、「Kd（微分）」も 0 にすると、上下に揺れ続けます。P だけの制御は、ばねと同じ動きです。「Ki」を残したまま「Kd」を 0 にすると、揺れはしだいに大きくなります。
+4. 「下向きの突風」を押すと、機体が 1 m ほど沈みます。元の高さへ戻るまでの動きは、ゲインによって変わります。
 
 ## ゲームでの使いどころ
 
@@ -29,48 +43,53 @@ $$
 | --- | --- | --- |
 | P（比例） | 誤差が大きいほど強く押す。ばねと同じ | 振動が激しくなる |
 | D（微分） | 誤差が縮む速さにブレーキをかける。ダンパーと同じ | 動きが鈍く、ノイズに敏感 |
-| I（積分） | 残り続ける誤差を積み上げて押し切る | 行き過ぎやゆっくりした振動（ワインドアップ） |
+| I（積分） | 残り続ける誤差を積み上げて押し切る | 行き過ぎや、ゆっくりした振動 |
 
-**PD 制御は[ばね・ダンパー](/keywords/simulation/motion/spring-damper/)そのもの**です。$K_p$ がばね定数、$K_d$ が減衰係数にあたります。
+目標が止まっていれば、**PD 制御は[ばね・ダンパー](/keywords/simulation/motion/spring-damper/)と同じ式**になります。$K_p$ がばね定数、$K_d$ が減衰係数にあたります。
 
-では、なぜ I が必要なのでしょうか。デモのドローンには常に重力がかかっています。PD だけだと、重力を打ち消す推力 $mg$ を P 項で作るしかないため、釣り合う位置では必ず
+I 項が要るのは、一定の力を受け続ける場合です。デモのドローンには常に重力がかかっています。PD だけだと、重力を打ち消す推力 $mg$ を P 項で作るしかないため、釣り合う位置では
 
 $$
 K_p\,e = m g \quad\Rightarrow\quad e_{\text{ss}} = \frac{m g}{K_p}
 $$
 
-の**定常偏差**が残ります。I 項は誤差を積み上げていくので、やがて I 項だけで $mg$ を肩代わりし、誤差を 0 にできます。
+の**定常偏差**が残ります。I 項は誤差を積み上げていくので、やがて I 項だけで $mg$ を受け持ち、誤差を 0 にできます。
+
+ただし I 項は遅れて効くため、強すぎると揺れを育てます。質量 1 の物体なら、揺れが収まる条件は $K_p K_d > K_i$ です。
 
 ## 実装のポイント
 
 ```ts
+const clamp = (x: number, lo: number, hi: number) =>
+  Math.min(hi, Math.max(lo, x));
+
 class Pid {
   private integral = 0;
-  private previous = 0;
+  private previous: number | undefined;
   constructor(
     public kp: number,
     public ki: number,
     public kd: number,
-    public limit = Infinity
+    public limit = Infinity // 積分値の上限
   ) {}
 
-  update(error: number, dt: number) {
-    this.integral = clamp(this.integral + error * dt, -this.limit, this.limit); // ワインドアップ対策
-    const derivative = (error - this.previous) / dt;
-    this.previous = error;
-    return this.kp * error + this.ki * this.integral + this.kd * derivative;
+  update(target: number, current: number, dt: number) {
+    const error = target - current;
+    this.integral = clamp(this.integral + error * dt, -this.limit, this.limit);
+    // D 項は、誤差ではなく測定値の変化から取る
+    const rate =
+      this.previous === undefined ? 0 : (current - this.previous) / dt;
+    this.previous = current;
+    return this.kp * error + this.ki * this.integral - this.kd * rate;
   }
 }
 
-const thrust = clamp(
-  altitudePid.update(targetHeight - height, dt),
-  0,
-  maxThrust
-);
+const altitude = new Pid(20, 5, 5, 4);
+const thrust = clamp(altitude.update(targetHeight, height, dt), 0, maxThrust);
 ```
 
-- **積分の上限**（アンチワインドアップ）：出力が上限に張り付いている間も積分が増え続けると、目標に着いた後に大きく行き過ぎます。積分値に上限を設けるか、出力が飽和している間は積分を止めます。
-- **微分は測定値から取る**：目標値が急に変わると誤差の微分が一瞬巨大になり、操作量が跳ねます（微分キック）。$-dy/dt$（現在値の変化）を使うと避けられます。
+- **積分の上限**（アンチワインドアップ）：出力が上限に張り付いている間も積分が増え続けると、目標に着いた後に大きく行き過ぎます（ワインドアップ）。積分値に上限を設けるか、出力が飽和している間は積分を止めます（デモは後者です）。
+- **微分は測定値から取る**：誤差の微分をそのまま使うと、目標値が急に変わった瞬間に巨大な値になり、操作量が跳ねます（微分キック）。上のコードのように現在値の変化 $-dy/dt$ を使うと避けられます。
 - **フィードフォワード**：重力のように分かっている外乱は、$u = mg + \text{PID}$ のように先に足しておくと、I 項への負担が減り応答が良くなります。
 - **固定タイムステップで**：可変の $\Delta t$ だと微分と積分の値が不安定になります。
 
@@ -79,10 +98,3 @@ const thrust = clamp(
 - **調整が難しい**：3 つのゲインは互いに影響し合います。まず P だけで振動するところまで上げ、D で揺れを止め、最後に I を少しずつ足すのが基本の手順です。
 - **角度のラップ**：旋回の制御で誤差を単純な引き算で求めると、359° → 1° で逆回りします。誤差を $[-180°, 180°)$ に正規化します。
 - **物理エンジンとの相互作用**：制御の更新間隔と物理の更新間隔がずれると、見えない遅れが入って振動の原因になります。制御は物理ステップ内で計算します。
-
-## デモで試すこと
-
-1. 初期状態（P + D）では、ドローンは揺れずに止まりますが、目標の線より約 0.49 m 下で釣り合っています。
-2. 「Ki（積分）」を 5〜10 程度に上げると、ゆっくりと目標の高さまで上がり、定常偏差が消えます。
-3. 「Kd（微分）」を 0 にすると、上下に揺れ続けます。P だけの制御がばねと同じであることが分かります。
-4. 「下向きの突風」で外乱を与え、各ゲインの設定で回復の仕方がどう変わるかを比べてください。

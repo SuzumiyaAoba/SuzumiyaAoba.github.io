@@ -1,23 +1,65 @@
-import { Mesh, RingGeometry, Vector3 } from "three";
-import { marker, palette, rng, standard, trail } from "../../kit";
+import {
+  CylinderGeometry,
+  Group,
+  Mesh,
+  MeshBasicMaterial,
+  RingGeometry,
+  Vector3,
+} from "three";
+import { drone } from "../../drone";
+import { flagstones } from "../../flagstones";
+import { plantField } from "../../flora";
+import { clamp, palette, rng, segments, standard } from "../../kit";
+import { meadow } from "../../meadow";
 import type { DemoModule } from "../../types";
 
-type Follower = {
-  label: string;
-  color: string;
-  fps: number;
-  exponential: boolean;
-  position: Vector3;
-  accumulator: number;
-  mesh: ReturnType<typeof marker>;
-  trail: ReturnType<typeof trail>;
-};
+/** ドローンの飛ぶ高さと、目標が動ける範囲（±m）。 */
+const HEIGHT = 0.55;
+const REACH = 4.3;
+/** 次の目標は、いまの目標からこの距離以上離す（m）。 */
+const MIN_JUMP = 3;
+/** 目標を自動で動かす間隔（秒）。 */
+const INTERVAL = 2.4;
+/** 無人機の回転翼の速さ（ラジアン/秒）。 */
+const ROTOR_SPEED = 26;
 
-const HEIGHT = 0.4;
+/** 奥の道が素朴な lerp、手前の道が指数減衰。z は 2 機の飛ぶ列。 */
+const FLYERS = [
+  { fps: 20, exponential: false, z: -2.35, color: palette.coral },
+  { fps: 120, exponential: false, z: -1.2, color: palette.pink },
+  { fps: 20, exponential: true, z: 0.95, color: palette.cyan },
+  { fps: 120, exponential: true, z: 2.1, color: palette.sky },
+] as const;
+const PATHS = [
+  { z: -1.775, name: "素朴な lerp", color: palette.coral },
+  { z: 1.525, name: "指数減衰", color: palette.cyan },
+] as const;
+
+const TREES = [
+  [-6.4, -3.4, 1.9],
+  [-4.7, -4, 1.5],
+  [5.9, -3.8, 2],
+  [6.9, -2.2, 1.4],
+  [2.2, -4.1, 1.3],
+] as const;
+
+/** 道の上の目標の印。2 機ぶんの幅の輪と、光の柱。 */
+function beacon() {
+  const ring = new Mesh(
+    new RingGeometry(0.86, 0.98, 48).rotateX(-Math.PI / 2),
+    standard(palette.amber, { emissive: 1 })
+  );
+  const light = new Mesh(
+    new CylinderGeometry(0.03, 0.03, 1.5, 8).translate(0, 0.75, 0),
+    new MeshBasicMaterial({ color: palette.amber })
+  );
+  return new Group().add(ring, light);
+}
 
 export const demo: DemoModule = {
-  alt: "床の上を跳び移る目標を 4 つの球が追いかけるデモ。毎フレーム一定の割合で近づく素朴な書き方では、20fps と 120fps で追従の速さが大きく変わる。経過時間から係数を決める指数減衰では、フレームレートに関係なく 2 つの球がぴったり重なる。",
-  camera: { position: [0, 6.8, 6.4], target: [0, 0, 0.2] },
+  alt: "2 本の道の上を、左右に移る目標へ向かってドローンが飛ぶデモ。毎フレーム一定の割合で近づく素朴な書き方の道では、20fps と 120fps のドローンの追いつく速さが大きく違う。経過時間から係数を決める指数減衰の道では、フレームレートが違っても 2 機がほぼ並んで飛ぶ。",
+  camera: { position: [0, 7, 7.4], target: [0, 0, 0.25] },
+  studio: { floor: false },
   controls: [
     {
       type: "range",
@@ -29,7 +71,6 @@ export const demo: DemoModule = {
       value: 0.25,
       format: (value) => `${value.toFixed(2)} 秒`,
     },
-    { type: "toggle", key: "naive", label: "素朴な lerp を表示", value: true },
     { type: "toggle", key: "auto", label: "目標を自動で動かす", value: true },
   ],
   legend: [
@@ -38,47 +79,60 @@ export const demo: DemoModule = {
     { color: palette.cyan, label: "指数減衰 @20fps" },
     { color: palette.sky, label: "指数減衰 @120fps" },
   ],
-  hint: "床をクリック（タップ）すると目標をその場所へ移せます。",
+  hint: "道をクリックすると、目標をその位置へ移せます。",
   setup(context) {
     const { scene, params } = context;
     const random = rng(3);
-    const target = new Vector3(2, HEIGHT, 1);
-    const goal = marker(palette.amber, 0.2);
-    goal.material.emissiveIntensity = 1.6;
-    const ring = new Mesh(
-      new RingGeometry(0.42, 0.5, 48),
-      standard(palette.amber, { emissive: 1 })
-    );
-    ring.rotation.x = -Math.PI / 2;
-    scene.add(goal, ring);
+    const trees = plantField("broadleaf", TREES.length);
+    for (const [x, z, height] of TREES) {
+      trees.plant(new Vector3(x, 0, z), height, x * 3);
+    }
+    trees.commit();
+    scene.add(meadow(15, 9.6), trees);
+    let goal = 2.4;
+    const beacons = PATHS.map(({ z, name, color }) => {
+      const path = flagstones(10.8, 2.4, { tile: 0.6 });
+      path.position.set(0, 0.03, z);
+      const title = context.label(name, { color });
+      title.position.set(-5.4, 0.2, z - 1.45);
+      const target = beacon();
+      target.position.set(goal, 0.05, z);
+      scene.add(path, title, target);
+      return target;
+    });
 
-    const followers: Follower[] = [
-      { label: "20fps", color: palette.coral, fps: 20, exponential: false },
-      { label: "120fps", color: palette.pink, fps: 120, exponential: false },
-      { label: "20fps", color: palette.cyan, fps: 20, exponential: true },
-      { label: "120fps", color: palette.sky, fps: 120, exponential: true },
-    ].map((item) => {
-      const mesh = marker(item.color, item.exponential ? 0.28 : 0.22);
-      const line = trail(50, item.color, { width: 4 });
-      scene.add(mesh, line);
-      return {
-        ...item,
-        position: new Vector3(-3, HEIGHT, -1),
-        accumulator: 0,
-        mesh,
-        trail: line,
-      };
+    const flyers = FLYERS.map((item) => {
+      const craft = drone({ shell: item.color, core: item.color });
+      craft.scale.setScalar(0.72);
+      const gap = segments([], item.color, { width: 4 });
+      const name = context.label(`${item.fps}fps`, {
+        color: item.color,
+        short: "",
+      });
+      name.position.set(5.75, 0.1, item.z);
+      scene.add(craft, gap, name);
+      return { ...item, craft, gap, x: -REACH, velocity: 0, rest: 0 };
     });
 
     let timer = 0;
-    const moveTarget = (point: Vector3) => {
-      target.set(point.x, HEIGHT, point.z);
+    const moveGoal = (x: number) => {
+      goal = clamp(x, -REACH, REACH);
       timer = 0;
+      for (const target of beacons) {
+        target.position.x = goal;
+      }
     };
     context.onPick((point) => {
       context.setParam("auto", false);
-      moveTarget(point);
+      moveGoal(point.x);
     });
+    /** 左右の、いまの目標から離れた側を選ぶ。 */
+    const chooseNext = () => {
+      const left = Math.max(0, goal - MIN_JUMP + REACH);
+      const right = Math.max(0, REACH - goal - MIN_JUMP);
+      const at = random() * (left + right);
+      return at < left ? at - REACH : goal + MIN_JUMP + (at - left);
+    };
 
     return {
       update({ dt }) {
@@ -87,53 +141,46 @@ export const demo: DemoModule = {
         // 60fps のときに指数減衰と一致する「1 フレームあたりの割合」
         const naiveFactor = 1 - Math.exp(-lambda / 60);
         timer += dt;
-        if (params["auto"] === true && timer > 2.2) {
-          moveTarget(
-            new Vector3((random() - 0.5) * 9, 0, (random() - 0.5) * 6)
-          );
+        if (params["auto"] === true && timer > INTERVAL) {
+          moveGoal(chooseNext());
         }
-        goal.position.copy(target);
-        ring.position.set(target.x, 0.01, target.z);
-        ring.scale.setScalar(1 + Math.sin(timer * 6) * 0.08);
-
-        const showNaive = params["naive"] === true;
-        for (const follower of followers) {
-          const step = 1 / follower.fps;
-          follower.accumulator += dt;
-          while (follower.accumulator >= step) {
-            follower.accumulator -= step;
-            const factor = follower.exponential
+        for (const flyer of flyers) {
+          const step = 1 / flyer.fps;
+          flyer.rest += dt;
+          while (flyer.rest >= step) {
+            flyer.rest -= step;
+            const factor = flyer.exponential
               ? 1 - Math.exp(-lambda * step)
               : naiveFactor;
-            follower.position.lerp(target, factor);
+            const move = (goal - flyer.x) * factor;
+            flyer.x += move;
+            flyer.velocity = move / step;
           }
-          follower.mesh.position.copy(follower.position);
-          follower.trail.push(follower.position);
-          const visible = follower.exponential || showNaive;
-          follower.mesh.visible = visible;
-          follower.trail.visible = visible && follower.trail.visible;
-          if (!visible) {
-            follower.trail.reset();
+          const { craft, gap, x, z, velocity } = flyer;
+          craft.position.set(x, HEIGHT, z);
+          craft.rotation.z = -clamp(velocity * 0.035, -0.5, 0.5);
+          craft.spin(dt * ROTOR_SPEED);
+          gap.visible = Math.abs(goal - x) > 0.02;
+          if (gap.visible) {
+            gap.setPoints([
+              new Vector3(x, 0.07, z),
+              new Vector3(goal, 0.07, z),
+            ]);
           }
         }
-        const [slow, fast, expSlow, expFast] = followers;
+        const [slow, fast, expSlow, expFast] = flyers;
         if (slow && fast && expSlow && expFast) {
-          context.readout(
-            "lerp 20fps の残り距離",
-            `${slow.position.distanceTo(target).toFixed(2)} m`
-          );
-          context.readout(
-            "lerp 120fps の残り距離",
-            `${fast.position.distanceTo(target).toFixed(2)} m`
-          );
+          const left = ({ x }: { x: number }) => Math.abs(goal - x).toFixed(2);
+          context.readout("lerp 20fps の残り距離", `${left(slow)} m`);
+          context.readout("lerp 120fps の残り距離", `${left(fast)} m`);
           context.readout(
             "指数減衰 20/120fps の差",
-            `${expSlow.position.distanceTo(expFast.position).toFixed(3)} m`
+            `${Math.abs(expSlow.x - expFast.x).toFixed(3)} m`
           );
         }
-        context.readout("1 フレームの割合（素朴な式）", naiveFactor.toFixed(3));
+        context.readout("素朴な式の定数（更新ごと）", naiveFactor.toFixed(3));
         context.caption(
-          "毎フレーム同じ割合で近づけると、フレームが多い環境ほど速く追いつく。係数を 1 − e^(−λ·dt) にすれば、経過時間だけで追従が決まる。"
+          "更新のたびに同じ割合で近づけると、更新が多い環境ほど速く追いつく。係数を 1 − e^(−λ·dt) にすると、追従の速さは経過時間だけで決まる。"
         );
       },
     };

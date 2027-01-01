@@ -1,55 +1,80 @@
-import { Color, Vector3 } from "three";
-import { rng } from "../../kit";
-import { particleView } from "../../particleFluid";
-import type { DemoModule } from "../../types";
+import {
+  BoxGeometry,
+  Color,
+  EdgesGeometry,
+  LineBasicMaterial,
+  LineSegments,
+  Mesh,
+  MeshBasicMaterial,
+  Vector3,
+} from "three";
+import { gridOverlay } from "../../grid-overlay";
+import { clamp, fixedStep, palette } from "../../kit";
+import { LIQUID_LOOKS, liquidView, stirringRod } from "../../liquid";
+import type { LiquidMaterial } from "../../liquid";
+import { JELLY, MARGIN, MpmSolid, SNOW, WATER } from "../../mpm2d";
+import type { DemoModule, DemoParams } from "../../types";
 
-const GRID = 64;
-const DX = 1 / GRID;
-const INV_DX = GRID;
-const DT = 1.6e-4;
-const P_VOL = (DX * 0.5) ** 2;
-const P_MASS = P_VOL;
-const NU = 0.2;
-const WORLD = 2.6;
-const ORIGIN = new Vector3(-WORLD / 2, 0, 0);
-const WATER = 0;
-const JELLY = 1;
-const SNOW = 2;
-const PER_BLOCK = 1100;
-const COUNT = PER_BLOCK * 3;
+const CELL = 0.045;
+const CELLS_X = 78;
+const CELLS_Y = 40;
+const WIDTH = CELLS_X * CELL;
+const HEIGHT = CELLS_Y * CELL;
+const DEPTH = 0.45;
+const ORIGIN = new Vector3(-WIDTH / 2, 0, 0);
+/** 1 つの材料に割り当てる幅。 */
+const LANE = WIDTH / 3;
+const BLOCK = { width: 0.6, height: 0.54, y: 1.4 };
+const ROD = { radius: 0.14, y: 0.46, shift: -0.05 };
+const FRAME = 1 / 60;
+/** 落としてから、次に落とすまでの秒数。 */
+const CYCLE = 6;
+const SOFT_JELLY = 25;
 
 const MATERIALS = [
-  { name: "水", color: "#4f9dff" },
-  { name: "ゼリー", color: "#ff7aa8" },
-  { name: "雪", color: "#eef4ff" },
+  { kind: WATER, name: "水", color: "#4f9dff" },
+  { kind: JELLY, name: "ゼリー", color: "#ff8fba" },
+  { kind: SNOW, name: "雪", color: "#e8eef5" },
 ] as const;
 
-/** 2×2 行列 [a b; c d] の特異値分解 A = U Σ Vᵀ（U と Vᵀ は回転角で返す）。 */
-function svd2(a: number, b: number, c: number, d: number) {
-  const e = (a + d) / 2;
-  const f = (a - d) / 2;
-  const g = (c + b) / 2;
-  const h = (c - b) / 2;
-  const q = Math.hypot(e, h);
-  const r = Math.hypot(f, g);
-  const a1 = Math.atan2(g, f);
-  const a2 = Math.atan2(h, e);
-  return { s1: q + r, s2: q - r, phi: (a2 + a1) / 2, theta: (a2 - a1) / 2 };
-}
+const LOOKS: readonly LiquidMaterial[] = [
+  { deep: "#123f86", shallow: "#3f9be0", clouding: 3, gloss: 1 },
+  { deep: "#8f2459", shallow: "#ff86b4", clouding: 5, gloss: 0.9 },
+  { deep: "#8797ad", shallow: "#f4f7fa", clouding: 40, gloss: 0.12 },
+];
+
+const describe = (params: DemoParams) => {
+  if (params["grid"] === true) {
+    return "粒子の質量と速度を格子に集め、重力と衝突を格子の上で計算してから、粒子へ戻す。";
+  }
+  if (params["color"] === "strain") {
+    return "黄色いほど大きく変形した粒子。ゼリーは離れると元に戻り、雪は変形したまま残る。";
+  }
+  if (Number(params["jelly"]) <= SOFT_JELLY) {
+    return "ゼリーを軟らかくすると、自分の重さでもつぶれ、棒に垂れかかる。";
+  }
+  if (Number(params["hardening"]) === 0) {
+    return "押されても硬くならない雪は、落ちた勢いと自分の重さでつぶれ、かさが大きく減る。";
+  }
+  return "計算の手順は 3 つとも同じ。変形から力を求める式だけが違い、水は流れ、ゼリーは弾み、雪は積もる。";
+};
 
 export const demo: DemoModule = {
-  alt: "水・ゼリー・雪の 3 種類の材料を、同じ MPM（物質点法）で計算するデモ。材料は粒子として運ばれ、粒子ごとに「どれだけ変形したか」を覚えている。毎ステップ、粒子の質量と速度を格子に集め、格子の上で力と衝突を計算してから、粒子へ戻す。変形に対する応力の決め方だけを変えると、水は流れ、ゼリーは弾んで元に戻り、雪は固まったり崩れたりする。",
-  camera: { position: [0, 1.3, 4.4], target: [0, 1.3, 0], orbit: false },
+  alt: "同じ大きさの水・ゼリー・雪のかたまりを、それぞれ棒の上に落とすデモ。3 つとも MPM（物質点法）という同じ方法で計算し、粒子ごとに変形を覚えている。変形から力を求める式だけを変えると、水は棒をよけて流れ落ち、ゼリーはつぶれてから弾み、雪は割れて積もる。棒はドラッグで動かせる。仕切りを外すと、3 つの材料が同じ水槽の中でぶつかり合う。",
+  camera: { position: [0.5, 1.5, 4.3], target: [0, 0.82, 0], fov: 34 },
   controls: [
     { type: "button", key: "drop", label: "落とす" },
+    { type: "toggle", key: "loop", label: "自動でくり返す", value: true },
+    { type: "toggle", key: "dividers", label: "仕切り", value: true },
     {
       type: "range",
-      key: "stiffness",
-      label: "硬さ（ヤング率）",
-      min: 1000,
-      max: 12_000,
-      step: 100,
-      value: 5000,
+      key: "jelly",
+      label: "ゼリーの硬さ（ヤング率）",
+      min: 10,
+      max: 200,
+      step: 5,
+      value: 70,
+      format: (value) => `${value} kPa`,
     },
     {
       type: "range",
@@ -57,180 +82,193 @@ export const demo: DemoModule = {
       label: "雪の固まりやすさ",
       min: 0,
       max: 20,
-      step: 0.5,
+      step: 1,
       value: 10,
-      hint: "押し固められた雪ほど硬くなる度合いです。",
+      hint: "押し固められた雪が、どれだけ硬くなるかです。",
+    },
+    {
+      type: "select",
+      key: "look",
+      label: "表示",
+      value: "both",
+      options: LIQUID_LOOKS.map(({ value, label }) => ({
+        value,
+        label: label.replace("水面", "表面"),
+      })),
+    },
+    {
+      type: "select",
+      key: "color",
+      label: "粒子の色",
+      value: "material",
+      options: [
+        { value: "material", label: "材料" },
+        { value: "strain", label: "変形の大きさ" },
+      ],
+    },
+    {
+      type: "toggle",
+      key: "grid",
+      label: "格子の速度と、材料のあるマスを表示",
+      value: false,
     },
   ],
-  legend: MATERIALS.map(({ name, color }) => ({ color, label: name })),
+  legend: [
+    ...MATERIALS.map(({ name, color }) => ({
+      color,
+      label: name,
+      when: [{ key: "color", is: ["material"] }],
+    })),
+    {
+      color: palette.amber,
+      label: "大きな変形",
+      when: [{ key: "color", is: ["strain"] }],
+    },
+    {
+      color: palette.amber,
+      label: "格子の速度",
+      when: [{ key: "grid", is: [true] }],
+    },
+    { color: palette.coral, label: "動かせる棒" },
+  ],
+  hint: "棒をドラッグすると、材料を押せます。",
   setup(context) {
-    const { params } = context;
-    const random = rng(9);
-    const x = new Float64Array(COUNT * 2);
-    const v = new Float64Array(COUNT * 2);
-    const affine = new Float64Array(COUNT * 4); // C（速度の傾き）
-    const deformation = new Float64Array(COUNT * 4); // F（変形勾配）
-    const jp = new Float64Array(COUNT); // 塑性による体積変化（雪）
-    const material = new Uint8Array(COUNT);
-    const gridV = new Float64Array((GRID + 1) * (GRID + 1) * 2);
-    const gridM = new Float64Array((GRID + 1) * (GRID + 1));
-    const view = particleView(context, {
-      capacity: COUNT,
-      width: WORLD,
-      height: WORLD,
-      origin: ORIGIN,
-      particleRadius: 0.012,
+    const { scene, params } = context;
+    const solid = new MpmSolid({
+      columns: CELLS_X + 1 + 2 * MARGIN,
+      rows: CELLS_Y + 1 + 2 * MARGIN,
+      cell: CELL,
+      capacity: 2200,
     });
-    const colors = MATERIALS.map(({ color }) => new Color(color));
+    /** 計算の座標で、水槽の左下にあたる値。 */
+    const offset = MARGIN * CELL;
+    const view = liquidView(context, {
+      origin: ORIGIN,
+      width: WIDTH,
+      height: HEIGHT,
+      depth: DEPTH,
+      spacing: solid.spacing,
+      capacity: solid.capacity,
+      offset,
+      smoothing: 1.6,
+      materials: LOOKS,
+    });
+    const laneCenter = (index: number) => (index + 0.5) * LANE;
+    const rods = MATERIALS.map((_, index) =>
+      stirringRod(context, {
+        origin: ORIGIN,
+        width: WIDTH,
+        height: HEIGHT,
+        depth: DEPTH,
+        radius: ROD.radius,
+        x: laneCenter(index) + ROD.shift,
+        y: ROD.y,
+        onDrag: () => context.setParam("loop", false),
+      })
+    );
+    for (const [index, { name, color }] of MATERIALS.entries()) {
+      const label = context.label(name, { tone: "strong", color });
+      label.position.set(ORIGIN.x + laneCenter(index), HEIGHT + 0.12, 0);
+      scene.add(label);
+    }
 
-    const drop = () => {
-      const blocks = [
-        { cx: 0.25, cy: 0.5 },
-        { cx: 0.62, cy: 0.8 },
-        { cx: 0.74, cy: 0.3 },
-      ];
-      for (let p = 0; p < COUNT; p++) {
-        const kind = Math.floor(p / PER_BLOCK);
-        const block = blocks[kind] ?? blocks[0];
-        x[2 * p] = (block?.cx ?? 0.5) + (random() - 0.5) * 0.2;
-        x[2 * p + 1] = (block?.cy ?? 0.5) + (random() - 0.5) * 0.2;
-        v[2 * p] = 0;
-        v[2 * p + 1] = kind === JELLY ? -1 : 0;
-        material[p] = kind;
-        affine.fill(0, 4 * p, 4 * p + 4);
-        deformation[4 * p] = 1;
-        deformation[4 * p + 1] = 0;
-        deformation[4 * p + 2] = 0;
-        deformation[4 * p + 3] = 1;
-        jp[p] = 1;
+    // 仕切りの板
+    const plateGeometry = context.track(new BoxGeometry(0.02, HEIGHT, DEPTH));
+    const plates = [1, 2].map((index) => {
+      const plate = new Mesh(
+        plateGeometry,
+        new MeshBasicMaterial({
+          color: palette.ink,
+          transparent: true,
+          opacity: 0.08,
+          depthWrite: false,
+        })
+      );
+      plate.add(
+        new LineSegments(
+          new EdgesGeometry(plateGeometry),
+          new LineBasicMaterial({ color: "#8d867c" })
+        )
+      );
+      plate.position.set(ORIGIN.x + index * LANE, HEIGHT / 2, 0);
+      scene.add(plate);
+      return plate;
+    });
+    const placeDividers = () => {
+      const used = params["dividers"] === true;
+      for (const plate of plates) {
+        plate.visible = used;
       }
+      const column = CELLS_X / 3;
+      solid.setDividers(used ? [MARGIN + column, MARGIN + 2 * column] : []);
     };
-    drop();
 
-    const step = (youngs: number, hardening: number) => {
-      const mu0 = youngs / (2 * (1 + NU));
-      const lambda0 = (youngs * NU) / ((1 + NU) * (1 - 2 * NU));
-      gridV.fill(0);
-      gridM.fill(0);
-      // 1. 粒子 → 格子：質量と運動量（応力による力も）を周りの 3×3 の格子点に配る
-      for (let p = 0; p < COUNT; p++) {
-        const px = (x[2 * p] ?? 0) * INV_DX;
-        const py = (x[2 * p + 1] ?? 0) * INV_DX;
-        const bx = Math.floor(px - 0.5);
-        const by = Math.floor(py - 0.5);
-        const fx = px - bx;
-        const fy = py - by;
-        const wx = [
-          0.5 * (1.5 - fx) ** 2,
-          0.75 - (fx - 1) ** 2,
-          0.5 * (fx - 0.5) ** 2,
-        ];
-        const wy = [
-          0.5 * (1.5 - fy) ** 2,
-          0.75 - (fy - 1) ** 2,
-          0.5 * (fy - 0.5) ** 2,
-        ];
-        // 変形勾配の更新：F ← (I + dt·C) F
-        const c00 = affine[4 * p] ?? 0;
-        const c01 = affine[4 * p + 1] ?? 0;
-        const c10 = affine[4 * p + 2] ?? 0;
-        const c11 = affine[4 * p + 3] ?? 0;
-        const f00 = deformation[4 * p] ?? 1;
-        const f01 = deformation[4 * p + 1] ?? 0;
-        const f10 = deformation[4 * p + 2] ?? 0;
-        const f11 = deformation[4 * p + 3] ?? 1;
-        let n00 = (1 + DT * c00) * f00 + DT * c01 * f10;
-        let n01 = (1 + DT * c00) * f01 + DT * c01 * f11;
-        let n10 = DT * c10 * f00 + (1 + DT * c11) * f10;
-        let n11 = DT * c10 * f01 + (1 + DT * c11) * f11;
-        const kind = material[p] ?? WATER;
-        // 材料ごとの硬さ：雪は押し固められるほど硬くなる
-        let hardness = Math.exp(hardening * (1 - (jp[p] ?? 1)));
-        if (kind === JELLY) {
-          hardness = 0.3;
-        }
-        const mu = kind === WATER ? 0 : mu0 * hardness;
-        const lambda = lambda0 * hardness;
-        const { s1, s2, phi, theta } = svd2(n00, n01, n10, n11);
-        let sig1 = s1;
-        let sig2 = s2;
-        if (kind === SNOW) {
-          // 雪：伸び縮みが限度を超えた分は元に戻らない（塑性）
-          const clamped1 = Math.min(Math.max(s1, 1 - 2.5e-2), 1 + 4.5e-3);
-          const clamped2 = Math.min(Math.max(s2, 1 - 2.5e-2), 1 + 4.5e-3);
-          jp[p] = (jp[p] ?? 1) * (s1 / clamped1) * (s2 / clamped2);
-          sig1 = clamped1;
-          sig2 = clamped2;
-        }
-        const J = sig1 * sig2;
-        const cu = Math.cos(phi);
-        const su = Math.sin(phi);
-        const cv = Math.cos(theta);
-        const sv = Math.sin(theta);
-        // R = U Vᵀ（変形から回転だけを取り出したもの）
-        const r00 = cu * cv - su * sv;
-        const r01 = -(cu * sv + su * cv);
-        const r10 = su * cv + cu * sv;
-        const r11 = cu * cv - su * sv;
-        if (kind === WATER) {
-          // 水：形は覚えず、体積の変化だけを覚える
-          const root = Math.sqrt(Math.abs(J));
-          n00 = root;
-          n01 = 0;
-          n10 = 0;
-          n11 = root;
-        } else if (kind === SNOW) {
-          // F = U Σ Vᵀ を、限度内に収めた Σ で組み立て直す
-          const a00 = cu * sig1;
-          const a01 = -su * sig2;
-          const a10 = su * sig1;
-          const a11 = cu * sig2;
-          n00 = a00 * cv + a01 * sv;
-          n01 = -a00 * sv + a01 * cv;
-          n10 = a10 * cv + a11 * sv;
-          n11 = -a10 * sv + a11 * cv;
-        }
-        deformation[4 * p] = n00;
-        deformation[4 * p + 1] = n01;
-        deformation[4 * p + 2] = n10;
-        deformation[4 * p + 3] = n11;
-        // 応力（固定共回転モデル）：2μ(F − R)Fᵀ + λJ(J − 1)I
-        const d00 = n00 - r00;
-        const d01 = n01 - r01;
-        const d10 = n10 - r10;
-        const d11 = n11 - r11;
-        const scale = -DT * P_VOL * 4 * INV_DX * INV_DX;
-        const s00 =
-          scale * (2 * mu * (d00 * n00 + d01 * n01) + lambda * J * (J - 1)) +
-          P_MASS * c00;
-        const s01 = scale * (2 * mu * (d00 * n10 + d01 * n11)) + P_MASS * c01;
-        const s10 = scale * (2 * mu * (d10 * n00 + d11 * n01)) + P_MASS * c10;
-        const s11 =
-          scale * (2 * mu * (d10 * n10 + d11 * n11) + lambda * J * (J - 1)) +
-          P_MASS * c11;
-        const vx = v[2 * p] ?? 0;
-        const vy = v[2 * p + 1] ?? 0;
-        transferParticleToGrid(
-          fx,
-          fy,
-          wx,
-          wy,
-          bx,
-          by,
-          vx,
-          s00,
-          s01,
-          vy,
-          s10,
-          s11
+    const drawGrid = gridOverlay(context, {
+      origin: ORIGIN.clone().setZ(DEPTH / 2 + 0.005),
+      cellsX: CELLS_X,
+      cellsY: CELLS_Y,
+      cell: CELL,
+      sample(i, j, out) {
+        const k = (j + MARGIN) * solid.columns + i + MARGIN;
+        out.filled = solid.hasMaterial(i + MARGIN, j + MARGIN);
+        out.vx = solid.u[k] ?? 0;
+        out.vy = solid.v[k] ?? 0;
+      },
+    });
+
+    let clock = 0;
+    const drop = () => {
+      solid.clear();
+      for (const [index, { kind }] of MATERIALS.entries()) {
+        solid.addBlock(
+          kind,
+          offset + laneCenter(index),
+          offset + BLOCK.y,
+          BLOCK.width,
+          BLOCK.height
         );
       }
-      // 2. 格子：運動量を質量で割って速度にし、重力と壁を扱う
-      for (let i = 0; i <= GRID; i++) {
-        advanceGridColumn(i);
+      clock = 0;
+    };
+    const advance = () => {
+      clock += FRAME;
+      if (clock > CYCLE && params["loop"] === true) {
+        drop();
       }
-      // 3. 格子 → 粒子：速度と、その傾き（APIC と同じ C）を集めて粒子を動かす
-      transferGridToParticles();
+      const settings = {
+        jellyYoung: Number(params["jelly"]) * 1000,
+        hardening: Number(params["hardening"]),
+      };
+      // 硬い材料があるほど細かく刻む
+      const steps = Math.ceil(FRAME / solid.stableStep(settings));
+      for (const rod of rods) {
+        rod.move(FRAME);
+      }
+      const obstacles = rods.map(({ rod }) => ({
+        ...rod,
+        x: rod.x + offset,
+        y: rod.y + offset,
+      }));
+      for (let k = 0; k < steps; k++) {
+        solid.step(FRAME / steps, settings, obstacles);
+      }
+    };
+    placeDividers();
+    drop();
+    // 開いた瞬間に、棒に当たる直前から始める
+    for (let k = 0; k < 20; k++) {
+      advance();
+    }
+    const run = fixedStep(FRAME, 2);
+
+    const tones = MATERIALS.map(({ color }) => new Color(color));
+    const calm = new Color("#26416b");
+    const strained = new Color(palette.amber);
+    const paintMaterial = (p: number, out: Color) => {
+      out.copy(tones[solid.material[p] ?? 0] ?? calm);
+    };
+    const paintStrain = (p: number, out: Color) => {
+      out.copy(calm).lerp(strained, clamp(solid.strain(p) / 0.35));
     };
 
     return {
@@ -239,146 +277,33 @@ export const demo: DemoModule = {
           drop();
         }
       },
-      update({ dt }) {
-        if (dt > 0) {
-          const youngs = Number(params["stiffness"]);
-          const hardening = Number(params["hardening"]);
-          for (let s = 0; s < 24; s++) {
-            step(youngs, hardening);
-          }
+      change(key, value) {
+        if (key === "dividers") {
+          placeDividers();
+          drop();
         }
-        view.update(
-          COUNT,
-          (p) => [(x[2 * p] ?? 0) * WORLD, (x[2 * p + 1] ?? 0) * WORLD],
-          () => 0,
-          (p, out) => {
-            out
-              .copy(colors[material[p] ?? 0] ?? colors[0] ?? out)
-              .multiplyScalar(
-                material[p] === SNOW ? 0.75 + 0.25 * Math.min(1, jp[p] ?? 1) : 1
-              );
-          }
+        if (key === "jelly" || key === "hardening") {
+          drop();
+        }
+        if (key === "color" && value === "strain") {
+          context.setParam("look", "particles");
+        }
+      },
+      update({ dt }) {
+        run(dt, advance);
+        for (const rod of rods) {
+          rod.sync(dt);
+        }
+        view.show(
+          solid,
+          String(params["look"]),
+          params["color"] === "strain" ? paintStrain : paintMaterial
         );
-        context.readout("粒子", `${COUNT}`);
-        context.readout("格子", `${GRID}×${GRID}`);
-        context.caption(
-          "粒子は材料そのもので、質量・速度・変形の履歴を持つ。毎ステップ、粒子から格子へ質量と運動量を集め、格子の上で重力や壁との衝突を扱い、格子の速度を粒子へ戻す。応力の計算だけを材料ごとに変えれば、流れる水、弾むゼリー、崩れる雪を同じ仕組みで扱える。"
-        );
+        drawGrid(params["grid"] === true);
+        context.readout("粒子", `${solid.count}`);
+        context.readout("格子", `${CELLS_X}×${CELLS_Y}`);
+        context.caption(describe(params));
       },
     };
-
-    function transferParticleToGrid(
-      fx: number,
-      fy: number,
-      wx: number[],
-      wy: number[],
-      bx: number,
-      by: number,
-      vx: number,
-      s00: number,
-      s01: number,
-      vy: number,
-      s10: number,
-      s11: number
-    ) {
-      for (let i = 0; i < 3; i++) {
-        for (let j = 0; j < 3; j++) {
-          const dpx = (i - fx) * DX;
-          const dpy = (j - fy) * DX;
-          const weight = (wx[i] ?? 0) * (wy[j] ?? 0);
-          const node = (bx + i) * (GRID + 1) + (by + j);
-          if (node < 0 || node >= gridM.length) {
-            continue;
-          }
-          gridV[2 * node] =
-            (gridV[2 * node] ?? 0) +
-            weight * (P_MASS * vx + s00 * dpx + s01 * dpy);
-          gridV[2 * node + 1] =
-            (gridV[2 * node + 1] ?? 0) +
-            weight * (P_MASS * vy + s10 * dpx + s11 * dpy);
-          gridM[node] = (gridM[node] ?? 0) + weight * P_MASS;
-        }
-      }
-    }
-
-    function transferGridToParticles() {
-      for (let p = 0; p < COUNT; p++) {
-        const px = (x[2 * p] ?? 0) * INV_DX;
-        const py = (x[2 * p + 1] ?? 0) * INV_DX;
-        const bx = Math.floor(px - 0.5);
-        const by = Math.floor(py - 0.5);
-        const fx = px - bx;
-        const fy = py - by;
-        const wx = [
-          0.5 * (1.5 - fx) ** 2,
-          0.75 - (fx - 1) ** 2,
-          0.5 * (fx - 0.5) ** 2,
-        ];
-        const wy = [
-          0.5 * (1.5 - fy) ** 2,
-          0.75 - (fy - 1) ** 2,
-          0.5 * (fy - 0.5) ** 2,
-        ];
-        let nvx = 0;
-        let nvy = 0;
-        let c00 = 0;
-        let c01 = 0;
-        let c10 = 0;
-        let c11 = 0;
-        for (let i = 0; i < 3; i++) {
-          for (let j = 0; j < 3; j++) {
-            const node = (bx + i) * (GRID + 1) + (by + j);
-            if (node < 0 || node >= gridM.length) {
-              continue;
-            }
-            const weight = (wx[i] ?? 0) * (wy[j] ?? 0);
-            const gvx = gridV[2 * node] ?? 0;
-            const gvy = gridV[2 * node + 1] ?? 0;
-            const dpx = i - fx;
-            const dpy = j - fy;
-            nvx += weight * gvx;
-            nvy += weight * gvy;
-            c00 += 4 * INV_DX * weight * gvx * dpx;
-            c01 += 4 * INV_DX * weight * gvx * dpy;
-            c10 += 4 * INV_DX * weight * gvy * dpx;
-            c11 += 4 * INV_DX * weight * gvy * dpy;
-          }
-        }
-        v[2 * p] = nvx;
-        v[2 * p + 1] = nvy;
-        affine[4 * p] = c00 / INV_DX;
-        affine[4 * p + 1] = c01 / INV_DX;
-        affine[4 * p + 2] = c10 / INV_DX;
-        affine[4 * p + 3] = c11 / INV_DX;
-        x[2 * p] = Math.min(
-          1 - 2 * DX,
-          Math.max(2 * DX, (x[2 * p] ?? 0) + DT * nvx)
-        );
-        x[2 * p + 1] = Math.min(
-          1 - 2 * DX,
-          Math.max(2 * DX, (x[2 * p + 1] ?? 0) + DT * nvy)
-        );
-      }
-    }
-
-    function advanceGridColumn(i: number) {
-      for (let j = 0; j <= GRID; j++) {
-        const node = i * (GRID + 1) + j;
-        const m = gridM[node] ?? 0;
-        if (m <= 0) {
-          continue;
-        }
-        let gvx = (gridV[2 * node] ?? 0) / m;
-        let gvy = (gridV[2 * node + 1] ?? 0) / m - DT * 50;
-        if ((i < 3 && gvx < 0) || (i > GRID - 3 && gvx > 0)) {
-          gvx = 0;
-        }
-        if ((j < 3 && gvy < 0) || (j > GRID - 3 && gvy > 0)) {
-          gvy = 0;
-        }
-        gridV[2 * node] = gvx;
-        gridV[2 * node + 1] = gvy;
-      }
-    }
   },
 };

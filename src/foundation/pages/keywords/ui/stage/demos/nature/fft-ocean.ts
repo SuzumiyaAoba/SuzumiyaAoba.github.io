@@ -1,94 +1,153 @@
 import {
-  Color,
   DataTexture,
-  FloatType,
+  DataUtils,
+  HalfFloatType,
   LinearFilter,
   Mesh,
-  MeshStandardMaterial,
-  PlaneGeometry,
+  MeshBasicMaterial,
   RepeatWrapping,
   RGBAFormat,
+  Shape,
+  ShapeGeometry,
+  Vector3,
 } from "three";
-import { palette, rng, TAU } from "../../kit";
-import type { DemoModule } from "../../types";
+import { clamp, palette, rng, segments, TAU } from "../../kit";
+import {
+  createOcean,
+  peakWavelength,
+  waveSpectrum,
+  windLength,
+} from "../../ocean";
+import type { DemoContext, DemoModule, DemoParams } from "../../types";
+import { hudCanvas } from "../../widgets";
+import { waterBlock } from "../../water";
 
-const N = 64;
-const PATCH = 32;
-const GRAVITY = 9.81;
-/** 見やすい波の高さに合わせる倍率。 */
-const HEIGHT_SCALE = 0.3;
+/** 1 タイルの格子の数と、一辺の長さ（m）。 */
+const CELLS = 128;
+const TILE = 128;
+/** 画面に出す海の一辺と深さ（場面の単位）。 */
+const WIDTH = 13;
+const DEPTH = 2.2;
+/** 水面の面積がもとのこの割合より縮んだ所に、泡が出る。 */
+const FOAM_START = 0.74;
+const FOAM_GAIN = 5.5;
+const FOAM_SECONDS = 3;
 
-/** 長さ N の複素数列を、その場で逆フーリエ変換する（基数 2、正規化なし）。 */
-function ifft(
-  re: Float64Array,
-  im: Float64Array,
-  offset: number,
-  stride: number
-) {
-  // ビット反転の並べ替え
-  for (let i = 1, j = 0; i < N; i++) {
-    let bit = N >> 1;
-    for (; j & bit; bit >>= 1) {
-      j ^= bit;
-    }
-    j ^= bit;
-    if (i < j) {
-      const a = offset + i * stride;
-      const b = offset + j * stride;
-      [re[a], re[b]] = [re[b] ?? 0, re[a] ?? 0];
-      [im[a], im[b]] = [im[b] ?? 0, im[a] ?? 0];
-    }
+const describe = (params: DemoParams) => {
+  const peak = peakWavelength(Number(params["wind"]));
+  if (params["tiles"] !== "1") {
+    return "同じタイルを並べた海。端どうしがつながるので波は途切れない。枚数が多いと、くり返しの模様が目につく。";
   }
-  for (let size = 2; size <= N; size <<= 1) {
-    const angle = TAU / size;
-    for (let start = 0; start < N; start += size) {
-      for (let k = 0; k < size / 2; k++) {
-        const wr = Math.cos(angle * k);
-        const wi = Math.sin(angle * k);
-        const a = offset + (start + k) * stride;
-        const b = offset + (start + k + size / 2) * stride;
-        const br = re[b] ?? 0;
-        const bi = im[b] ?? 0;
-        const tr = br * wr - bi * wi;
-        const ti = br * wi + bi * wr;
-        const ar = re[a] ?? 0;
-        const ai = im[a] ?? 0;
-        re[b] = ar - tr;
-        im[b] = ai - ti;
-        re[a] = ar + tr;
-        im[a] = ai + ti;
-      }
-    }
+  if (Number(params["choppy"]) === 0) {
+    return "横のずれを加えないと、山も谷も同じ丸さになる。水面が縮まないので、泡も出ない。";
   }
+  if (peak > TILE) {
+    return `この風でいちばん強い波の長さは ${Math.round(peak)} m。1 辺 ${TILE} m のタイルに入らない分だけ、実際の海より波が低くなる。`;
+  }
+  return "風速と風向きから、波の長さと向きごとの強さが決まる。約 8,000 本の波を、逆 FFT で一度に足し合わせている。";
+};
+
+const FIGURE_RADIUS = 134;
+/** 図の中心と、いちばん外側の円が表す波の長さ（m）。 */
+const LONGEST = 512;
+const SHORTEST = 2;
+const OCTAVES = Math.log2(LONGEST / SHORTEST);
+
+/** 波の長さ・向きごとの強さを、中心ほど長い波になる円の図に描く。 */
+function spectrumFigure(context: DemoContext) {
+  const { canvas, paint } = hudCanvas(context, {
+    title: "波のスペクトル（中心ほど長い波）",
+    height: 300,
+  });
+  const centerX = canvas.width / 2;
+  const centerY = canvas.height / 2;
+
+  /** 図の 1 点の明るさ。短い波ほど弱い分（k⁴）は補って見せる。 */
+  const brightness = (
+    x: number,
+    y: number,
+    wind: number,
+    direction: number
+  ) => {
+    const radius = Math.hypot(x, y) / FIGURE_RADIUS;
+    if (radius > 1 || radius < 1e-3) {
+      return 0;
+    }
+    const k = (TAU / LONGEST) * 2 ** (OCTAVES * radius);
+    const angle = Math.atan2(y, x);
+    const strength = waveSpectrum(
+      k * Math.cos(angle),
+      k * Math.sin(angle),
+      wind,
+      direction
+    );
+    return clamp((strength * k ** 4) / 2.6e-3);
+  };
+  const drawRing = (wavelength: number, dashed: boolean) => {
+    if (!paint) {
+      return;
+    }
+    const radius = (Math.log2(LONGEST / wavelength) / OCTAVES) * FIGURE_RADIUS;
+    paint.setLineDash(dashed ? [7, 6] : []);
+    paint.beginPath();
+    paint.arc(centerX, centerY, radius, 0, TAU);
+    paint.stroke();
+    // 小さな円は中に文字が入らないので、下に添える
+    const labelY = dashed ? centerY + radius + 24 : centerY - radius + 22;
+    paint.fillText(`${wavelength} m`, centerX, labelY);
+  };
+  return (wind: number, direction: number) => {
+    if (!paint) {
+      return;
+    }
+    const image = paint.createImageData(canvas.width, canvas.height);
+    for (let index = 0; index < canvas.width * canvas.height; index++) {
+      const x = (index % canvas.width) - centerX;
+      const y = Math.floor(index / canvas.width) - centerY;
+      const value = brightness(x, y, wind, direction);
+      image.data[index * 4] = 90;
+      image.data[index * 4 + 1] = 169;
+      image.data[index * 4 + 2] = 255;
+      image.data[index * 4 + 3] = value * 235;
+    }
+    paint.putImageData(image, 0, 0);
+    paint.font = "20px system-ui, sans-serif";
+    paint.textAlign = "center";
+    paint.fillStyle = "#e9e5df";
+    paint.strokeStyle = "rgb(233 229 223 / 0.35)";
+    paint.lineWidth = 2;
+    drawRing(SHORTEST, false);
+    drawRing(16, false);
+    paint.strokeStyle = palette.amber;
+    drawRing(TILE, true);
+  };
 }
 
-function ifft2(re: Float64Array, im: Float64Array) {
-  for (let row = 0; row < N; row++) {
-    ifft(re, im, row * N, 1);
-  }
-  for (let column = 0; column < N; column++) {
-    ifft(re, im, column, N);
-  }
-}
-
-/** 標準正規分布の乱数（ボックス＝ミュラー法）。 */
-function gaussian(random: () => number) {
-  const u = Math.max(random(), 1e-9);
-  const v = random();
-  return Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v);
+/** 上から見た、+x を向く平たい矢印。 */
+function windArrow() {
+  const outline = new Shape();
+  outline.moveTo(-1, -0.09);
+  outline.lineTo(0.45, -0.09);
+  outline.lineTo(0.45, -0.32);
+  outline.lineTo(1, 0);
+  outline.lineTo(0.45, 0.32);
+  outline.lineTo(0.45, 0.09);
+  outline.lineTo(-1, 0.09);
+  const geometry = new ShapeGeometry(outline);
+  geometry.rotateX(-Math.PI / 2);
+  return new Mesh(geometry, new MeshBasicMaterial({ color: palette.ink }));
 }
 
 export const demo: DemoModule = {
-  alt: "風の強さと向きから決まる波の周波数分布（スペクトル）をもとに、何千もの波を一度に重ね合わせて広い海面を作る FFT 海洋のデモ。周波数空間で各波の高さと位相を時間とともに回し、逆フーリエ変換で一気に高さの画像へ変換する。できた 32 m 四方の海面は端がつながっているので、タイル状に敷き詰めて無限の海にできる。",
-  camera: { position: [20, 17, 24], target: [0, -2, 0] },
-  studio: { floor: false, background: "#0b1826" },
+  alt: "風の強さと向きから決まる波のスペクトルをもとに、約 8,000 本の波を逆フーリエ変換で足し合わせ、1 辺 128 m の海面を作るデモ。海は四角く切り取られ、波頭には白い泡が出ている。添えた図は、波の長さと向きごとの強さを表す。端どうしがつながっているので、同じ海面を 2×2 枚、3×3 枚と並べても、継ぎ目で波は途切れない。",
+  camera: { position: [9.2, 10.2, 16], target: [0.6, 0.35, 0.4], fov: 36 },
   controls: [
     {
       type: "range",
       key: "wind",
       label: "風速",
       min: 3,
-      max: 22,
+      max: 18,
       step: 0.5,
       value: 11,
       format: (value) => `${value} m/s`,
@@ -106,236 +165,215 @@ export const demo: DemoModule = {
     {
       type: "range",
       key: "choppy",
-      label: "波頭の尖り（横方向の変位）",
+      label: "横のずれ",
       min: 0,
       max: 2,
       step: 0.05,
-      value: 1.2,
+      value: 1.3,
+      format: (value) => `${value.toFixed(2)} 倍`,
+      hint: "波頭を尖らせる強さ。1 倍で、水の粒が円を描く幅になります。",
     },
     {
-      type: "toggle",
+      type: "select",
       key: "tiles",
-      label: "タイルの継ぎ目を表示",
-      value: false,
+      label: "並べる枚数",
+      value: "1",
+      options: [
+        { value: "1", label: "1 枚" },
+        { value: "2", label: "2×2 枚" },
+        { value: "3", label: "3×3 枚" },
+      ],
+    },
+    { type: "toggle", key: "seams", label: "継ぎ目を表示", value: true },
+  ],
+  legend: [
+    {
+      color: palette.amber,
+      label: "1 辺 128 m のタイルのふち",
+      when: [{ key: "seams", is: [true] }],
     },
   ],
-  legend: [{ color: palette.amber, label: "32 m 四方の 1 タイル（繰り返し）" }],
   setup(context) {
     const { scene, params } = context;
-    const random = rng(12);
-    const h0 = { re: new Float64Array(N * N), im: new Float64Array(N * N) };
-    const noise = Array.from(
-      { length: N * N },
-      () => [gaussian(random), gaussian(random)] as const
+    const ocean = createOcean({ cells: CELLS, size: TILE, random: rng(12) });
+    const pixels = new Uint16Array(CELLS * CELLS * 4);
+    const foam = new Float32Array(CELLS * CELLS);
+    const surface = context.track(
+      new DataTexture(pixels, CELLS, CELLS, RGBAFormat, HalfFloatType)
     );
-    const omega = new Float64Array(N * N);
-    const kx = new Float64Array(N * N);
-    const kz = new Float64Array(N * N);
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
-        const index = y * N + x;
-        kx[index] = (TAU * (x - N / 2)) / PATCH;
-        kz[index] = (TAU * (y - N / 2)) / PATCH;
-        omega[index] = Math.sqrt(
-          GRAVITY * Math.hypot(kx[index] ?? 0, kz[index] ?? 0)
-        );
-      }
-    }
-    let spectrumKey = "";
-    // フィリップス・スペクトル：風の向きに沿った、風速で決まる長さの波ほど強い
-    const buildSpectrum = (wind: number, direction: number) => {
-      const wx = Math.cos(direction);
-      const wz = Math.sin(direction);
-      const largest = (wind * wind) / GRAVITY;
-      for (let index = 0; index < N * N; index++) {
-        const x = kx[index] ?? 0;
-        const z = kz[index] ?? 0;
-        const k = Math.hypot(x, z);
-        let phillips = 0;
-        if (k > 1e-6) {
-          const alignment = (x * wx + z * wz) / k;
-          phillips =
-            (0.0012 *
-              Math.exp(-1 / (k * largest) ** 2) *
-              alignment ** 2 *
-              Math.exp(-(k * k) * 0.01)) /
-            k ** 4;
-          if (alignment < 0) {
-            phillips *= 0.07;
+    surface.wrapS = RepeatWrapping;
+    surface.wrapT = RepeatWrapping;
+    surface.minFilter = LinearFilter;
+    surface.magFilter = LinearFilter;
+    const tiles = { value: 1 };
+    const scale = { value: WIDTH / TILE };
+    const sea = waterBlock(context, {
+      shape: {
+        uniforms: { uSea: { value: surface }, uTiles: tiles, uScale: scale },
+        glsl: /* glsl */ `
+          uniform sampler2D uSea; // 横のずれ x・高さ・横のずれ z（m）と、泡の量
+          uniform float uTiles;
+          uniform float uScale;   // 1 m が、場面の何単位か
+          vec2 seaUv(vec2 rest) {
+            return (rest / ${WIDTH.toFixed(1)} + 0.5) * uTiles + ${(0.5 / CELLS).toFixed(6)};
           }
-        }
-        const [g1, g2] = noise[index] ?? [0, 0];
-        const amplitude = Math.sqrt(phillips / 2);
-        h0.re[index] = g1 * amplitude;
-        h0.im[index] = g2 * amplitude;
-      }
-    };
-
-    const data = new Float32Array(N * N * 4);
-    const texture = context.track(
-      new DataTexture(data, N, N, RGBAFormat, FloatType)
-    );
-    texture.wrapS = RepeatWrapping;
-    texture.wrapT = RepeatWrapping;
-    texture.magFilter = LinearFilter;
-    texture.minFilter = LinearFilter;
-    const height = { re: new Float64Array(N * N), im: new Float64Array(N * N) };
-    const dispX = { re: new Float64Array(N * N), im: new Float64Array(N * N) };
-    const dispZ = { re: new Float64Array(N * N), im: new Float64Array(N * N) };
-    const evolve = (time: number, choppy: number) => {
-      for (let y = 0; y < N; y++) {
-        for (let x = 0; x < N; x++) {
-          const index = y * N + x;
-          const mirror = ((N - y) % N) * N + ((N - x) % N);
-          const w = (omega[index] ?? 0) * time;
-          const c = Math.cos(w);
-          const s = Math.sin(w);
-          // h(k, t) = h0(k) e^{iωt} + conj(h0(−k)) e^{−iωt}
-          const ar = h0.re[index] ?? 0;
-          const ai = h0.im[index] ?? 0;
-          const br = h0.re[mirror] ?? 0;
-          const bi = -(h0.im[mirror] ?? 0);
-          const hr = ar * c - ai * s + (br * c + bi * s);
-          const hi = ar * s + ai * c + (bi * c - br * s);
-          height.re[index] = hr;
-          height.im[index] = hi;
-          // 横方向の変位：D(k) = −i k/|k| h(k)
-          const k = Math.hypot(kx[index] ?? 0, kz[index] ?? 0) || 1;
-          const ux = (kx[index] ?? 0) / k;
-          const uz = (kz[index] ?? 0) / k;
-          dispX.re[index] = ux * hi * choppy;
-          dispX.im[index] = -ux * hr * choppy;
-          dispZ.re[index] = uz * hi * choppy;
-          dispZ.im[index] = -uz * hr * choppy;
-        }
-      }
-      ifft2(height.re, height.im);
-      ifft2(dispX.re, dispX.im);
-      ifft2(dispZ.re, dispZ.im);
-      for (let y = 0; y < N; y++) {
-        for (let x = 0; x < N; x++) {
-          const index = y * N + x;
-          const sign = ((x + y) % 2 === 0 ? 1 : -1) * HEIGHT_SCALE;
-          data[index * 4] = (dispX.re[index] ?? 0) * sign;
-          data[index * 4 + 1] = (height.re[index] ?? 0) * sign;
-          data[index * 4 + 2] = (dispZ.re[index] ?? 0) * sign;
-          data[index * 4 + 3] = 1;
-        }
-      }
-      texture.needsUpdate = true;
-    };
-
-    // 3×3 タイル分の海面。頂点シェーダーで変位の画像を読んで動かす
-    const tilesUniform = { value: 0 };
-    const geometry = new PlaneGeometry(PATCH * 3, PATCH * 3, 384, 384);
-    geometry.rotateX(-Math.PI / 2);
-    const material = new MeshStandardMaterial({
-      color: new Color("#0c4a66"),
-      roughness: 0.14,
+          vec3 seaOffset(vec2 rest) { return texture2D(uSea, seaUv(rest)).xyz * uScale; }
+          vec3 seaNormal(vec2 rest, out float foam) {
+            float e = ${(TILE / CELLS).toFixed(2)} * uScale;
+            vec3 alongX = vec3(2.0 * e, 0.0, 0.0)
+              + seaOffset(rest + vec2(e, 0.0)) - seaOffset(rest - vec2(e, 0.0));
+            vec3 alongZ = vec3(0.0, 0.0, 2.0 * e)
+              + seaOffset(rest + vec2(0.0, e)) - seaOffset(rest - vec2(0.0, e));
+            foam = texture2D(uSea, seaUv(rest)).a;
+            return normalize(cross(alongZ, alongX));
+          }
+        `,
+      },
+      width: WIDTH,
+      length: WIDTH,
+      depth: DEPTH,
+      level: DEPTH,
+      segments: 384,
+      look: {
+        absorption: [1.5, 0.62, 0.42],
+        scatter: "#0f6480",
+        turbidity: 2.4,
+        ripple: 0.8,
+        crest: 0.22,
+        grain: 3,
+      },
     });
-    material.onBeforeCompile = (shader) => {
-      Object.assign(shader.uniforms, {
-        uDisplacement: { value: texture },
-        uTiles: tilesUniform,
-      });
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          "#include <common>",
-          `#include <common>
-          uniform sampler2D uDisplacement;
-          varying vec2 vPatch;
-          varying float vCrest;
-          vec3 displaced(vec2 p) {
-            vec3 d = texture2D(uDisplacement, p / ${PATCH.toFixed(1)}).xyz;
-            return vec3(p.x + d.x, d.y, p.y + d.z);
-          }`
-        )
-        .replace(
-          "#include <beginnormal_vertex>",
-          `float e = ${(PATCH / N).toFixed(3)};
-          vec3 center = displaced(position.xz);
-          vec3 dx = displaced(position.xz + vec2(e, 0.0)) - displaced(position.xz - vec2(e, 0.0));
-          vec3 dz = displaced(position.xz + vec2(0.0, e)) - displaced(position.xz - vec2(0.0, e));
-          vec3 objectNormal = normalize(cross(dz, dx));
-          vPatch = position.xz / ${PATCH.toFixed(1)};
-          vCrest = center.y;`
-        )
-        .replace("#include <begin_vertex>", "vec3 transformed = center;");
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          "#include <common>",
-          "#include <common>\nuniform float uTiles;\nvarying vec2 vPatch;\nvarying float vCrest;"
-        )
-        .replace(
-          "#include <color_fragment>",
-          `#include <color_fragment>
-          diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * vec3(1.4, 1.8, 1.6), smoothstep(-0.2, 1.2, vCrest) * 0.7);
-          vec2 cell = abs(fract(vPatch + 0.5) - 0.5);
-          float seam = 1.0 - smoothstep(0.0, 0.012, min(cell.x, cell.y));
-          diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.97, 0.71, 0.3), seam * uTiles);`
+    const drawSpectrum = spectrumFigure(context);
+
+    const seams = segments([], palette.amber, { width: 2 });
+    const wind = windArrow();
+    wind.scale.setScalar(1.5);
+    wind.position.set(-WIDTH / 2 + 0.4, DEPTH + 1.5, -WIDTH / 2 + 2.6);
+    sea.overlay.add(seams, wind);
+    const windLabel = context.label("風", { tone: "strong" });
+    windLabel.position.copy(wind.position).add(new Vector3(0, 1.25, 0));
+    scene.add(windLabel);
+
+    const applyWind = () => {
+      const direction = (Number(params["direction"]) * Math.PI) / 180;
+      const speed = Number(params["wind"]);
+      ocean.setWind(speed, direction);
+      drawSpectrum(speed, direction);
+      wind.rotation.y = -direction;
+    };
+    const applyTiles = () => {
+      tiles.value = Number(params["tiles"]);
+      scale.value = WIDTH / (TILE * tiles.value);
+      sea.uniforms.uGrain.value = 3 * tiles.value;
+    };
+
+    /** 縮んだ所に泡を足し、古い泡を薄める。 */
+    const updateFoam = (dt: number) => {
+      const fade = Math.exp(-dt / FOAM_SECONDS);
+      for (const [index, old] of foam.entries()) {
+        const ratio = ocean.areaRatio(index % CELLS, Math.floor(index / CELLS));
+        foam[index] = Math.max(
+          old * fade,
+          clamp((FOAM_START - ratio) * FOAM_GAIN)
         );
+      }
     };
-    material.customProgramCacheKey = () => "fft-ocean";
-    const ocean = new Mesh(geometry, material);
-    ocean.frustumCulled = false;
-    scene.add(ocean);
-
-    // HUD：スペクトル（周波数空間の波の強さ）
-    const figure = document.createElement("figure");
-    figure.className = "keyword-stage-graph";
-    const caption = document.createElement("figcaption");
-    caption.textContent = "波のスペクトル（中心 = 長い波、外側 = 短い波）";
-    const canvas = document.createElement("canvas");
-    canvas.width = N;
-    canvas.height = N;
-    canvas.style.width = "9rem";
-    canvas.style.display = "block";
-    canvas.style.imageRendering = "pixelated";
-    figure.append(caption, canvas);
-    context.hud(figure);
-    const paintSpectrum = () => {
-      const context2d = canvas.getContext("2d");
-      if (!context2d) {
-        return;
+    const uploadSurface = () => {
+      for (const [index, whiteness] of foam.entries()) {
+        const at = index * 4;
+        pixels[at] = DataUtils.toHalfFloat(ocean.shiftX[index] ?? 0);
+        pixels[at + 1] = DataUtils.toHalfFloat(ocean.height[index] ?? 0);
+        pixels[at + 2] = DataUtils.toHalfFloat(ocean.shiftZ[index] ?? 0);
+        pixels[at + 3] = DataUtils.toHalfFloat(whiteness);
       }
-      const image = context2d.createImageData(N, N);
-      let max = 1e-12;
-      for (let index = 0; index < N * N; index++) {
-        max = Math.max(max, Math.hypot(h0.re[index] ?? 0, h0.im[index] ?? 0));
-      }
-      for (let index = 0; index < N * N; index++) {
-        const value = Math.hypot(h0.re[index] ?? 0, h0.im[index] ?? 0) / max;
-        const v = Math.max(0, 1 + Math.log10(value + 1e-6) / 3);
-        image.data[index * 4] = v * 90;
-        image.data[index * 4 + 1] = v * 200;
-        image.data[index * 4 + 2] = v * 255;
-        image.data[index * 4 + 3] = 255;
-      }
-      context2d.putImageData(image, 0, 0);
+      surface.needsUpdate = true;
     };
-
     let time = 0;
-    return {
-      update({ dt }) {
-        time += dt;
-        const wind = Number(params["wind"]);
-        const direction = (Number(params["direction"]) * Math.PI) / 180;
-        const key = `${wind}:${direction}`;
-        if (key !== spectrumKey) {
-          spectrumKey = key;
-          buildSpectrum(wind, direction);
-          paintSpectrum();
+    const advance = (dt: number) => {
+      time += dt;
+      ocean.evolve(time, Number(params["choppy"]));
+      updateFoam(dt);
+    };
+
+    /** 海の端から (x, z) m の所の水面を、場面の座標で返す。 */
+    const surfacePoint = (x: number, z: number) =>
+      new Vector3(
+        x * scale.value - WIDTH / 2,
+        DEPTH + ocean.surfaceHeight(x, z) * scale.value + 0.01,
+        z * scale.value - WIDTH / 2
+      );
+    /** タイルのふちを、波の上に描く。 */
+    const drawSeams = () => {
+      const points: Vector3[] = [];
+      const whole = TILE * tiles.value;
+      const step = 2 * tiles.value;
+      for (let edge = 0; edge <= whole; edge += TILE) {
+        for (let at = 0; at < whole; at += step) {
+          points.push(
+            surfacePoint(edge, at),
+            surfacePoint(edge, at + step),
+            surfacePoint(at, edge),
+            surfacePoint(at + step, edge)
+          );
         }
-        evolve(time, Number(params["choppy"]));
-        tilesUniform.value = params["tiles"] === true ? 1 : 0;
-        context.readout("重ね合わせた波", `${(N * N).toLocaleString()} 個`);
+      }
+      seams.setPoints(points);
+    };
+    /** 有義波高：高い方から 3 分の 1 の波の平均。高さのばらつき（標準偏差）の約 4 倍になる。 */
+    const significantHeight = () => {
+      let sum = 0;
+      for (const value of ocean.height) {
+        sum += value * value;
+      }
+      return 4 * Math.sqrt(sum / ocean.height.length);
+    };
+
+    /** 少し前の時刻から計算し直し、いまの設定に合った泡の広がりにする。 */
+    const settle = () => {
+      foam.fill(0);
+      time -= 2;
+      for (let step = 0; step < 16; step++) {
+        advance(1 / 8);
+      }
+    };
+    time = 8;
+    applyWind();
+    applyTiles();
+    settle();
+
+    return {
+      change(key) {
+        if (key === "tiles") {
+          applyTiles();
+          return;
+        }
+        if (key === "seams") {
+          return;
+        }
+        if (key !== "choppy") {
+          applyWind();
+        }
+        settle();
+      },
+      update({ dt }) {
+        advance(dt);
+        uploadSurface();
+        sea.advance(dt);
+        seams.visible = params["seams"] === true;
+        if (seams.visible) {
+          drawSeams();
+        }
+        const speed = Number(params["wind"]);
+        context.readout("有義波高", `${significantHeight().toFixed(1)} m`);
         context.readout(
-          "うねりの大きさの目安 V²/g",
-          `${((wind * wind) / GRAVITY).toFixed(1)} m`
+          "いちばん強い波の長さ",
+          `${Math.round(peakWavelength(speed))} m`
         );
-        context.caption(
-          "風速と風向きから、どの長さ・向きの波がどれだけ強いか（スペクトル）が決まる。それぞれの波を時間とともに回し、逆 FFT で 4,096 個の波を一度に足し合わせて海面の高さにする。"
+        context.readout(
+          "長さの目安 L = V²/g",
+          `${windLength(speed).toFixed(1)} m`
         );
+        context.caption(describe(params));
       },
     };
   },

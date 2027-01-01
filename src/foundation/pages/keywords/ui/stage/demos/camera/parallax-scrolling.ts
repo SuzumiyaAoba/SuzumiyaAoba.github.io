@@ -1,137 +1,329 @@
 import {
+  BufferGeometry,
+  CanvasTexture,
   CircleGeometry,
+  Color,
+  DoubleSide,
+  Float32BufferAttribute,
   Group,
   Mesh,
   MeshBasicMaterial,
-  PlaneGeometry,
-  Shape,
-  ShapeGeometry,
+  SRGBColorSpace,
   Vector2,
 } from "three";
-import { fbm2, palette, TAU } from "../../kit";
-import { courseView, Player, playerView } from "../../platformer";
-import type { DemoModule } from "../../types";
+import { clamp, fbm2, fixedStep, palette, rng, TAU } from "../../kit";
+import { PLAYER, Player } from "../../platformer";
+import { courseView, playerView } from "../../platformer-view";
+import type { DemoContext, DemoModule, DemoParams } from "../../types";
+import { HUD_FONT, hudCanvas } from "../../widgets";
 
+const STEP = 1 / 120;
 /** 背景 1 枚の横幅。この幅でくり返し並べる。 */
 const TILE = 40;
 const CAMERA_DISTANCE = 16;
 const CAMERA_HEIGHT = 3;
-const SKY_DEPTH = 1500;
-const GROUND: { x: number; y: number; w: number; h: number }[] = [
-  { x: -20, y: -3, w: 100_000, h: 3 },
-];
+/** 一番奥の層（約 184 m 先）まで映す。 */
+const FAR = 400;
+/** 層の下の端。画面の外まで塗っておく。 */
+const BOTTOM = -14;
+/** プレイヤーが走る地面（当たり判定だけに使う）。 */
+const GROUND = [{ x: -20, y: -3, w: 1e6, h: 3 }];
 
-type LayerSpec = {
-  name: string;
-  factor: number;
-  color: string;
-  base: number;
-  amplitude: number;
-  roughness: number;
-  kind: "hills" | "forest" | "ground" | "grass";
-};
+/** 頂点ごとに色を付けた平らな絵。 */
+class Picture {
+  readonly positions: number[] = [];
+  readonly colors: number[] = [];
 
-/** 奥から手前へ。factor はカメラに対して動く割合（1 でプレイヤーと同じ）。 */
-const LAYERS: readonly LayerSpec[] = [
-  {
-    name: "遠くの山",
-    factor: 0.08,
-    color: "#8fb0c9",
-    base: 1.5,
-    amplitude: 5,
-    roughness: 0.6,
-    kind: "hills",
-  },
-  {
-    name: "丘",
-    factor: 0.25,
-    color: "#5f8aa6",
-    base: 0.5,
-    amplitude: 3,
-    roughness: 1.2,
-    kind: "hills",
-  },
-  {
-    name: "森",
-    factor: 0.55,
-    color: "#35607a",
-    base: 0.6,
-    amplitude: 1.5,
-    roughness: 2.5,
-    kind: "forest",
-  },
-  {
-    name: "地面の小石",
-    factor: 1,
-    color: "#4a3a2e",
-    base: 0,
-    amplitude: 0.25,
-    roughness: 6,
-    kind: "ground",
-  },
-  {
-    name: "手前の草",
-    factor: 1.5,
-    color: "#1b2a22",
-    base: -1.5,
-    amplitude: 1.2,
-    roughness: 5,
-    kind: "grass",
-  },
-];
+  triangle(
+    points: readonly (readonly [number, number])[],
+    colors: readonly Color[]
+  ) {
+    for (const [index, [x, y]] of points.entries()) {
+      const color = colors[index] ?? colors[0];
+      this.positions.push(x, y, 0);
+      this.colors.push(color?.r ?? 0, color?.g ?? 0, color?.b ?? 0);
+    }
+  }
 
-/** 横幅 TILE でつながる（左右の端の高さがそろう）ノイズ。 */
-function periodicNoise(x: number, seed: number, roughness: number) {
+  /** 上の線 top から下の線 foot まで、色を変えながら塗る。横幅 TILE ぶん。 */
+  strip(
+    top: (x: number) => number,
+    foot: (x: number) => number,
+    upper: Color,
+    lower: Color,
+    steps = 320
+  ) {
+    for (let index = 0; index < steps; index++) {
+      const a = (index / steps) * TILE;
+      const b = ((index + 1) / steps) * TILE;
+      this.triangle(
+        [
+          [a, top(a)],
+          [a, foot(a)],
+          [b, top(b)],
+        ],
+        [upper, lower, upper]
+      );
+      this.triangle(
+        [
+          [b, top(b)],
+          [a, foot(a)],
+          [b, foot(b)],
+        ],
+        [upper, lower, lower]
+      );
+    }
+  }
+
+  build() {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute(
+      "position",
+      new Float32BufferAttribute(this.positions, 3)
+    );
+    geometry.setAttribute("color", new Float32BufferAttribute(this.colors, 3));
+    return new Mesh(
+      geometry,
+      new MeshBasicMaterial({
+        vertexColors: true,
+        side: DoubleSide,
+        toneMapped: false,
+        fog: false,
+      })
+    );
+  }
+}
+
+/** 横幅 TILE で左右の端がつながるノイズ。円周の上でノイズを読む。 */
+const periodicNoise = (x: number, seed: number, roughness: number) => {
   const angle = (x / TILE) * TAU;
-  const radius = roughness * 1.3;
   return fbm2(
-    Math.cos(angle) * radius + seed * 7.1,
-    Math.sin(angle) * radius + seed * 3.3,
+    Math.cos(angle) * roughness + seed * 7.1,
+    Math.sin(angle) * roughness + seed * 3.3,
     4
   );
+};
+
+const color = (value: string) => new Color(value);
+
+/** 遠くの山：稜線と、高いところに残る雪。 */
+function mountains() {
+  const picture = new Picture();
+  const ridge = (x: number) =>
+    2.4 + 7.4 * (0.42 - Math.abs(periodicNoise(x, 1, 1.15))) ** 1;
+  const snow = (x: number) =>
+    Math.min(ridge(x), 4 + periodicNoise(x, 5, 9) * 1.6);
+  picture.strip(ridge, () => 0.2, color("#8ba6bf"), color("#cddbe2"));
+  picture.strip(
+    () => 0.2,
+    () => BOTTOM,
+    color("#cddbe2"),
+    color("#cddbe2"),
+    1
+  );
+  picture.strip(ridge, snow, color("#f4f7f7"), color("#dfe8ec"));
+  return picture.build();
 }
 
-/** 1 枚分のシルエット（下は画面の外まで塗る）。 */
-function silhouette(spec: LayerSpec, seed: number) {
-  const shape = new Shape();
-  const bottom = -12;
-  shape.moveTo(0, bottom);
-  const steps = 240;
-  for (let index = 0; index <= steps; index++) {
-    const x = (index / steps) * TILE;
-    let y =
-      spec.base + periodicNoise(x, seed, spec.roughness) * spec.amplitude * 2;
-    if (spec.kind === "forest") {
-      // とがった木の並び：のこぎり波に高さのばらつきを掛ける
-      const saw = 1 - Math.abs(((x * 1.4) % 1) - 0.5) * 2;
-      y += saw * (1.6 + periodicNoise(x * 3, seed + 1, 3) * 1.4);
-    } else if (spec.kind === "grass") {
-      const tuft = Math.max(0, Math.sin(x * 9)) ** 6;
-      y =
-        spec.base +
-        tuft * (0.6 + periodicNoise(x, seed, 2) * 1.5) +
-        Math.max(0, periodicNoise(x, seed + 2, 1)) * 1.5;
-    } else if (spec.kind === "ground") {
-      const stone =
-        Math.max(0, Math.sin(x * 2.3 + periodicNoise(x, seed, 2) * 4)) ** 12;
-      y = -0.02 + stone * 0.18;
-    }
-    shape.lineTo(x, y);
-  }
-  shape.lineTo(TILE, bottom);
-  shape.closePath();
-  return new ShapeGeometry(shape);
+/** 丘：なだらかな起伏。 */
+function hills() {
+  const picture = new Picture();
+  const ridge = (x: number) => 1.5 + periodicNoise(x, 2, 0.9) * 3.4;
+  picture.strip(ridge, () => -0.6, color("#6fa08d"), color("#a9c7b8"));
+  picture.strip(
+    () => -0.6,
+    () => BOTTOM,
+    color("#a9c7b8"),
+    color("#a9c7b8"),
+    1
+  );
+  return picture.build();
 }
+
+/** 森：三角形を 3 段重ねた針葉樹の並び。 */
+function forest() {
+  const picture = new Picture();
+  const random = rng(12);
+  const ground = (x: number) => 0.15 + periodicNoise(x, 3, 1.6) * 0.8;
+  const dark = color("#2c5a50");
+  const light = color("#4a7c6c");
+  picture.strip(ground, () => BOTTOM, light, light, 80);
+  for (let x = 0.3; x < TILE - 0.6; x += 0.45 + random() * 0.75) {
+    const tall = 1.5 + random() * 1.5;
+    const foot = ground(x) - 0.1;
+    for (const [from, to, half] of [
+      [0.08, 0.6, 0.24],
+      [0.32, 0.82, 0.18],
+      [0.56, 1, 0.12],
+    ] as const) {
+      picture.triangle(
+        [
+          [x - half * tall, foot + from * tall],
+          [x + half * tall, foot + from * tall],
+          [x, foot + to * tall],
+        ],
+        [light, light, dark]
+      );
+    }
+  }
+  return picture.build();
+}
+
+/** 手前の草：画面の下の端から伸びる葉。 */
+function reeds() {
+  const picture = new Picture();
+  const random = rng(4);
+  const root = color("#1c3326");
+  const tip = color("#4d7a45");
+  picture.strip(
+    () => -2.3,
+    () => -5,
+    root,
+    color("#0d1812"),
+    1
+  );
+  for (let x = 0.2; x < TILE - 0.2; x += 0.05 + random() * 0.16) {
+    const clump = clamp(0.55 + periodicNoise(x, 6, 3) * 1.6);
+    const tall = (0.35 + random() * 0.9) * (0.35 + clump);
+    const lean = (random() - 0.5) * 0.5;
+    picture.triangle(
+      [
+        [x - 0.045, -2.35],
+        [x + 0.045, -2.35],
+        [x + lean, -2.35 + tall],
+      ],
+      [root, root, tip]
+    );
+  }
+  return picture.build();
+}
+
+type Layer = {
+  name: string;
+  /** 地面を 1 としたときに、カメラに対して流れる割合。 */
+  factor: number;
+  /** 凡例と棒グラフの色。 */
+  color: string;
+};
+
+/** 奥から手前へ。 */
+const LAYERS: readonly Layer[] = [
+  { name: "遠くの山", factor: 0.08, color: "#a9c4dc" },
+  { name: "丘", factor: 0.25, color: "#8fc3ae" },
+  { name: "森", factor: 0.55, color: "#4f9c86" },
+  { name: "地面", factor: 1, color: "#b58d6c" },
+  { name: "手前の草", factor: 1.5, color: "#8fbf55" },
+];
+
+/** 光の当たり方によらず、決めた色で塗る素材。 */
+const flat = (value: string) =>
+  new MeshBasicMaterial({
+    color: value,
+    depthWrite: false,
+    toneMapped: false,
+    fog: false,
+  });
+
+/** 空の階調・太陽・雲。どれだけ走っても動かない（割合 0）。 */
+function sky(context: DemoContext) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 4;
+  canvas.height = 512;
+  const paint = canvas.getContext("2d");
+  if (paint) {
+    const gradient = paint.createLinearGradient(0, 0, 0, canvas.height);
+    gradient.addColorStop(0, "#6fa3cb");
+    gradient.addColorStop(0.45, "#b9d6e6");
+    gradient.addColorStop(0.75, "#e9e9df");
+    paint.fillStyle = gradient;
+    paint.fillRect(0, 0, canvas.width, canvas.height);
+  }
+  const texture = context.track(new CanvasTexture(canvas));
+  texture.colorSpace = SRGBColorSpace;
+  context.scene.background = texture;
+
+  const group = new Group();
+  const sun = new Mesh(new CircleGeometry(0.6, 48), flat("#fff6dc"));
+  sun.position.set(5.6, 7.3, 0);
+  group.add(sun);
+  const random = rng(31);
+  const cloud = flat("#dfecf3");
+  for (const [x, y, size] of [
+    [-7.4, 7.2, 1],
+    [-1.2, 6.2, 0.75],
+    [9.6, 6, 0.9],
+  ] as const) {
+    for (let index = 0; index < 5; index++) {
+      const puff = new Mesh(new CircleGeometry(1, 32), cloud);
+      puff.scale.set(
+        size * (0.9 + random() * 0.7),
+        size * (0.24 + random() * 0.12),
+        1
+      );
+      puff.position.set(
+        x + (index - 2) * size * 0.62,
+        y + (random() - 0.5) * 0.3 * size,
+        0.01 * index
+      );
+      group.add(puff);
+    }
+  }
+  // どの層よりも奥に置き、見かけの大きさが変わらないように拡大する
+  const depth = 360;
+  const scale = (CAMERA_DISTANCE + depth) / CAMERA_DISTANCE;
+  group.scale.set(scale, scale, 1);
+  group.position.set(0, CAMERA_HEIGHT * (1 - scale), -depth);
+  context.scene.add(group);
+}
+
+/** 層ごとの流れる速さを棒で示す図。 */
+function speedBars(context: DemoContext) {
+  const { canvas, paint } = hudCanvas(context, {
+    title: "画面の上を流れる速さ（地面を 1 とする）と奥行き",
+    height: 190,
+  });
+  const longest = Math.max(...LAYERS.map((layer) => layer.factor));
+  return (rows: readonly { speed: number; note: string }[]) => {
+    if (!paint) {
+      return;
+    }
+    paint.clearRect(0, 0, canvas.width, canvas.height);
+    paint.font = `21px ${HUD_FONT}`;
+    for (const [index, row] of rows.entries()) {
+      const layer = LAYERS[index];
+      const y = 6 + index * 37;
+      const length = Math.max(2, (row.speed / longest) * 190);
+      paint.fillStyle = "#a39e96";
+      paint.fillText(layer?.name ?? "", 0, y + 20);
+      paint.fillStyle = layer?.color ?? palette.ink;
+      paint.fillRect(98, y, length, 24);
+      paint.fillStyle = "#e9e5df";
+      paint.fillText(row.note, 98 + length + 8, y + 20);
+    }
+  };
+}
+
+const describe = (params: DemoParams) => {
+  if (Number(params["speed"]) === 0) {
+    return "カメラが止まっているあいだは、層の奥行きの違いが分からない。走り出すと、流れる速さの差から奥行きが見えてくる。";
+  }
+  if (params["mode"] === "none" || Number(params["strength"]) === 0) {
+    return "すべての層が地面と同じ速さで流れる。背景が 1 枚の絵に見え、遠くの山もプレイヤーのすぐ後ろにあるように感じる。";
+  }
+  if (params["mode"] === "depth") {
+    return "層を本当に奥へ置き、同じ大きさに見えるように拡大してある。割合を計算しなくても、遠近法で遠い層ほどゆっくり流れる。";
+  }
+  return "遠くの山ほどゆっくり、手前の草ほど速く流れる。流れる速さの違いから、平らな絵の重なりに奥行きを感じる。";
+};
 
 export const demo: DemoModule = {
-  alt: "奥の背景ほどゆっくり、手前ほど速く動かして奥行きを感じさせるパララックス背景（視差スクロール）のデモ。プレイヤーが右へ走り、カメラがそれを追う。遠くの山はほとんど動かず、丘、森、地面、手前の草の順に速く流れる。すべての層を同じ速さで動かすと、背景が一枚の絵のように平たく見える。層ごとに動く割合を決める 2D の方法と、本当に奥へ置いて遠近法で見る 3D の方法を比べられる。",
+  alt: "背景を何枚かの層に分け、奥の層ほどゆっくり、手前の層ほど速く流して奥行きを感じさせるパララックス背景のデモ。プレイヤーが右へ走ると、遠くの山はほとんど動かず、丘、森、地面、手前の草の順に速く流れる。すべての層を同じ速さで動かすと、背景は 1 枚の平たい絵に見える。層ごとに動く割合を決める 2D の方法と、本当に奥へ置いて遠近法で映す 3D の方法を切り替えられる。",
   camera: {
     position: [0, CAMERA_HEIGHT, CAMERA_DISTANCE],
     target: [0, CAMERA_HEIGHT, 0],
     orbit: false,
-    fov: 40,
   },
-  studio: { floor: false, fog: false, background: "#cfe3ef" },
+  studio: { floor: false, fog: false },
   controls: [
     {
       type: "select",
@@ -149,10 +341,11 @@ export const demo: DemoModule = {
       key: "strength",
       label: "視差の強さ",
       min: 0,
-      max: 1.5,
+      max: 1,
       step: 0.05,
       value: 1,
-      hint: "0 で全部の層が同じ速さ、1 で表の割合どおり。",
+      format: (value) => `${Math.round(value * 100)}%`,
+      hint: "0% にすると、すべての層が地面と同じ速さで流れます。",
     },
     {
       type: "range",
@@ -162,156 +355,107 @@ export const demo: DemoModule = {
       max: 1.5,
       step: 0.05,
       value: 1,
+      format: (value) => `${(value * PLAYER.run).toFixed(1)} m/s`,
     },
   ],
-  legend: LAYERS.map((layer) => ({
-    color: layer.color,
-    label: `${layer.name}（動く割合 ${layer.factor}）`,
-  })),
+  legend: LAYERS.map((layer) => ({ color: layer.color, label: layer.name })),
   setup(context) {
     const { scene, params, camera } = context;
-    camera.far = 2000;
+    camera.far = FAR;
     camera.updateProjectionMatrix();
+    sky(context);
 
-    // 空と太陽はカメラに張り付ける（動く割合 0）
-    const sky = new Group();
-    const sun = new Mesh(
-      new CircleGeometry(1.4, 48),
-      new MeshBasicMaterial({ color: "#fff4cf" })
-    );
-    sun.position.set(5.5, 4, 0);
-    const haze = new Mesh(
-      new PlaneGeometry(400, 3),
-      new MeshBasicMaterial({
-        color: "#e6f0f5",
-        transparent: true,
-        opacity: 0.6,
-      })
-    );
-    haze.position.set(0, -0.5, 0);
-    const backdrop = new Mesh(
-      new PlaneGeometry(400, 60),
-      new MeshBasicMaterial({ color: "#bcd7e8" })
-    );
-    backdrop.position.set(0, 10, -0.1);
-    sky.add(backdrop, sun, haze);
-    scene.add(sky);
-
-    const layers = LAYERS.map((spec, index) => {
+    // 地面だけは、プレイヤーの足場と同じ立体の土と草で描く
+    const ground = new Group();
+    courseView(context, [{ x: 0, y: -3, w: TILE, h: 3 }], ground);
+    const pictures = [mountains(), hills(), forest(), ground, reeds()];
+    const layers = LAYERS.map((layer, index) => {
       const group = new Group();
-      const geometry = silhouette(spec, index + 1);
-      const material = new MeshBasicMaterial({ color: spec.color });
+      const picture = pictures[index] ?? new Group();
       for (const copy of [-1, 0, 1]) {
-        const mesh = new Mesh(geometry, material);
-        mesh.position.x = copy * TILE;
-        group.add(mesh);
+        const tile = picture.clone();
+        tile.position.x = copy * TILE;
+        group.add(tile);
       }
       scene.add(group);
-      return {
-        ...spec,
-        group,
-        z: -0.4 * (LAYERS.length - index) + (spec.factor > 1 ? 3 : 0),
-      };
+      return { ...layer, group };
     });
 
-    courseView(GROUND, scene);
     const player = new Player(GROUND, new Vector2(0, 0));
     const avatar = playerView(palette.amber);
-    scene.add(avatar);
-
-    const bars = document.createElement("canvas");
-    bars.width = 440;
-    bars.height = 190;
-    bars.style.width = "220px";
-    bars.style.height = "95px";
-    const figure = document.createElement("figure");
-    figure.className = "keyword-stage-graph";
-    const caption = document.createElement("figcaption");
-    caption.textContent = "画面の上を流れる速さ";
-    figure.append(caption, bars);
-    context.hud(figure);
-
+    const lane = new Group();
+    lane.add(avatar);
+    scene.add(lane);
+    const drawBars = speedBars(context);
+    const run = fixedStep(STEP);
+    const shown = new Vector2();
     let cameraX = 0;
-    let jumpTimer = 1;
+    let untilJump = 1;
+
+    const advance = () => {
+      untilJump -= STEP;
+      const jumpPressed = untilJump <= 0 && player.onGround;
+      if (jumpPressed) {
+        untilJump = 1.6 + ((player.time * 7.3) % 1.2);
+      }
+      player.update(STEP, {
+        move: Number(params["speed"]),
+        jumpPressed,
+        jumpHeld: true,
+      });
+    };
+
     return {
       update({ dt }) {
-        if (dt <= 0) {
-          return;
-        }
-        const h = Math.min(dt, 1 / 30);
-        const run = Number(params["speed"]);
-        jumpTimer -= h;
-        const jumpPressed = jumpTimer <= 0 && player.onGround;
-        if (jumpPressed) {
-          jumpTimer = 1.4 + ((player.time * 7.3) % 1);
-        }
-        player.update(h, { move: run, jumpPressed, jumpHeld: true });
-        avatar.update(player);
-        cameraX += (player.position.x + 3 - cameraX) * (1 - Math.exp(-4 * h));
-        camera.position.set(cameraX, CAMERA_HEIGHT, CAMERA_DISTANCE);
-        camera.lookAt(cameraX, CAMERA_HEIGHT, 0);
-        // 空は一番奥の層よりさらに奥に置き、画面上の大きさが変わらないよう拡大する
-        sky.position.set(cameraX, CAMERA_HEIGHT, -SKY_DEPTH);
-        sky.scale.setScalar(
-          (CAMERA_DISTANCE + SKY_DEPTH) / CAMERA_DISTANCE / 3
-        );
+        const alpha = run(dt, advance);
+        player.at(alpha, shown);
+        avatar.update(player, dt, alpha);
+        cameraX += (shown.x + 2.5 - cameraX) * (1 - Math.exp(-4 * dt));
+        // カメラは動かさず、世界の方を逆向きに動かす
+        lane.position.x = -cameraX;
 
         const mode = String(params["mode"]);
-        const strength = Number(params["strength"]);
-        const context2d = bars.getContext("2d");
-        context2d?.clearRect(0, 0, bars.width, bars.height);
-        for (const [index, layer] of layers.entries()) {
-          // 強さ 0 なら全部 1、強さ 1 なら表どおりの割合
-          const factor =
-            mode === "none" ? 1 : 1 + (layer.factor - 1) * strength;
-          if (mode === "depth" && factor > 0.01) {
-            // 動く割合が factor に見える奥行きに置き、同じ大きさに見えるよう拡大する
+        const strength = mode === "none" ? 0 : Number(params["strength"]);
+        const rows = layers.map(({ group, factor: full }, index) => {
+          // 強さ 0 ならどの層も地面と同じ 1、強さ 1 なら決めた割合どおり
+          const factor = 1 + (full - 1) * strength;
+          if (mode === "depth") {
+            // 割合が factor に見える奥行きへ置き、同じ大きさに見えるように拡大する
             const scale = 1 / factor;
             const depth = CAMERA_DISTANCE * (scale - 1);
             const span = TILE * scale;
-            layer.group.scale.set(scale, scale, 1);
-            layer.group.position.set(
-              span * Math.floor(cameraX / span),
-              CAMERA_HEIGHT - CAMERA_HEIGHT * scale,
-              -depth
+            group.scale.set(scale, scale, 1);
+            group.position.set(
+              -(cameraX % span),
+              CAMERA_HEIGHT * (1 - scale),
+              -depth - (LAYERS.length - index) * 0.01
             );
-          } else {
-            // 2D の方法：どの層も同じ奥行きのまま、カメラに対して factor の割合だけ動かす
-            const scrolled = cameraX * factor;
-            layer.group.scale.set(1, 1, 1);
-            layer.group.position.set(
-              cameraX - (scrolled - TILE * Math.floor(scrolled / TILE)),
-              0,
-              layer.z
-            );
+            const side = depth < 0 ? " 手前" : " 奥";
+            const note = `${Math.abs(depth).toFixed(0)} m${factor === 1 ? "" : side}`;
+            return { speed: factor, note };
           }
-          if (context2d) {
-            const y = 14 + index * 34;
-            const speed = factor * run * 6.5;
-            context2d.fillStyle = layer.color;
-            context2d.fillRect(
-              150,
-              y,
-              Math.max(2, (speed / (1.6 * 6.5)) * 270),
-              22
-            );
-            context2d.fillStyle = "#e9e5df";
-            context2d.font = "20px sans-serif";
-            context2d.fillText(layer.name, 4, y + 18);
-          }
-        }
-        context.readout("プレイヤーの速さ", `${(run * 6.5).toFixed(1)} m/s`);
-        let text =
-          "遠くの山ほどゆっくり、手前の草ほど速く流れる。人の目は、動く速さの違いから奥行きを感じるので、平らな絵を重ねただけでも奥行きがあるように見える。";
-        if (mode === "none") {
-          text =
-            "すべての層が同じ速さで流れるので、背景が一枚の平たい絵のように見え、遠くの山までプレイヤーのすぐ後ろにあるように感じる。";
-        } else if (mode === "depth") {
-          text =
-            "層を本当に奥へ置き、遠いほど大きくしてある。カメラは遠近法で映すので、割合を計算しなくても、遠い層ほど自然にゆっくり動く。3D のエンジンで横スクロールを作るときの方法。";
-        }
-        context.caption(text);
+          // どの層も同じ奥行きのまま、カメラが動いた距離の factor 倍だけ流す
+          group.scale.set(1, 1, 1);
+          group.position.set(
+            -((cameraX * factor) % TILE),
+            0,
+            layerDepth(index)
+          );
+          return { speed: factor, note: factor.toFixed(2) };
+        });
+        drawBars(rows);
+        context.readout("カメラが動いた距離", `${Math.round(cameraX)} m`);
+        context.caption(describe(params));
       },
     };
   },
 };
+
+/** 2D の方法で、描く順番を決めるための奥行き。地面より奥は足場の後ろ、草は足場の手前。 */
+function layerDepth(index: number) {
+  const ground = 3;
+  if (index === ground) {
+    return 0;
+  }
+  return index < ground ? -1.2 - (ground - index) * 0.1 : 1.2;
+}

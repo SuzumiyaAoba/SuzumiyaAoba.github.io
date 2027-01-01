@@ -1,264 +1,468 @@
-import { Vector3 } from "three";
+import { Group, Vector3 } from "three";
+import { convergenceChart } from "../../charts";
+import { flatStage, pixelPicture } from "../../flat-stage";
 import { palette, pointCloud, rng, segments } from "../../kit";
-import type { DemoModule } from "../../types";
-import { historyGraph } from "../../widgets";
+import type { DemoContext, DemoModule } from "../../types";
 
-const SIZE = 2.9;
-const MAX = 2048;
-const SEQUENCE_SUFFIX = /（.*）/u;
+type Pair = readonly [number, number];
 
-/** 基数 base の根基逆関数（ファン・デル・コルプト列）。整数の桁を小数点の反対側へ裏返す。 */
+const MOST = 1024;
+/** 影の絵の 1 辺の画素数と、1 フレームに調べる光線のおよその数。 */
+const PIXELS = 128;
+const RAYS_PER_FRAME = 700_000;
+/** 正解とみなす影を求めるときの、1 画素あたりの光線の数。 */
+const REFERENCE_RAYS = 256;
+/** 点の数が 2 倍になるまでの秒数。 */
+const DOUBLING_SECONDS = 0.7;
+
+/** 整数 index を base 進数で書き、桁の並びを小数点の反対側へ裏返す。 */
 function radicalInverse(index: number, base: number) {
   let result = 0;
-  let fraction = 1 / base;
-  let n = index;
-  while (n > 0) {
-    result += (n % base) * fraction;
-    n = Math.floor(n / base);
-    fraction /= base;
+  let digit = 1 / base;
+  for (let rest = index; rest > 0; rest = Math.floor(rest / base)) {
+    result += (rest % base) * digit;
+    digit /= base;
   }
   return result;
 }
 
-/** ソボル列の 2 次元目（方向数 v_k = v_{k-1} ^ (v_{k-1} >> 1)）。1 次元目は基数 2 の根基逆関数と同じ。 */
-const SOBOL_2 = (() => {
-  const v = new Uint32Array(32);
-  v[0] = 1 << 31;
-  for (let k = 1; k < 32; k++) {
-    const previous = v[k - 1] ?? 0;
-    v[k] = (previous ^ (previous >>> 1)) >>> 0;
-  }
-  return v;
-})();
-function sobol2(index: number) {
+/** ソボル列の 2 次元目。桁が立っている所の方向数を、排他的論理和で重ねる。 */
+function sobolSecond(index: number) {
+  let direction = 0x80_00_00_00;
   let result = 0;
-  let n = index;
-  let k = 0;
-  while (n > 0) {
-    if (n & 1) {
-      result = (result ^ (SOBOL_2[k] ?? 0)) >>> 0;
+  for (let rest = index; rest > 0; rest >>>= 1) {
+    if (rest & 1) {
+      result ^= direction;
     }
-    n >>>= 1;
-    k++;
+    direction = (direction ^ (direction >>> 1)) >>> 0;
   }
-  return result / 4_294_967_296;
+  return (result >>> 0) / 2 ** 32;
 }
 
-const R2_A = 1 / 1.324717957244746; // 2 次元の黄金比（プラスチック数）の逆数
-const SEQUENCES = [
+/** x³ = x + 1 の解の逆数。R2 列が 1 回に進む幅。 */
+const STEP = 1 / 1.324717957244746;
+
+type Sequence = {
+  name: string;
+  short: string;
+  color: string;
+  point: (index: number, random: () => number) => Pair;
+};
+const SEQUENCES: readonly [Sequence, Sequence, Sequence, Sequence] = [
   {
-    key: "random",
     name: "でたらめ",
+    short: "でたらめ",
     color: palette.coral,
-    point: (_index: number, random: () => number) =>
-      [random(), random()] as const,
+    point: (_, random) => [random(), random()],
   },
   {
-    key: "halton",
     name: "ハルトン列（2, 3）",
+    short: "ハルトン",
     color: palette.amber,
-    point: (i: number) =>
-      [radicalInverse(i + 1, 2), radicalInverse(i + 1, 3)] as const,
+    point: (index) => [
+      radicalInverse(index + 1, 2),
+      radicalInverse(index + 1, 3),
+    ],
   },
   {
-    key: "sobol",
     name: "ソボル列",
+    short: "ソボル",
     color: palette.lime,
-    point: (i: number) => [radicalInverse(i, 2), sobol2(i)] as const,
+    point: (index) => [radicalInverse(index, 2), sobolSecond(index)],
   },
   {
-    key: "r2",
-    name: "R2 列（黄金比）",
+    name: "R2 列",
+    short: "R2",
     color: palette.sky,
-    point: (i: number) =>
-      [(0.5 + R2_A * (i + 1)) % 1, (0.5 + R2_A * R2_A * (i + 1)) % 1] as const,
+    point: (index) => [
+      (0.5 + STEP * (index + 1)) % 1,
+      (0.5 + STEP * STEP * (index + 1)) % 1,
+    ],
   },
-] as const;
+];
+
+const pointsOf = ({ point }: Sequence, count: number, seed: number) => {
+  const random = rng(seed);
+  return Array.from({ length: count }, (_, index) => point(index, random));
+};
+
+/** 点の数ごとの、4 分の 1 円の面積の誤差。点全体を無作為にずらして 64 回試した二乗平均。 */
+function areaErrors(sequence: Sequence) {
+  const trials = 64;
+  const random = rng(77);
+  const marks = Array.from({ length: 19 }, (_, index) =>
+    Math.round(2 ** (1 + index / 2))
+  ).filter((mark) => mark <= MOST);
+  const squares = new Map(marks.map((mark) => [mark, 0]));
+  for (let trial = 0; trial < trials; trial++) {
+    const shift: Pair = [random(), random()];
+    let inside = 0;
+    for (const [index, [u, v]] of pointsOf(
+      sequence,
+      MOST,
+      trial + 1
+    ).entries()) {
+      const x = (u + shift[0]) % 1;
+      const y = (v + shift[1]) % 1;
+      inside += x * x + y * y < 1 ? 1 : 0;
+      const sum = squares.get(index + 1);
+      if (sum !== undefined) {
+        const error = inside / (index + 1) - Math.PI / 4;
+        squares.set(index + 1, sum + error * error);
+      }
+    }
+  }
+  return [...squares].map(([mark, sum]): Pair => [
+    mark,
+    Math.sqrt(sum / trials),
+  ]);
+}
+
+/** 四角い光が (u, v) の所から照らす光を、球と柱が遮るか。x と z は床の位置（-1〜1）。 */
+function isBlocked(x: number, z: number, u: number, v: number) {
+  const lx = -1.15 + u * 0.9 - x;
+  const ly = 2.2;
+  const lz = -1 + v * 0.9 - z;
+  // 球：中心 (-0.25, 0.42, -0.15)、半径 0.3
+  const cx = -0.25 - x;
+  const cy = 0.42;
+  const cz = -0.15 - z;
+  const along = (cx * lx + cy * ly + cz * lz) / (lx * lx + ly * ly + lz * lz);
+  const dx = cx - lx * along;
+  const dy = cy - ly * along;
+  const dz = cz - lz * along;
+  if (dx * dx + dy * dy + dz * dz < 0.09) {
+    return true;
+  }
+  // 柱：床の (0.3〜0.55, -0.75〜-0.5) に立つ、高さ 0.9 の角柱
+  const tx0 = (0.3 - x) / lx;
+  const tx1 = (0.55 - x) / lx;
+  const tz0 = (-0.75 - z) / lz;
+  const tz1 = (-0.5 - z) / lz;
+  const enter = Math.max(0, Math.min(tx0, tx1), Math.min(tz0, tz1));
+  const exit = Math.min(0.9 / ly, Math.max(tx0, tx1), Math.max(tz0, tz1));
+  return enter < exit;
+}
+
+/** 真上から見た床の画素の位置。 */
+const floorAt = (pixel: number) => ((pixel + 0.5) / PIXELS) * 2 - 1;
+/** 床の上に、真上から見て何が立っているか。 */
+const coverAt = (x: number, z: number) => {
+  if ((x + 0.25) ** 2 + (z + 0.15) ** 2 < 0.09) {
+    return "ball";
+  }
+  return x > 0.3 && x < 0.55 && z > -0.75 && z < -0.5 ? "pillar" : null;
+};
+
+/** 光の見える割合を、画素ごとに求める。shifts があれば、画素ごとに点全体をずらす。 */
+function lightAt(
+  pixel: number,
+  points: readonly Pair[],
+  rays: number,
+  shifts: Float32Array | null
+) {
+  const x = floorAt(pixel % PIXELS);
+  const z = floorAt(Math.floor(pixel / PIXELS));
+  const du = shifts?.[pixel * 2] ?? 0;
+  const dv = shifts?.[pixel * 2 + 1] ?? 0;
+  let lit = 0;
+  for (let ray = 0; ray < rays; ray++) {
+    const [u, v] = points[ray] ?? [0, 0];
+    lit += isBlocked(x, z, (u + du) % 1, (v + dv) % 1) ? 0 : 1;
+  }
+  return lit / rays;
+}
+
+/** 1 つの列の図。点の並びと、影の絵を切り替える。 */
+function panel(context: DemoContext, sequence: Sequence, seed: number) {
+  const picture = pixelPicture(context, PIXELS);
+  const edge = [
+    [0, 0, 1, 0],
+    [1, 0, 1, 1],
+    [1, 1, 0, 1],
+    [0, 1, 0, 0],
+  ].flatMap(([ax = 0, ay = 0, bx = 0, by = 0]) => [
+    new Vector3(ax, ay, 0.01),
+    new Vector3(bx, by, 0.01),
+  ]);
+  const grid = segments(
+    Array.from({ length: 7 }, (_, index) => (index + 1) / 8).flatMap((at) => [
+      new Vector3(at, 0, 0),
+      new Vector3(at, 1, 0),
+      new Vector3(0, at, 0),
+      new Vector3(1, at, 0),
+    ]),
+    palette.muted,
+    { width: 1, opacity: 0.4 }
+  );
+  const arc = segments(
+    Array.from({ length: 48 }, (_, step) => [step, step + 1])
+      .flat()
+      .map((step) => {
+        const angle = (step / 48) * (Math.PI / 2);
+        return new Vector3(Math.cos(angle), Math.sin(angle), 0);
+      }),
+    palette.ink,
+    { width: 1.4, opacity: 0.55 }
+  );
+  const dots = pointCloud(MOST, { size: 9, color: sequence.color });
+  dots.position.z = 0.02;
+  const points = pointsOf(sequence, MOST, seed);
+  for (const [index, [u, v]] of points.entries()) {
+    dots.positions.set([u, v, 0], index * 3);
+  }
+  dots.commit();
+  const plot = new Group();
+  plot.add(grid, arc, dots);
+  const group = new Group();
+  group.add(picture.mesh, plot, segments(edge, palette.muted, { width: 1.5 }));
+  const label = context.label(sequence.name, {
+    color: sequence.color,
+    short: sequence.short,
+  });
+  context.scene.add(group, label);
+
+  /** 8 × 8 の区画のうち、点が 1 つもない区画の数。 */
+  const emptyCells = (count: number) =>
+    64 -
+    new Set(
+      points
+        .slice(0, count)
+        .map(([u, v]) => Math.floor(u * 8) + Math.floor(v * 8) * 8)
+    ).size;
+  let shown = 0;
+  const showDots = (count: number) => {
+    if (count === shown) {
+      return;
+    }
+    shown = count;
+    dots.geometry.setDrawRange(0, count);
+    // 点が少ないうちは、大きく描く
+    dots.sizes.fill(Math.min(2.2, (MOST / count) ** 0.24));
+    dots.commit();
+    const empty = emptyCells(count);
+    label.setText(
+      `${sequence.name}　空き ${empty}`,
+      `${sequence.short} 空き ${empty}`
+    );
+  };
+  const setPixel = (pixel: number, light: number) => {
+    const column = pixel % PIXELS;
+    const row = Math.floor(pixel / PIXELS);
+    const cover = coverAt(floorAt(column), floorAt(row));
+    if (cover === "ball") {
+      picture.setPixel(column, row, 196, 108, 84);
+    } else if (cover === "pillar") {
+      picture.setPixel(column, row, 92, 128, 158);
+    } else {
+      picture.setPixel(
+        column,
+        row,
+        44 + 186 * light,
+        40 + 170 * light,
+        44 + 134 * light
+      );
+    }
+  };
+  const showPicture = (error: number | null) => {
+    picture.commit();
+    const text = error === null ? "" : `${(error * 100).toFixed(1)}%`;
+    label.setText(
+      `${sequence.name}　誤差 ${text}`,
+      `${sequence.short} ${text}`
+    );
+  };
+  const showPlot = (isPlot: boolean) => {
+    plot.visible = isPlot;
+    picture.mesh.visible = !isPlot;
+    shown = 0;
+  };
+  return { group, label, points, showPlot, showDots, setPixel, showPicture };
+}
 
 export const demo: DemoModule = {
-  alt: "正方形の中に点を 1 つずつ増やしていくとき、でたらめな乱数と、低食い違い列（ハルトン列、ソボル列、R2 列）とで、埋まり方を比べるデモ。でたらめだと、点が固まった所と大きなすき間ができる。低食い違い列は、次の点を「まだすいている所」に置くように作られた数列なので、点の数がいくつの時点でも正方形がまんべんなく埋まる。右下のグラフは、点の数を増やしたときの、4 分の 1 円の面積の見積もりの誤差で、低食い違い列の方が速く小さくなる。",
-  camera: { position: [0, 0, 11.5], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1f1d1b" },
+  alt: "正方形に点を増やしていくときの埋まり方を、でたらめな乱数、ハルトン列、ソボル列、R2 列で比べるデモ。でたらめな点には、固まりとすき間ができる。低食い違い列は、点が少ないうちから全体がむらなく埋まる。同じ点で四角い光の明るさを調べ、やわらかい影を描くと、でたらめな点では影のふちがざらつき、低食い違い列ではざらつきが少ない。図は、点の数と、4 分の 1 円の面積の誤差の関係。",
+  camera: { position: [0, 0, 10], target: [0, 0, 0], orbit: false, fov: 40 },
+  studio: { floor: false, fog: false, shadows: false },
   controls: [
     {
-      type: "range",
-      key: "speed",
-      label: "1 秒に増やす点の数",
-      min: 5,
-      max: 300,
-      step: 5,
-      value: 40,
+      type: "select",
+      key: "view",
+      label: "見るもの",
+      value: "points",
+      options: [
+        { value: "points", label: "点の並び" },
+        { value: "shadow", label: "やわらかい影" },
+      ],
     },
     {
       type: "range",
-      key: "limit",
-      label: "最大の点の数",
-      min: 16,
-      max: MAX,
-      step: 16,
-      value: 512,
+      key: "count",
+      label: "点の数",
+      min: 3,
+      max: 10,
+      step: 1,
+      value: 8,
+      format: (value) => String(2 ** value),
+      when: { key: "view", is: ["points"] },
     },
-    { type: "toggle", key: "grid", label: "8 × 8 の区画を表示", value: true },
+    {
+      type: "range",
+      key: "rays",
+      label: "1 画素に使う点の数",
+      min: 0,
+      max: 6,
+      step: 1,
+      value: 4,
+      format: (value) => String(2 ** value),
+      when: { key: "view", is: ["shadow"] },
+    },
     {
       type: "toggle",
-      key: "circle",
-      label: "4 分の 1 円（面積の見積もり）を表示",
+      key: "shift",
+      label: "画素ごとに点をずらす",
       value: true,
+      when: { key: "view", is: ["shadow"] },
     },
   ],
   legend: SEQUENCES.map(({ color, name }) => ({ color, label: name })),
   setup(context) {
-    const { scene, params } = context;
-    const random = rng(9);
-    const panels = SEQUENCES.map((sequence, index) => {
-      const x = (index - 1.5) * (SIZE + 0.6);
-      const y = 0.75;
-      const origin = new Vector3(x - SIZE / 2, y - SIZE / 2, 0);
-      const frame = segments(
-        [
-          [0, 0, 1, 0],
-          [1, 0, 1, 1],
-          [1, 1, 0, 1],
-          [0, 1, 0, 0],
-        ].flatMap(([ax = 0, ay = 0, bx = 0, by = 0]) => [
-          origin.clone().add(new Vector3(ax * SIZE, ay * SIZE, 0)),
-          origin.clone().add(new Vector3(bx * SIZE, by * SIZE, 0)),
-        ]),
-        palette.muted,
-        { width: 1.5 }
-      );
-      scene.add(frame);
-      const gridLines: Vector3[] = [];
-      for (let k = 1; k < 8; k++) {
-        gridLines.push(
-          origin.clone().add(new Vector3((k / 8) * SIZE, 0, 0)),
-          origin.clone().add(new Vector3((k / 8) * SIZE, SIZE, 0))
-        );
-        gridLines.push(
-          origin.clone().add(new Vector3(0, (k / 8) * SIZE, 0)),
-          origin.clone().add(new Vector3(SIZE, (k / 8) * SIZE, 0))
-        );
-      }
-      const grid = segments(gridLines, palette.faint, { width: 1 });
-      scene.add(grid);
-      const arc: Vector3[] = [];
-      for (let k = 0; k < 48; k++) {
-        const a0 = (k / 48) * (Math.PI / 2);
-        const a1 = ((k + 1) / 48) * (Math.PI / 2);
-        arc.push(
-          origin
-            .clone()
-            .add(new Vector3(Math.cos(a0) * SIZE, Math.sin(a0) * SIZE, 0)),
-          origin
-            .clone()
-            .add(new Vector3(Math.cos(a1) * SIZE, Math.sin(a1) * SIZE, 0))
-        );
-      }
-      const circle = segments(arc, palette.ink, { width: 1.5, opacity: 0.6 });
-      scene.add(circle);
-      const dots = pointCloud(MAX, { size: 9, color: sequence.color });
-      dots.position.copy(origin);
-      dots.position.z = 0.01;
-      scene.add(dots);
-      const label = context.label(sequence.name, { tone: "strong" });
-      label.position.set(x, y - SIZE / 2 - 0.4, 0);
-      scene.add(label);
-      return { ...sequence, dots, grid, circle, inside: 0, emptyCells: 0 };
-    });
-    const graph = historyGraph(context, {
-      title: "4 分の 1 円の面積の誤差",
-      min: 0,
-      max: 0.08,
-      length: 160,
-      series: SEQUENCES.map(({ color }) => ({ color })),
+    const { params } = context;
+    const panels = SEQUENCES.map((sequence, index) =>
+      panel(context, sequence, 9 + index)
+    );
+    const curves = SEQUENCES.map((sequence) => ({
+      color: sequence.color,
+      points: areaErrors(sequence),
+    }));
+    const chart = convergenceChart(context, {
+      title: "点の数と、円の面積の誤差",
+      xMax: MOST,
+      yMin: 0.002,
+      yMax: 0.4,
+      height: 340,
+      rem: 27,
     });
 
-    let count = 0;
-    let budget = 0;
-    let hold = 0;
-    const cells = SEQUENCES.map(() => new Uint16Array(64));
-    return {
-      update({ dt }) {
-        const limit = Number(params["limit"]);
-        budget += dt * Number(params["speed"]);
-        generateSequenceSamples(limit);
-        if (count >= limit) {
-          hold += dt;
-          if (hold > 3) {
-            hold = 0;
-            count = 0;
-            graph.clear();
-            for (const panel of panels) {
-              panel.inside = 0;
-            }
-            for (const c of cells) {
-              c.fill(0);
-            }
-          }
-        }
-        for (const [p, panel] of panels.entries()) {
-          panel.dots.geometry.setDrawRange(0, count);
-          panel.dots.commit();
-          panel.grid.visible = params["grid"] === true;
-          panel.circle.visible = params["circle"] === true;
-          panel.emptyCells =
-            cells[p]?.filter((value) => value === 0).length ?? 0;
-        }
-        context.readout("点の数", `${count}`);
-        context.readout(
-          "空の区画（8×8）",
-          panels
-            .map(
-              (panel) =>
-                `${panel.name.replace(SEQUENCE_SUFFIX, "")} ${panel.emptyCells}`
-            )
-            .join("・")
-        );
-        context.readout(
-          "面積の誤差",
-          panels
-            .map((panel) =>
-              count > 0
-                ? Math.abs(panel.inside / count - Math.PI / 4).toFixed(3)
-                : "—"
-            )
-            .join(" / ")
-        );
-        context.caption(
-          count < 64
-            ? "点が少ないうちから違いが出る。でたらめ（赤）は固まったりすき間が空いたりするが、低食い違い列は、次の点を前の点から離れた所に置くので、いつの時点でも全体がまんべんなく埋まる。"
-            : "64 個の区画のうち、点が 1 つもない区画の数を比べてみる。低食い違い列はすぐに全部の区画が埋まる。面積の見積もりの誤差も、でたらめはなかなか小さくならないが、低食い違い列は点を増やすほどすばやく小さくなる。"
-        );
-      },
+    flatStage(context, ({ width, height, isWide, at, put }) => {
+      const columns = isWide ? 4 : 2;
+      const gap = isWide ? 16 : 12;
+      const text = isWide ? 26 : 20;
+      const rows = 4 / columns;
+      const side = Math.min(
+        (width - gap * (columns + 1)) / columns,
+        (height - gap * (rows + 1)) / rows - text
+      );
+      const left = (width - side * columns - gap * (columns - 1)) / 2;
+      for (const [index, { group, label }] of panels.entries()) {
+        const x = left + (index % columns) * (side + gap);
+        const y = gap + Math.floor(index / columns) * (side + text + gap);
+        put(group, { left: x, top: y, width: side });
+        label.position.copy(at(x + side / 2, y + side + text * 0.62));
+      }
+    });
+
+    const shifts = SEQUENCES.map((_, index) => {
+      const random = rng(31 + index);
+      return new Float32Array(PIXELS * PIXELS * 2).map(() => random());
+    });
+    /** でたらめな点は、画素ごとに別の乱数を使う。 */
+    const randomPoints = pointsOf(SEQUENCES[0], 64 * 512, 5);
+    let reference: Float32Array | null = null;
+    const referenceImage = () => {
+      // 比べるソボル列と同じ点にならないよう、全体をずらして使う
+      const points = pointsOf(SEQUENCES[2], REFERENCE_RAYS, 1).map(
+        ([u, v]): Pair => [(u + 0.382) % 1, (v + 0.618) % 1]
+      );
+      return new Float32Array(PIXELS * PIXELS).map((_, pixel) =>
+        lightAt(pixel, points, REFERENCE_RAYS, null)
+      );
     };
 
-    function generateSequenceSamples(limit: number) {
-      while (budget >= 1 && count < limit) {
-        budget -= 1;
-        for (const [p, panel] of panels.entries()) {
-          const [u, v] = panel.point(count, random);
-          panel.dots.positions.set([u * SIZE, v * SIZE, 0], count * 3);
-          if (u * u + v * v < 1) {
-            panel.inside++;
-          }
-          const cellsOf = cells[p];
-          if (cellsOf) {
-            const cell =
-              Math.min(7, Math.floor(v * 8)) * 8 +
-              Math.min(7, Math.floor(u * 8));
-            cellsOf[cell] = (cellsOf[cell] ?? 0) + 1;
-          }
-        }
-        count++;
-        if (count % 4 === 0) {
-          const pointCount = count;
-          graph.push(
-            panels.map((panel) =>
-              Math.abs(panel.inside / pointCount - Math.PI / 4)
-            )
+    let settings = "";
+    let time = 0;
+    let painted = 0;
+    let squares = [0, 0, 0, 0];
+
+    const paintRows = (rays: number, isShifted: boolean) => {
+      reference ??= referenceImage();
+      const pixels = Math.max(
+        PIXELS,
+        Math.floor(RAYS_PER_FRAME / rays / 4 / PIXELS) * PIXELS
+      );
+      const until = Math.min(PIXELS * PIXELS, painted + pixels);
+      for (const [index, { points, setPixel }] of panels.entries()) {
+        for (let pixel = painted; pixel < until; pixel++) {
+          const from = ((pixel * 37) % 512) * 64;
+          const own =
+            index === 0 && isShifted
+              ? randomPoints.slice(from, from + rays)
+              : points;
+          const light = lightAt(
+            pixel,
+            own,
+            rays,
+            isShifted ? (shifts[index] ?? null) : null
           );
+          setPixel(pixel, light);
+          squares[index] =
+            (squares[index] ?? 0) + (light - (reference[pixel] ?? 0)) ** 2;
         }
       }
-    }
+      painted = until;
+      const isDone = painted === PIXELS * PIXELS;
+      for (const [index, { showPicture }] of panels.entries()) {
+        showPicture(isDone ? Math.sqrt((squares[index] ?? 0) / painted) : null);
+      }
+    };
+
+    const describe = (isShadow: boolean, count: number) => {
+      if (isShadow) {
+        return params["shift"] === true
+          ? "四角い光のどこが見えるかを、画素ごとに調べた。むらなく埋まる列ほど、影のふちのざらつきが少ない。"
+          : "どの画素も同じ点を使うと、ざらつきの代わりに、影のふちが段々の縞になる。";
+      }
+      return count < 64
+        ? "でたらめな点は固まりとすき間ができる。ほかの列は、点が少ないうちから全体に散らばる。"
+        : "「空き」は、点が 1 つもない区画の数。ソボル列は、区画の数と同じ 64 個の点で 0 になる。";
+    };
+
+    return {
+      update({ dt }) {
+        const isShadow = params["view"] === "shadow";
+        const rays = 2 ** Number(params["rays"]);
+        const most = 2 ** Number(params["count"]);
+        const now = [
+          isShadow,
+          params["count"],
+          params["rays"],
+          params["shift"],
+        ].join("|");
+        if (now !== settings) {
+          settings = now;
+          time = 0;
+          painted = 0;
+          squares = [0, 0, 0, 0];
+          for (const { showPlot } of panels) {
+            showPlot(!isShadow);
+          }
+        }
+        time += dt;
+        const count = isShadow
+          ? rays
+          : Math.min(most, Math.floor(2 ** (1 + time / DOUBLING_SECONDS)));
+        if (!isShadow) {
+          for (const { showDots } of panels) {
+            showDots(count);
+          }
+        } else if (painted < PIXELS * PIXELS) {
+          paintRows(rays, params["shift"] === true);
+        }
+        chart.draw(curves, count);
+        context.readout(isShadow ? "1 画素の点の数" : "点の数", String(count));
+        context.readout(isShadow ? "点の数" : "1 画素の点の数", "");
+        context.caption(describe(isShadow, count));
+      },
+    };
   },
 };

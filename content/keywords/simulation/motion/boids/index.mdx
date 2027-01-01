@@ -5,11 +5,24 @@ related:
   - collision/spatial-hashing
   - performance/compute-shader
   - performance/gpu-instancing
+sources:
+  - title: "Flocks, herds and schools: A distributed behavioral model"
+    by: "Craig W. Reynolds (1987)"
+    url: "https://history.siggraph.org/learning/flocks-herds-and-schools-a-distributed-behavioral-model-by-reynolds/"
+  - title: "The Nature of Code, Chapter 5: Autonomous Agents"
+    by: "Daniel Shiffman"
+    url: "https://natureofcode.com/autonomous-agents/"
 ---
 
 ## ひとことで
 
-Craig Reynolds が 1987 年に発表した、鳥や魚の群れをシミュレーションする手法です。各個体が「近くの仲間から**離れる**（分離）」「近くの仲間と**向きをそろえる**（整列）」「近くの仲間の**中心へ寄る**（結合）」という 3 つの単純な規則に従うだけで、全体として渦を巻いたり分かれたり合流したりする、生き生きとした群れが生まれます。
+Craig Reynolds が 1987 年に発表した、鳥や魚の群れをシミュレーションする手法です。各個体が「近くの仲間から**離れる**（分離）」「近くの仲間と**向きをそろえる**（整列）」「近くの仲間の**中心へ寄る**（結合）」という 3 つの単純な規則に従うだけで、全体として渦を巻いたり、分かれたり、合流したりする群れになります。
+
+## デモで試すこと
+
+1. 「分離」「整列」「結合」を 1 つずつ 0 にしてください。分離がないと、個体どうしが重なるほど密集します（近傍の数が、数十匹から数秒で 200 匹前後に増えます）。整列がないと向きがばらばらになり、結合がないと群れがゆるんで広がります。
+2. 「近傍の半径」を小さくすると小さな群れに分かれ、大きくすると大きな 1 つの群れになります。黄色の 1 匹から見えている仲間は、水色で示しています。
+3. 「捕食者を放つ」をオンにすると、群れが割れては合流を繰り返す、魚群らしい回避行動が現れます。
 
 ## ゲームでの使いどころ
 
@@ -30,7 +43,7 @@ $$
 \end{aligned}
 $$
 
-これらを重み付けして合計し、上限で切り詰めて速度に加えます。どの個体も「群れ全体」を知らず、近くの数匹しか見ていないのに、全体の形が生まれる**創発**の代表例です。
+これらを重み付けして合計し、上限で切り詰めて速度に加えます。どの個体も近くの仲間しか見ていないのに、全体の形ができあがります。部分の単純な規則から全体の振る舞いが生まれる**創発**の代表例です。
 
 | 規則 | 強すぎると                 | 弱すぎると             |
 | ---- | -------------------------- | ---------------------- |
@@ -44,16 +57,17 @@ $$
 
 ```ts
 for (const boid of boids) {
-  const neighbors = grid.query(boid.position, radius); // 空間ハッシュで近傍だけを取得
-  let sep = zero(),
-    ali = zero(),
-    coh = zero();
-  for (const other of neighbors) {
-    const offset = boid.position.sub(other.position);
+  const separation = new Vector3();
+  const alignment = new Vector3();
+  const cohesion = new Vector3();
+  // 空間ハッシュで、近くの個体だけを取り出す
+  for (const other of grid.query(boid.position, radius)) {
+    if (other === boid) continue;
+    const offset = boid.position.clone().sub(other.position);
     const d2 = offset.lengthSq();
-    if (d2 < sepRadius * sepRadius) sep = sep.add(offset.div(d2));
-    ali = ali.add(other.velocity);
-    coh = coh.add(other.position);
+    if (d2 < sepRadius * sepRadius) separation.addScaledVector(offset, 1 / d2);
+    alignment.add(other.velocity);
+    cohesion.add(other.position);
   }
   // 平均を取り、それぞれを「希望速度 − 現在速度」の形の操舵力にして重み付き合計
 }
@@ -66,11 +80,5 @@ for (const boid of boids) {
 ## つまずきやすい点
 
 - **パラメータの調整が難しい**：3 つの重みと半径が相互に影響します。まず分離と結合のバランスで「適度な密度」を作り、整列で流れを作る順に調整すると迷いにくくなります。
-- **更新順序の偏り**：同じ配列を読みながら書き換えると、先に更新された個体の新しい速度を後の個体が読むことになります。速度の計算と位置の更新を 2 段階に分けます（デモも同じ構成です）。
+- **更新順序の偏り**：同じ配列を読みながら書き換えると、先に更新された個体の新しい速度を後の個体が読むことになります。新しい速度は別の配列に書き、全員の分がそろってから入れ替えて、位置を進めます（デモも同じ構成です）。
 - **境界での不自然な反射**：壁で速度を反転させると群れが割れます。境界の手前から徐々に戻す力をかけます。
-
-## デモで試すこと
-
-1. 「分離」「整列」「結合」を 1 つずつ 0 にしてみてください。整列なしでは向きがばらばらに、結合なしでは群れが崩れて散らばります。
-2. 「近傍の半径」を小さくすると小さな群れに分かれ、大きくすると大きな 1 つの群れになります。黄色の 1 匹と、それが「見ている」水色の仲間の数に注目してください。
-3. 「捕食者を放つ」をオンにすると、群れが割れては合流を繰り返す、魚群らしい回避行動が現れます。

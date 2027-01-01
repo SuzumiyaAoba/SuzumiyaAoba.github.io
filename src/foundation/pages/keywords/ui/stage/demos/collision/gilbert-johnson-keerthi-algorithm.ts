@@ -1,455 +1,340 @@
 import { Vector3 } from "three";
-import { arrow, marker, palette, polyline, segments } from "../../kit";
-import type { DemoModule } from "../../types";
+import {
+  circleSupport,
+  differenceSupport,
+  gjk,
+  polygonSupport,
+} from "../../gjk2d";
+import type { Support, Vec2 } from "../../gjk2d";
+import {
+  arrow,
+  clamp,
+  marker,
+  palette,
+  polyline,
+  segments,
+  TAU,
+} from "../../kit";
+import { poseTour } from "../../pose-tour";
+import type { DemoContext, DemoModule } from "../../types";
 import { handle } from "../../widgets";
 
-type V2 = { x: number; y: number };
-type Vertex = { w: V2; a: V2; b: V2 };
-type Step = { simplex: Vertex[]; closest: V2; direction: V2; added: V2 | null };
-
-const SHAPE_A: readonly V2[] = [
-  { x: 0, y: 0.95 },
-  { x: 0.9, y: 0.3 },
-  { x: 0.55, y: -0.8 },
-  { x: -0.55, y: -0.8 },
-  { x: -0.9, y: 0.3 },
+const PENTAGON: readonly Vec2[] = [0, 1, 2, 3, 4].map((corner) => ({
+  x: 0.88 * Math.sin((corner / 5) * TAU + 0.12),
+  y: -0.88 * Math.cos((corner / 5) * TAU + 0.12),
+}));
+const QUAD: readonly Vec2[] = [
+  { x: -0.72, y: -0.62 },
+  { x: 0.86, y: -0.4 },
+  { x: 0.55, y: 0.72 },
+  { x: -0.66, y: 0.5 },
 ];
-const SHAPE_B: readonly V2[] = [
-  { x: -0.8, y: -0.6 },
-  { x: 1, y: -0.35 },
-  { x: 0.6, y: 0.8 },
-  { x: -0.7, y: 0.55 },
-];
-const LEFT = -3.2;
-const RIGHT = 3.3;
-const SCALE = 0.75;
-const EPS = 1e-6;
+const CIRCLE_RADIUS = 0.75;
+/** 形 B の中心と、ミンコフスキー差の図で原点を置く位置。 */
+const CENTER_B: Vec2 = { x: -2.5, y: 0 };
+const ORIGIN_X = 3.3;
+const OUTLINE_SAMPLES = 120;
+/** 最後の手順を見せておく秒数。 */
+const HOLD = 2.4;
+/** 自動で動かすときに止まる、緑の形の位置。 */
+const STOPS = [
+  [-4.6, 0.65],
+  [-3.35, -0.75],
+  [-4.35, -0.9],
+  [-2.95, 0.3],
+  [-3.7, 1],
+] as const;
 
-const dot = (a: V2, b: V2) => a.x * b.x + a.y * b.y;
-const sub = (a: V2, b: V2) => ({ x: a.x - b.x, y: a.y - b.y });
-const add = (a: V2, b: V2) => ({ x: a.x + b.x, y: a.y + b.y });
-const scale = (a: V2, s: number) => ({ x: a.x * s, y: a.y * s });
-/** 3 点の向き（正なら反時計回り）。 */
-const cross = (o: V2, a: V2, b: V2) =>
-  (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x);
-const lerp = (a: V2, b: V2, t: number) => add(a, scale(sub(b, a), t));
+const onLeft = ({ x, y }: Vec2, height = 0.04) => new Vector3(x, height, y);
+const onRight = ({ x, y }: Vec2, height = 0.04) =>
+  new Vector3(ORIGIN_X + x, height, y);
+const moved = (points: readonly Vec2[], by: Vec2): Vec2[] =>
+  points.map(({ x, y }) => ({ x: x + by.x, y: y + by.y }));
 
-const support = (points: readonly V2[], d: V2) => {
-  let best = points[0] ?? { x: 0, y: 0 };
-  for (const p of points) {
-    if (dot(p, d) > dot(best, d)) {
-      best = p;
-    }
-  }
-  return best;
-};
+/** いろいろな方向のサポート点をつないだ、形の輪郭。 */
+const outlineOf = (support: Support) =>
+  Array.from({ length: OUTLINE_SAMPLES + 1 }, (_, index) => {
+    const angle = (index / OUTLINE_SAMPLES) * TAU;
+    return support({ x: Math.cos(angle), y: Math.sin(angle) });
+  });
 
-/** 線分 ab 上の、原点に最も近い点の割合 t。 */
-const segmentT = (a: V2, b: V2) => {
-  const ab = sub(b, a);
-  const length = dot(ab, ab);
-  return length < EPS ? 0 : Math.min(1, Math.max(0, -dot(a, ab) / length));
-};
+type Phase = "moving" | "searching" | "apart" | "overlapping";
 
-/** 単体（点・線分・三角形）の中で原点に最も近い点を求め、それに必要な頂点だけ残す。 */
-function reduce(simplex: Vertex[]): {
-  simplex: Vertex[];
-  closest: V2;
-  inside: boolean;
-} {
-  if (simplex.length === 1) {
-    const [p] = simplex;
-    return { simplex, closest: p?.w ?? { x: 0, y: 0 }, inside: false };
+function describe(phase: Phase, round: boolean) {
+  if (phase === "moving") {
+    return "緑の形を動かすと、ミンコフスキー差も同じだけ動く。その中に原点が入ったとき、2 つの形は重なっている。";
   }
-  if (simplex.length === 2) {
-    const [p, q] = simplex;
-    if (!p || !q) {
-      return { simplex, closest: { x: 0, y: 0 }, inside: false };
-    }
-    const t = segmentT(p.w, q.w);
-    const kept = t <= 0 ? [p] : t >= 1 ? [q] : [p, q];
-    return { simplex: kept, closest: lerp(p.w, q.w, t), inside: false };
+  if (phase === "searching") {
+    return "単体の中で原点に最も近い点（赤）から、原点へ向かう方向を取る。その方向で最も遠い点を両方の形から選び、差を単体に足す。";
   }
-  const [p, q, r] = simplex;
-  if (!p || !q || !r) {
-    return { simplex, closest: { x: 0, y: 0 }, inside: false };
+  if (phase === "overlapping") {
+    return "単体の三角形が原点を囲んだ。ミンコフスキー差が原点を含むので、2 つの形は重なっている。";
   }
-  // 原点が三角形の中なら重なっている
-  const origin = { x: 0, y: 0 };
-  const s1 = cross(p.w, q.w, origin);
-  const s2 = cross(q.w, r.w, origin);
-  const s3 = cross(r.w, p.w, origin);
-  if ((s1 >= 0 && s2 >= 0 && s3 >= 0) || (s1 <= 0 && s2 <= 0 && s3 <= 0)) {
-    return { simplex, closest: origin, inside: true };
-  }
-  let best: { simplex: Vertex[]; closest: V2; inside: boolean } | null = null;
-  best = findClosestSimplexEdge(p, q, r, best);
-  return best ?? { simplex, closest: origin, inside: false };
+  return round
+    ? "円には角がなく、差の縁へ少しずつ近づくので手順が増える。赤い線の長さが、2 つの形の最短距離。"
+    : "これより原点に近い点は見つからないので終わる。赤い線が 2 つの形の最短距離で、どちらの図でも同じ長さになる。";
 }
 
-function findClosestSimplexEdge(
-  p: Vertex,
-  q: Vertex,
-  r: Vertex,
-  initialBest: { simplex: Vertex[]; closest: V2; inside: boolean } | null
-) {
-  let best = initialBest;
-
-  for (const pair of [
-    [p, q],
-    [q, r],
-    [r, p],
-  ] as const) {
-    const candidate = reduce([...pair]);
-    if (
-      !best ||
-      dot(candidate.closest, candidate.closest) <
-        dot(best.closest, best.closest)
-    ) {
-      best = candidate;
-    }
-  }
-  return best;
+/** 差の図で、原点の位置を示す十字。 */
+function originCross(context: DemoContext) {
+  const lines = segments(
+    [
+      onRight({ x: -4, y: 0 }, 0.01),
+      onRight({ x: 1.6, y: 0 }, 0.01),
+      onRight({ x: 0, y: -2.3 }, 0.01),
+      onRight({ x: 0, y: 2.3 }, 0.01),
+    ],
+    palette.muted,
+    { width: 1, opacity: 0.5 }
+  );
+  const dot = marker(palette.ink, 0.075);
+  dot.position.copy(onRight({ x: 0, y: 0 }));
+  const label = context.label("原点", { tone: "muted" });
+  label.position.copy(onRight({ x: 0.42, y: 0.22 }));
+  context.scene.add(lines, dot, label);
 }
 
-/** GJK：ミンコフスキー差 A − B の上で、原点に最も近い点を単体を育てながら探す。 */
-function gjk(polyA: readonly V2[], polyB: readonly V2[], start: V2) {
-  const supportOf = (d: V2): Vertex => {
-    const a = support(polyA, d);
-    const b = support(polyB, scale(d, -1));
-    return { w: sub(a, b), a, b };
-  };
-  let simplex: Vertex[] = [supportOf(start)];
-  const steps: Step[] = [];
-  let closest = simplex[0]?.w ?? { x: 0, y: 0 };
-  let inside = false;
-  for (let iteration = 0; iteration < 20; iteration++) {
-    const reduced = reduce(simplex);
-    ({ simplex, closest, inside } = reduced);
-    const direction = scale(closest, -1);
-    if (inside || dot(closest, closest) < EPS) {
-      steps.push({ simplex, closest, direction, added: null });
-      inside = true;
-      break;
-    }
-    const w = supportOf(direction);
-    // 新しい点が今の最近点より原点側に進まなければ、それ以上近づけない
-    const progress = dot(w.w, direction) - dot(closest, direction);
-    steps.push({
-      simplex,
-      closest,
-      direction,
-      added: progress < EPS ? null : w.w,
-    });
-    if (progress < 1e-5) {
-      break;
-    }
-    simplex = [...simplex, w];
-  }
-  // 最近点を、単体の頂点の元になった A と B の点の重みで表して、各形の上の最近点を得る
-  let pointA = simplex[0]?.a ?? { x: 0, y: 0 };
-  let pointB = simplex[0]?.b ?? { x: 0, y: 0 };
-  if (simplex.length === 2) {
-    const [p, q] = simplex;
-    if (p && q) {
-      const t = segmentT(p.w, q.w);
-      pointA = lerp(p.a, q.a, t);
-      pointB = lerp(p.b, q.b, t);
-    }
-  }
-  return {
-    steps,
-    inside,
-    distance: Math.sqrt(dot(closest, closest)),
-    pointA,
-    pointB,
-  };
-}
-
-/** 凸包（ミンコフスキー差の表示用）。 */
-function hull(points: V2[]) {
-  const sorted = points.toSorted((a, b) => a.x - b.x || a.y - b.y);
-  const lower: V2[] = [];
-  for (const p of sorted) {
-    while (
-      lower.length >= 2 &&
-      cross(lower.at(-2) ?? p, lower.at(-1) ?? p, p) <= 0
-    ) {
-      lower.pop();
-    }
-    lower.push(p);
-  }
-  const upper: V2[] = [];
-  for (const p of sorted.toReversed()) {
-    while (
-      upper.length >= 2 &&
-      cross(upper.at(-2) ?? p, upper.at(-1) ?? p, p) <= 0
-    ) {
-      upper.pop();
-    }
-    upper.push(p);
-  }
-  return [...lower.slice(0, -1), ...upper.slice(0, -1)];
-}
-
-const world = (p: V2, y = 0.04) => new Vector3(p.x, y, p.y);
-const panel = (p: V2, y = 0.05) =>
-  new Vector3(RIGHT + p.x * SCALE, y, p.y * SCALE);
-const closed = (points: readonly V2[]) => [
-  ...points,
-  points[0] ?? { x: 0, y: 0 },
-];
+const SIMPLEX_NAMES = ["なし", "点", "線分", "三角形"];
 
 export const demo: DemoModule = {
-  alt: "2 つの凸形状の距離や重なりを求める GJK 法のデモ。左が 2 つの形、右がそのミンコフスキー差（A のすべての点から B のすべての点を引いた形）。2 つの形が重なっているのは、ミンコフスキー差が原点を含むときで、離れているときの距離は、ミンコフスキー差から原点までの距離に等しい。GJK は、ミンコフスキー差を全部作らずに、「ある方向にいちばん遠い点（サポート点）」だけを使って、原点を囲む三角形か、原点に最も近い点を、単体（点・線分・三角形）を育てながら探す。",
+  alt: "2 つの凸形状の重なりと最短距離を求める GJK 法のデモ。片方に五角形と、四角形か円の 2 つの形を、もう片方にそのミンコフスキー差（A の点から B の点を引いた形）を描く。差が原点を含むとき 2 つの形は重なっており、離れているときは、差から原点までの距離が 2 つの形の最短距離になる。それぞれの形でいちばん遠い点を選んで差を取り、点・線分・三角形の単体を育てながら原点へ近づく手順を、1 つずつ見せる。",
   camera: {
-    position: [0.1, 11, 4.5],
-    target: [0.1, 0, 0.5],
+    position: [-0.5, 8.5, 2.7],
+    target: [-0.5, 0, 0.42],
     fov: 40,
     orbit: false,
   },
   controls: [
     {
+      type: "select",
+      key: "shape",
+      label: "形 B",
+      value: "quad",
+      options: [
+        { value: "quad", label: "四角形" },
+        { value: "circle", label: "円" },
+      ],
+    },
+    {
       type: "range",
       key: "interval",
-      label: "1 手順の時間（秒）",
-      min: 0.2,
-      max: 2,
+      label: "1 手順の時間",
+      min: 0.4,
+      max: 3,
       step: 0.1,
-      value: 0.9,
+      value: 1.3,
+      format: (value) => `${value.toFixed(1)} 秒`,
     },
     { type: "toggle", key: "auto", label: "自動で動かす", value: true },
+    { type: "button", key: "replay", label: "手順をもう一度見る" },
   ],
   legend: [
-    { color: palette.lime, label: "形 A（ドラッグで動かせる）" },
+    { color: palette.lime, label: "形 A" },
     { color: palette.sky, label: "形 B" },
     { color: palette.violet, label: "ミンコフスキー差 A − B" },
-    { color: palette.amber, label: "単体と、次に探す方向" },
-    { color: palette.coral, label: "最近点と距離" },
+    { color: palette.amber, label: "単体と、次に選ぶ点" },
+    { color: palette.coral, label: "原点に最も近い点と、その距離" },
   ],
-  hint: "緑の形の中心の球をドラッグすると動かせます",
+  hint: "緑の形の中心の球をドラッグすると、動かせます。",
   setup(context) {
     const { scene, params } = context;
+    originCross(context);
     const outlineA = polyline([], palette.lime, { width: 3 });
     const outlineB = polyline([], palette.sky, { width: 3 });
-    const diff = polyline([], palette.violet, { width: 3 });
-    const diffPoints = segments([], palette.violet, {
-      width: 1,
-      opacity: 0.25,
-    });
-    const simplexLine = polyline([], palette.amber, { width: 4 });
-    const closestLine = segments([], palette.coral, {
-      width: 3,
+    const outlineDifference = polyline([], palette.violet, { width: 3 });
+    const simplexLine = segments([], palette.amber, { width: 4 });
+    const distanceLines = segments([], palette.coral, { width: 4 });
+    const toOrigin = segments([], palette.coral, {
+      width: 2,
       dashed: true,
-      dashSize: 0.08,
-      gapSize: 0.06,
+      dashSize: 0.09,
+      gapSize: 0.07,
     });
-    const between = segments([], palette.coral, { width: 3 });
-    const direction = arrow(palette.amber, { radius: 0.025, overlay: true });
-    const origin = marker(palette.ink, 0.07);
-    origin.position.copy(panel({ x: 0, y: 0 }));
-    const added = marker(palette.amber, 0.08);
-    const closestMarker = marker(palette.coral, 0.07);
+    const arrowA = arrow(palette.amber, { radius: 0.02, overlay: true });
+    const arrowB = arrow(palette.amber, { radius: 0.02, overlay: true });
+    const nearest = marker(palette.coral, 0.085);
+    const picks = [0, 1, 2].map(() => marker(palette.amber, 0.085));
+    const corners = [0, 1, 2].map(() => marker(palette.amber, 0.065));
+    const grip = handle(palette.lime, 0.12);
+    grip.position.set(STOPS[0][0], 0.1, STOPS[0][1]);
     scene.add(
       outlineA,
       outlineB,
-      diff,
-      diffPoints,
+      outlineDifference,
       simplexLine,
-      closestLine,
-      between,
-      direction,
-      origin,
-      added,
-      closestMarker
+      distanceLines,
+      toOrigin,
+      arrowA,
+      arrowB,
+      nearest,
+      ...picks,
+      ...corners,
+      grip
     );
-    const originLabel = context.label("原点", { tone: "muted" });
-    originLabel.position.copy(panel({ x: 0, y: 0 })).setZ(0.35);
-    const leftLabel = context.label("2 つの形", { tone: "strong" });
-    leftLabel.position.set(LEFT, 0, -2.6);
-    const rightLabel = context.label("ミンコフスキー差 A − B", {
-      tone: "strong",
-    });
-    rightLabel.position.set(RIGHT, 0, -2.6);
-    scene.add(originLabel, leftLabel, rightLabel);
-    const grip = handle(palette.lime, 0.11);
-    grip.position.set(LEFT - 1.2, 0.1, 0.3);
-    scene.add(grip);
-    let dragging = 0;
+    for (const [text, x] of [
+      ["2 つの形", -3.4],
+      ["ミンコフスキー差 A − B", 2.2],
+    ] as const) {
+      const title = context.label(text, { tone: "strong" });
+      title.position.set(x, 0, -2.78);
+      scene.add(title);
+    }
+
+    const tour = poseTour(STOPS);
+    let stepAt = 0;
+    let timer = 0;
+    let dragged = false;
     context.draggable(grip, {
       normal: [0, 1, 0],
+      clamp: (position) => {
+        position.x = clamp(position.x, -4.9, -1.2);
+        position.z = clamp(position.z, -1.3, 1.3);
+      },
       onDrag: () => {
-        dragging = 3;
+        dragged = true;
+        context.setParam("auto", false);
       },
     });
 
-    let stepIndex = 0;
-    let timer = 0;
-    let signature = "";
-    let result = gjk(SHAPE_A, SHAPE_B, { x: 1, y: 0 });
-    // 自動のとき：次の位置へ動く → 止まって手順を見せる → 少し待つ、をくり返す
-    const poses = [
-      { x: LEFT - 2.3, z: 0.4 },
-      { x: LEFT - 0.4, z: 0.2 },
-      { x: LEFT + 2.7, z: -0.7 },
-      { x: LEFT + 0.7, z: 0.5 },
-      { x: LEFT + 0.3, z: -2.1 },
-    ];
-    let pose = 0;
-    let moveTime = 0;
-    let moving = true;
-    let hold = 0;
-    const from = { x: grip.position.x, z: grip.position.z };
+    const replay = () => {
+      stepAt = 0;
+      timer = 0;
+    };
+
+    /** 手順の時間を進め、最後まで見せたら次の位置へ動かす。 */
+    const advance = (dt: number, last: number) => {
+      timer += dt;
+      if (stepAt < last) {
+        if (timer > Number(params["interval"])) {
+          stepAt++;
+          timer = 0;
+        }
+      } else if (timer > HOLD && params["auto"] === true) {
+        tour.next(grip.position);
+        replay();
+      }
+    };
+
+    /** 選んだ頂点と、選ぶのに使った方向を、2 つの形の上に描く。 */
+    const drawPicks = (
+      step: ReturnType<typeof gjk>["steps"][number] | undefined,
+      visible: boolean
+    ) => {
+      const next = step?.next;
+      const shown = visible && Boolean(next);
+      arrowA.visible = shown;
+      arrowB.visible = shown;
+      for (const pick of picks) {
+        pick.visible = shown;
+      }
+      if (!step || !next || !shown) {
+        return;
+      }
+      const length = Math.hypot(step.closest.x, step.closest.y);
+      const direction = new Vector3(-step.closest.x, 0, -step.closest.y)
+        .divideScalar(length)
+        .multiplyScalar(0.62);
+      arrowA.set(grip.position.clone().setY(0.1), direction);
+      arrowB.set(onLeft(CENTER_B, 0.1), direction.clone().negate());
+      picks[0]?.position.copy(onLeft(next.a, 0.08));
+      picks[1]?.position.copy(onLeft(next.b, 0.08));
+      picks[2]?.position.copy(onRight(next.w, 0.08));
+    };
+
+    const drawSimplex = (
+      step: ReturnType<typeof gjk>["steps"][number] | undefined,
+      visible: boolean
+    ) => {
+      const points = visible
+        ? (step?.simplex ?? []).map(({ w }) => onRight(w, 0.07))
+        : [];
+      for (const [index, corner] of corners.entries()) {
+        const point = points[index];
+        corner.visible = Boolean(point);
+        if (point) {
+          corner.position.copy(point);
+        }
+      }
+      simplexLine.setPoints(
+        points.flatMap((point, index) =>
+          points.slice(index + 1).flatMap((other) => [point, other])
+        )
+      );
+    };
 
     return {
       update({ dt }) {
-        dragging = Math.max(0, dragging - dt);
-        const auto = params["auto"] === true && dragging === 0;
-        advanceMovingPose(auto, dt);
-        const polyA = SHAPE_A.map((p) => ({
-          x: p.x + grip.position.x,
-          y: p.y + grip.position.z,
-        }));
-        const polyB = SHAPE_B.map((p) => ({ x: p.x + LEFT + 0.2, y: p.y }));
-        outlineA.setPoints(closed(polyA).map((p) => world(p)));
-        outlineB.setPoints(closed(polyB).map((p) => world(p)));
-        const all: V2[] = [];
-        for (const a of polyA) {
-          for (const b of polyB) {
-            all.push(sub(a, b));
-          }
+        if (params["auto"] === true) {
+          tour.advance(dt, grip.position);
         }
-        diff.setPoints(closed(hull(all)).map((p) => panel(p)));
+        const center = { x: grip.position.x, y: grip.position.z };
+        const round = params["shape"] === "circle";
+        const pointsA = moved(PENTAGON, center);
+        const shapeA = polygonSupport(pointsA);
+        const shapeB = round
+          ? circleSupport(CENTER_B, CIRCLE_RADIUS)
+          : polygonSupport(moved(QUAD, CENTER_B));
+        const difference = differenceSupport(shapeA, shapeB);
+        outlineA.setPoints(outlineOf(shapeA).map((point) => onLeft(point)));
+        outlineB.setPoints(outlineOf(shapeB).map((point) => onLeft(point)));
+        outlineDifference.setPoints(
+          outlineOf((direction) => difference(direction).w).map((point) =>
+            onRight(point)
+          )
+        );
 
-        // 形が大きく動いたら最初から探し直す
-        const key = `${grip.position.x.toFixed(1)},${grip.position.z.toFixed(1)}`;
-        if (key !== signature) {
-          signature = key;
-          result = gjk(
-            polyA,
-            polyB,
-            sub(polyB[0] ?? { x: 0, y: 0 }, polyA[0] ?? { x: 0, y: 0 })
-          );
-          stepIndex = 0;
-          timer = 0;
+        // 最初の方向は、答えから遠い所から始まるように選ぶ
+        const result = gjk(shapeA, shapeB, { x: -0.5, y: -1 });
+        const last = result.steps.length - 1;
+        if (dragged) {
+          replay();
+          dragged = context.pointer.down;
         }
-        if (auto && moving) {
-          // 動いている間は結果だけ見せる
-          stepIndex = result.steps.length - 1;
+        const moving = tour.moving || dragged;
+        if (!moving) {
+          advance(dt, last);
         }
-        const done = stepIndex >= result.steps.length - 1;
-        startNextPose(auto, done, dt);
-        timer += dt;
-        if (
-          timer > Number(params["interval"]) &&
-          stepIndex < result.steps.length - 1
-        ) {
-          timer = 0;
-          stepIndex++;
-        }
-        const step = result.steps[Math.min(stepIndex, result.steps.length - 1)];
-        const finished = stepIndex >= result.steps.length - 1;
-        renderSimplex(step, finished);
-        between.visible = finished && !result.inside;
-        between.setPoints([
-          world(result.pointA, 0.08),
-          world(result.pointB, 0.08),
+        const step = result.steps[moving ? last : Math.min(stepAt, last)];
+        const finished = moving || stepAt >= last;
+        drawSimplex(step, !moving);
+        drawPicks(step, !finished);
+        const closest = step?.closest ?? { x: 0, y: 0 };
+        const apart = finished && !result.overlapping;
+        nearest.visible = !(finished && result.overlapping);
+        nearest.position.copy(onRight(closest, 0.09));
+        toOrigin.visible = !finished;
+        toOrigin.setPoints([
+          onRight(closest, 0.08),
+          onRight({ x: 0, y: 0 }, 0.08),
         ]);
+        distanceLines.visible = apart;
+        distanceLines.setPoints([
+          onRight(closest, 0.08),
+          onRight({ x: 0, y: 0 }, 0.08),
+          onLeft(result.witness.a, 0.08),
+          onLeft(result.witness.b, 0.08),
+        ]);
+
+        const found = result.overlapping
+          ? "重なっている"
+          : `離れている（距離 ${result.distance.toFixed(2)}）`;
+        const name = SIMPLEX_NAMES[step?.simplex.length ?? 0] ?? "なし";
         context.readout(
           "手順",
-          `${Math.min(stepIndex + 1, result.steps.length)} / ${result.steps.length}`
+          moving ? "—" : `${Math.min(stepAt, last) + 1} / ${last + 1}`
         );
-        context.readout(
-          "結果",
-          finished
-            ? result.inside
-              ? "重なっている"
-              : `離れている（距離 ${result.distance.toFixed(3)}）`
-            : "探索中"
-        );
-        context.readout("単体の頂点の数", `${step?.simplex.length ?? 0}`);
-        updateCollisionCaption(finished);
+        context.readout("単体", moving ? "—" : name);
+        context.readout("結果", finished ? found : "探している");
+        const settled: Phase = result.overlapping ? "overlapping" : "apart";
+        const phase = finished ? settled : "searching";
+        context.caption(describe(moving ? "moving" : phase, round));
+      },
+      action: replay,
+      change(key) {
+        if (key === "shape") {
+          replay();
+        }
       },
     };
-
-    function updateCollisionCaption(finished: boolean) {
-      context.caption(
-        finished
-          ? result.inside
-            ? "単体（黄色の三角形）が原点を囲んだので、ミンコフスキー差は原点を含む。つまり A と B は重なっている。"
-            : "もうどの方向にも原点へ近づけないので終わり。ミンコフスキー差の上の最近点（赤）までの距離が、2 つの形の最短距離で、左の赤い線がそれを結ぶ 2 点。"
-          : "今の単体の中で原点に最も近い点（赤）から、原点の方向（黄色の矢印）にいちばん遠いミンコフスキー差の点（サポート点）を 1 つ足し、原点に近づくのに要らない頂点を捨てる。サポート点は「A でその方向にいちばん遠い点 − B で逆向きにいちばん遠い点」なので、差の形を全部作らなくても求まる。"
-      );
-    }
-
-    function startNextPose(auto: boolean, done: boolean, dt: number) {
-      if (auto && !moving && done) {
-        hold += dt;
-        if (hold > 2.2) {
-          from.x = grip.position.x;
-          from.z = grip.position.z;
-          pose = (pose + 1) % poses.length;
-          moveTime = 0;
-          moving = true;
-        }
-      }
-    }
-
-    function advanceMovingPose(auto: boolean, dt: number) {
-      if (auto && moving) {
-        moveTime += dt;
-        const target = poses[pose] ?? { x: LEFT, z: 0 };
-        const t = Math.min(1, moveTime / 1.2);
-        const eased = t * t * (3 - 2 * t);
-        grip.position.set(
-          from.x + (target.x - from.x) * eased,
-          0.1,
-          from.z + (target.z - from.z) * eased
-        );
-        if (t >= 1) {
-          moving = false;
-          hold = 0;
-          stepIndex = 0;
-          timer = 0;
-        }
-      }
-    }
-
-    function renderSimplex(step: Step | undefined, finished: boolean) {
-      if (step) {
-        const points = step.simplex.map((v) => panel(v.w, 0.07));
-        simplexLine.setPoints(
-          step.simplex.length === 3
-            ? [...points, points[0] ?? new Vector3()]
-            : points.length === 1
-              ? [
-                  points[0] ?? new Vector3(),
-                  (points[0] ?? new Vector3())
-                    .clone()
-                    .add(new Vector3(0.001, 0, 0)),
-                ]
-              : points
-        );
-        closestMarker.position.copy(panel(step.closest, 0.09));
-        closestLine.setPoints([
-          panel({ x: 0, y: 0 }, 0.08),
-          panel(step.closest, 0.08),
-        ]);
-        closestLine.visible = !result.inside || !finished;
-        const d = step.direction;
-        const length = Math.hypot(d.x, d.y);
-        direction.visible = !finished && length > EPS;
-        if (length > EPS) {
-          direction.set(
-            panel(step.closest, 0.1),
-            new Vector3(d.x / length, 0, d.y / length).multiplyScalar(0.7)
-          );
-        }
-        added.visible = step.added !== null && !finished;
-        if (step.added) {
-          added.position.copy(panel(step.added, 0.1));
-        }
-      }
-    }
   },
 };

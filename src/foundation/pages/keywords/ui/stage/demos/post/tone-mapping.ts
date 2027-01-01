@@ -12,7 +12,7 @@ import {
   SpotLight,
 } from "three";
 import type { ToneMapping } from "three";
-import { palette } from "../../kit";
+import { clamp, palette } from "../../kit";
 import {
   fullscreenPass,
   fullscreenVertex,
@@ -22,52 +22,76 @@ import {
 import type { DemoModule } from "../../types";
 import { hudGraph } from "../../widgets";
 
+/** three.js の AgX と同じ S 字の近似式（入力は対数にした明るさ、0〜1）。 */
+const agxContrast = (x: number) =>
+  15.5 * x ** 6 -
+  40.14 * x ** 5 +
+  31.96 * x ** 4 -
+  6.868 * x ** 3 +
+  0.4298 * x ** 2 +
+  0.1191 * x -
+  0.00232;
+
+/**
+ * 切り替えるトーンマッピング。curve は、灰色（R = G = B）を入れたときの出力で、
+ * three.js のシェーダーと同じ式を使う（色を混ぜる行列は、灰色では値を変えない）。
+ */
 const operators: Record<
   string,
-  { label: string; mapping: ToneMapping; curve: (x: number) => number }
+  {
+    label: string;
+    caption: string;
+    mapping: ToneMapping;
+    curve: (x: number) => number;
+  }
 > = {
   none: {
     label: "なし（1 で切り捨て）",
+    caption:
+      "1 を超えた明るさは、どれも同じ値に切り捨てられる。照らされた柱や球の明暗が消え、白い塊になる。",
     mapping: LinearToneMapping,
-    curve: (x) => Math.min(x, 1),
+    curve: (x) => clamp(x),
   },
   reinhard: {
     label: "Reinhard",
+    caption:
+      "x / (1 + x) で圧縮する。1 には届かないので白飛びしないが、中間の明るさまで下がり、全体が眠く見える。",
     mapping: ReinhardToneMapping,
     curve: (x) => x / (1 + x),
   },
   aces: {
     label: "ACES Filmic",
+    caption:
+      "暗部を締め、明部をゆるやかに圧縮する S 字の曲線。明暗の差がはっきりし、明るい色は白へ寄る。",
     mapping: ACESFilmicToneMapping,
     curve: (x) => {
-      const v = x * 0.6;
-      return Math.min(
-        1,
-        (v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)
+      const v = x / 0.6;
+      return clamp(
+        (v * (v + 0.0245786) - 0.000090537) /
+          (v * (0.983729 * v + 0.432951) + 0.238081)
       );
     },
   },
   agx: {
     label: "AgX",
+    caption:
+      "対数にした明るさを S 字の曲線に通す。明るい色ほど彩度を落として白へ近づけるので、ネオンの色は淡くなる。",
     mapping: AgXToneMapping,
     curve: (x) => {
-      const log = Math.min(
-        1,
-        Math.max(0, (Math.log2(Math.max(x, 1e-6)) + 12.47) / 16.5)
-      );
-      return log * log * (3 - 2 * log) ** 1.2 * 0.98;
+      const log = clamp((Math.log2(Math.max(x, 1e-10)) + 12.47393) / 16.5);
+      return clamp(Math.max(0, agxContrast(log)) ** 2.2);
     },
   },
   neutral: {
     label: "Khronos PBR Neutral",
+    caption:
+      "0.8 あたりまでは元の色をほぼ保ち、それより明るい部分だけを圧縮する。物の色が変わりにくい。",
     mapping: NeutralToneMapping,
     curve: (x) => {
-      const start = 0.76;
-      if (x < start) {
-        return x;
-      }
+      const start = 0.8 - 0.04;
+      const peak = x - (x < 0.08 ? x - 6.25 * x * x : 0.04);
       const d = 1 - start;
-      return 1 - (d * d) / (x + d - start);
+      return peak < start ? peak : 1 - (d * d) / (peak + d - start);
     },
   },
 };
@@ -75,7 +99,7 @@ const operators: Record<
 export const demo: DemoModule = {
   alt: "とても明るい照明とネオンが混ざった夜の広場を、いくつかのトーンマッピングで画面の明るさに変換して比べるデモ。計算上の明るさは 1 をはるかに超えるが、画面は 0〜1 しか表示できない。そのまま切り捨てると明るい部分が真っ白に飛んで色も形も失われる。フィルム調の曲線でなめらかに圧縮すると、明るい部分の階調と色が残る。",
   camera: { position: [0, 2.2, 7.5], target: [0, 1.8, -4] },
-  studio: { background: "#07090f" },
+  studio: { background: "#07090f", floor: false },
   controls: [
     {
       type: "select",
@@ -105,7 +129,13 @@ export const demo: DemoModule = {
       hint: "表示できる最大の明るさに張り付いた画素を赤い斜線で示します。",
     },
   ],
-  legend: [{ color: palette.coral, label: "白飛び（1 に張り付いた画素）" }],
+  legend: [
+    {
+      color: palette.coral,
+      label: "白飛び（1 に張り付いた画素）",
+      when: [{ key: "clip", is: [true] }],
+    },
+  ],
   setup(context) {
     const { scene, renderer, camera, params } = context;
     const showcase = showcaseScene(context);
@@ -163,8 +193,8 @@ export const demo: DemoModule = {
     });
 
     const graph = hudGraph(context, {
-      title: "入力の明るさ（横：2⁻⁶〜2⁶、対数）→ 画面の明るさ（縦）",
-      xLabel: "明るい →",
+      title: "入力の明るさ（横、2⁻⁶〜2⁶）と出力（縦）",
+      xLabel: "明るい",
     });
     let drawn = "";
     let time = 0;
@@ -202,11 +232,7 @@ export const demo: DemoModule = {
         }
         graph.setMarker(0.5);
         context.readout("露出", `×${exposure.toFixed(2)}`);
-        context.caption(
-          key === "none"
-            ? "トーンマッピングなし：1 を超えた明るさはすべて同じ白になる。ネオンや投光器の当たった床は真っ白に飛び、色も形も分からない。"
-            : "フィルム調の曲線は、暗い部分はほぼそのまま、明るくなるほど緩やかに圧縮して 1 に近づける。明るい部分にも階調が残り、光の色も分かる。"
-        );
+        context.caption(operator?.caption ?? "");
       },
       dispose() {
         renderer.toneMapping = previousMapping;

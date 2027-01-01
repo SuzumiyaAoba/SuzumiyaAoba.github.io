@@ -9,19 +9,27 @@ import {
   PointLight,
   ShaderMaterial,
   SphereGeometry,
+  Vector3,
   Vector4,
   WireframeGeometry,
   LineSegments,
   LineBasicMaterial,
 } from "three";
-import { palette, rng, standard } from "../../kit";
+import { palette, polyline, rng, standard } from "../../kit";
 import { raymarchWorld } from "../../raymarch";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
+import { hudGraph } from "../../widgets";
 
 const BLOBS = 7;
 const LAMP_RADIUS = 0.62;
 const BOTTOM = 0.62;
 const TOP = 2.9;
+const MIN_RADIUS = 0.36;
+/**
+ * 場の差 (T − F) を歩幅に直す係数。(1 − r²/R²)³ の傾きは 1.72 / R を超えないので、
+ * いちばん小さい R での値の逆数にすると、塊 1 つなら表面を踏み越えない。
+ */
+const FIELD_STEP = MIN_RADIUS / 1.72;
 
 const fieldGlsl = /* glsl */ `
   uniform vec4 uBlobs[${BLOBS}];
@@ -52,11 +60,62 @@ type Blob = {
   radius: number;
 };
 
+type Pair = { a: Blob; b: Blob };
+
+/** 塊の温度が近づいていく値。底で温まり、上で冷える。温度で浮力が決まる。 */
+const heatGoal = (y: number, heat: number) => {
+  if (y < BOTTOM + 0.35) {
+    return 1;
+  }
+  return y > TOP - 0.45 ? 0 : heat;
+};
+
+/** 中心からの距離に対する影響の強さ。シェーダーの field と同じ式。 */
+const influenceAt = (distance: number, radius: number) =>
+  Math.max(0, 1 - (distance / radius) ** 2) ** 3;
+
+const distanceBetween = (a: Blob, b: Blob) =>
+  Math.hypot(
+    a.position[0] - b.position[0],
+    a.position[1] - b.position[1],
+    a.position[2] - b.position[2]
+  );
+
+/** いちばん近い 2 つの塊を選ぶ。僅差で入れ替わり続けないよう、今の組を少し優先する。 */
+function nearestPair(blobs: readonly Blob[], current: Pair | undefined) {
+  let best: Pair | undefined;
+  let shortest = Infinity;
+  if (current && blobs.includes(current.a) && blobs.includes(current.b)) {
+    best = current;
+    shortest = distanceBetween(current.a, current.b) * 0.85;
+  }
+  for (const [index, a] of blobs.entries()) {
+    for (const b of blobs.slice(index + 1)) {
+      const distance = distanceBetween(a, b);
+      if (distance < shortest) {
+        shortest = distance;
+        best = { a, b };
+      }
+    }
+  }
+  return best;
+}
+
+function describe(params: DemoParams) {
+  if (params["section"] === true) {
+    return "断面の色は場の合計。黄色の線（合計 = しきい値）が表面になる。2 つの塊の間で合計がしきい値を超えると橋がかかる。";
+  }
+  if (params["centers"] === true) {
+    return "青い球は、それぞれの塊の影響が届く範囲。表面は、合計がしきい値に達する、それより内側にできる。";
+  }
+  return "塊は、中心から離れるほど弱まる影響を周りに広げる。影響の合計がしきい値を超える範囲が蝋の形になる。";
+}
+
 export const demo: DemoModule = {
   alt: "溶岩ランプの中で、温められた蝋の塊が浮き上がり、冷えて沈むメタボールのデモ。各塊は周囲に影響の場を持ち、場の合計がしきい値を超える範囲を表面として描くので、近づいた塊は自然に融合し、離れるとちぎれて分かれる。",
-  camera: { position: [0, 2, 6.4], target: [0, 1.7, 0] },
-  studio: { floor: false, background: "#07090f" },
-  bloom: { strength: 0.9, radius: 0.6, threshold: 0.55 },
+  camera: { position: [0, 2.1, 5.7], target: [0, 1.75, 0] },
+  studio: { floor: false },
+  bloom: { strength: 0.6, radius: 0.6, threshold: 0.6 },
   controls: [
     {
       type: "range",
@@ -66,7 +125,7 @@ export const demo: DemoModule = {
       max: 0.8,
       step: 0.01,
       value: 0.25,
-      hint: "下げると塊が膨らんでつながりやすく、上げると痩せて離れやすくなります。",
+      hint: "下げると塊が膨らんでつながりやすく、上げると縮んで離れやすくなります。",
     },
     {
       type: "range",
@@ -100,8 +159,12 @@ export const demo: DemoModule = {
     },
   ],
   legend: [
-    { color: palette.amber, label: "場の合計 = しきい値 の等値面" },
-    { color: palette.sky, label: "影響範囲（中心から半径 R）" },
+    { color: palette.amber, label: "いちばん近い 2 つの塊を結ぶ線" },
+    {
+      color: palette.sky,
+      label: "影響の届く範囲（半径 R）",
+      when: [{ key: "centers", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
@@ -114,7 +177,7 @@ export const demo: DemoModule = {
       ],
       velocity: [0, 0, 0],
       heat: random(),
-      radius: 0.36 + random() * 0.16,
+      radius: MIN_RADIUS + random() * 0.16,
     }));
     const blobUniform = Array.from({ length: BLOBS }, () => new Vector4());
     const uniforms = {
@@ -137,14 +200,15 @@ export const demo: DemoModule = {
         float map(vec3 p) {
           float bound;
           float f = field(p, bound);
-          float d = f < 1e-4 ? max(bound, 0.02) : (uThreshold - f) * 0.3;
+          // 影響の届かない所では、影響範囲の球までの距離だけ進める
+          float d = f < 1e-4 ? max(bound, 0.02) : (uThreshold - f) * ${FIELD_STEP.toFixed(3)};
           return uCut > 0.5 ? max(d, p.z + 0.006) : d;
         }
         vec4 surface(vec3 p, vec3 n) {
           return vec4(1.0, 0.42, 0.2, 0.35);
         }
         vec3 emission(vec3 p, vec3 n) {
-          float heat = smoothstep(${TOP.toFixed(1)}, ${BOTTOM.toFixed(1)}, p.y);
+          float heat = 1.0 - smoothstep(${BOTTOM.toFixed(1)}, ${TOP.toFixed(1)}, p.y);
           return mix(vec3(0.35, 0.05, 0.02), vec3(0.95, 0.35, 0.08), heat) * 0.8;
         }
       `,
@@ -161,9 +225,9 @@ export const demo: DemoModule = {
         true
       ),
       new MeshStandardMaterial({
-        color: "#6a8bb8",
+        color: "#b9c4cc",
         transparent: true,
-        opacity: 0.16,
+        opacity: 0.12,
         roughness: 0.05,
         metalness: 0.2,
         side: DoubleSide,
@@ -171,7 +235,7 @@ export const demo: DemoModule = {
       })
     );
     glass.position.y = (TOP + BOTTOM) / 2;
-    const metal = standard("#384255", { metalness: 0.8, roughness: 0.3 });
+    const metal = standard("#55504a", { metalness: 0.8, roughness: 0.35 });
     const base = new Mesh(
       new CylinderGeometry(LAMP_RADIUS + 0.2, 0.7, 0.62, 48),
       metal
@@ -185,7 +249,8 @@ export const demo: DemoModule = {
     base.castShadow = true;
     cap.castShadow = true;
     const glow = new PointLight("#ff7a3a", 3, 5, 1.5);
-    glow.position.set(0, 0.9, 0);
+    // ガラスに光源が点で写り込まないよう、台座の中に置く
+    glow.position.set(0, 0.5, 0);
     scene.add(glass, base, cap, glow);
 
     // 場の断面（z = 0）
@@ -252,16 +317,51 @@ export const demo: DemoModule = {
       scene.add(line);
       return line;
     });
-    scene.add(centers);
+    const link = polyline([], palette.amber, { width: 2.4 });
+    link.material.depthTest = false;
+    link.renderOrder = 11;
+    scene.add(centers, link);
+    const graph = hudGraph(context, {
+      title: "いちばん近い 2 つの塊を結ぶ線の上での影響",
+      min: 0,
+      max: 1.6,
+      xLabel: "線の上の位置",
+    });
     const matrix = new Matrix4();
     let time = 0;
+    let pair: Pair | undefined;
+
+    const drawGraph = (count: number, threshold: number) => {
+      pair = nearestPair(blobs.slice(0, count), pair);
+      graph.setVisible(pair !== undefined);
+      link.visible = pair !== undefined;
+      if (!pair) {
+        return;
+      }
+      const { a, b } = pair;
+      const gap = distanceBetween(a, b);
+      const start = -a.radius;
+      const span = gap + a.radius + b.radius;
+      const first = (t: number) => influenceAt(start + t * span, a.radius);
+      const second = (t: number) =>
+        influenceAt(start + t * span - gap, b.radius);
+      graph.setSeries([
+        { fn: first, color: palette.sky, label: "塊 1", dashed: true },
+        { fn: second, color: palette.violet, label: "塊 2", dashed: true },
+        {
+          fn: (t) => first(t) + second(t),
+          color: palette.amber,
+          label: "合計",
+        },
+        { fn: () => threshold, color: palette.ink, label: "しきい値" },
+      ]);
+      link.setPoints([new Vector3(...a.position), new Vector3(...b.position)]);
+    };
 
     const step = (dt: number) => {
       for (const blob of blobs) {
         const [x, y, z] = blob.position;
-        // 底で温まり、上で冷える。温度で浮力が決まる
-        const target = y < BOTTOM + 0.35 ? 1 : y > TOP - 0.45 ? 0 : blob.heat;
-        blob.heat += (target - blob.heat) * dt * 0.8;
+        blob.heat += (heatGoal(y, blob.heat) - blob.heat) * dt * 0.8;
         const buoyancy = (blob.heat - 0.5) * 0.9;
         blob.velocity[1] += buoyancy * dt;
         blob.velocity[0] += Math.sin(time * 0.7 + blob.radius * 40) * 0.25 * dt;
@@ -317,13 +417,12 @@ export const demo: DemoModule = {
         centers.count = count;
         centers.instanceMatrix.needsUpdate = true;
         glow.intensity = 2.6 + Math.sin(time * 3) * 0.3;
+        drawGraph(count, uniforms.uThreshold.value);
+        // 塊 1 つだけのときの表面の半径。(1 − x²)³ = T を x について解いたもの
+        const lone = Math.sqrt(1 - Math.cbrt(uniforms.uThreshold.value));
         context.readout("塊の数", `${count} 個`);
-        context.readout("しきい値", uniforms.uThreshold.value.toFixed(2));
-        context.caption(
-          showSection
-            ? "断面の色は場の合計値。黄色の線（合計 = しきい値）が表面になる。近い塊どうしは場が足し合わされ、間の値がしきい値を超えると橋がかかる。"
-            : "各塊は中心から離れるほど弱まる影響を周りに広げる。場の合計がしきい値を超える範囲を表面にするので、近づくと融合し、離れるとちぎれる。"
-        );
+        context.readout("塊 1 つの表面の半径", `R の ${lone.toFixed(2)} 倍`);
+        context.caption(describe(params));
       },
       dispose() {
         influenceGeometry.dispose();

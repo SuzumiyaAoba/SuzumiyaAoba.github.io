@@ -1,23 +1,54 @@
-import {
-  BoxGeometry,
-  Color,
-  Mesh,
-  PlaneGeometry,
-  ShaderMaterial,
-  Vector3,
-} from "three";
-import { palette, standard } from "../../kit";
-import { fluidDisplayFragment, gpuFluid } from "../../fluid2d";
-import type { DemoModule } from "../../types";
+import { Color, CylinderGeometry, Mesh, Vector2, Vector3 } from "three";
+import { fixedStep, palette, standard } from "../../kit";
+import { fluidScreen, gpuFluid } from "../../fluid2d";
+import type { DemoModule, DemoParams } from "../../types";
 
-const WIDTH = 7.2;
-const HEIGHT = 4.2;
-const ASPECT = WIDTH / HEIGHT;
+const WIDTH = 7.4;
+const HEIGHT = 4.3;
+const CENTER_Y = 2.2;
+const STEP = 1 / 60;
+const NOTHING = new Color(0, 0, 0);
+/** かき混ぜる速さの上限（マス/秒）。すばやく払っても、煙が一度に消し飛ばないようにする。 */
+const MAX_STIR = 400;
+const CHIMNEYS = [
+  { x: 0.2, color: palette.coral },
+  { x: 0.5, color: palette.sky },
+  { x: 0.8, color: palette.amber },
+] as const;
+
+/** 表示ごとの説明。 */
+const VIEW_NOTES: Readonly<Record<string, string>> = {
+  velocity:
+    "矢印は、その場所の流れの向きと速さ。煙の外側でも、押しのけられた空気が回り込んで動いている。",
+  pressure:
+    "煙の先では、空気が押されて圧力が高い（赤）。渦の中心では低い（青）。この差が流れの向きを変える。",
+  curl: "赤は反時計回り、青は時計回りの渦。立ちのぼる煙の左右のふちで、逆向きの渦が生まれる。",
+};
+
+const describe = (params: DemoParams) => {
+  if (Number(params["iterations"]) === 0) {
+    return "圧力投影をしないと、流れは前の空気を押しのけない。煙は渦を巻かず、真上へ伸びるだけになる。";
+  }
+  if (Number(params["buoyancy"]) === 0) {
+    return "浮力がないと、煙は噴き出した勢いだけで進み、速さを失うとその場で丸まる。";
+  }
+  const note = VIEW_NOTES[String(params["view"])];
+  if (note !== undefined) {
+    return note;
+  }
+  return Number(params["vorticity"]) === 0
+    ? "渦度閉じ込めをしないと、細かい渦は補間でならされて消え、煙の模様がなめらかになる。"
+    : "各マスが流れの速さと煙の濃さを持つ。力を足し、流れに沿って運び、圧力で直すことをくり返す。";
+};
 
 export const demo: DemoModule = {
-  alt: "格子の上で流体を計算する安定流体法のデモ。画面の下にある 3 つの煙突から色の付いた煙が立ちのぼり、渦を巻きながら混ざり合う。各マスは速度と煙の濃さを持ち、毎ステップ、流れに沿って運び（移流）、流れが湧き出したり吸い込まれたりしないよう速度を直す（圧力投影）。画面をドラッグすると、指でかき混ぜるように流れを起こせる。",
-  camera: { position: [0, 2.2, 6.3], target: [0, 2.2, 0], orbit: false },
-  studio: { floor: false, background: "#07090d" },
+  alt: "格子の上で流体を計算する安定流体法のデモ。3 つの煙突から色の違う煙が立ちのぼり、渦を巻きながら混ざり合う。各マスは流れの速さと煙の濃さを持ち、毎ステップ、力を足し、流れに沿って運び（移流）、流れが湧き出したり吸い込まれたりしないよう速度を直す（圧力投影）。煙の中をドラッグすると、指でかき混ぜるように流れを起こせる。",
+  camera: {
+    position: [0, CENTER_Y, 6.3],
+    target: [0, CENTER_Y, 0],
+    orbit: false,
+  },
+  studio: { floor: false },
   controls: [
     {
       type: "select",
@@ -26,7 +57,7 @@ export const demo: DemoModule = {
       value: "dye",
       options: [
         { value: "dye", label: "煙" },
-        { value: "velocity", label: "速度（向きを色で）" },
+        { value: "velocity", label: "速度（矢印）" },
         { value: "pressure", label: "圧力" },
         { value: "curl", label: "渦の回転" },
       ],
@@ -39,79 +70,144 @@ export const demo: DemoModule = {
       max: 60,
       step: 1,
       value: 25,
-      hint: "0 にすると圧力投影をしないので、流れが渦を作らず、ぼやけて広がるだけになります。",
+      hint: "0 にすると、圧力投影をしません。",
     },
     {
       type: "range",
       key: "vorticity",
       label: "渦度閉じ込め",
       min: 0,
-      max: 40,
+      max: 30,
       step: 1,
-      value: 15,
+      value: 8,
     },
     {
       type: "range",
-      key: "fade",
-      label: "煙の消えやすさ",
+      key: "buoyancy",
+      label: "浮力",
       min: 0,
-      max: 2,
-      step: 0.05,
-      value: 0.9,
+      max: 300,
+      step: 10,
+      value: 140,
+      hint: "煙の濃さに比例して、上向きの力を足します。",
     },
     { type: "toggle", key: "emit", label: "煙突から煙を出す", value: true },
-    { type: "button", key: "clear", label: "消す" },
+    { type: "button", key: "clear", label: "煙を消す" },
   ],
   legend: [
-    { color: palette.coral, label: "圧力が高い・時計回り" },
-    { color: palette.sky, label: "圧力が低い・反時計回り" },
+    {
+      color: palette.coral,
+      label: "圧力が高い",
+      when: [{ key: "view", is: ["pressure"] }],
+    },
+    {
+      color: palette.coral,
+      label: "反時計回りの渦",
+      when: [{ key: "view", is: ["curl"] }],
+    },
+    {
+      color: palette.sky,
+      label: "圧力が低い",
+      when: [{ key: "view", is: ["pressure"] }],
+    },
+    {
+      color: palette.sky,
+      label: "時計回りの渦",
+      when: [{ key: "view", is: ["curl"] }],
+    },
   ],
-  hint: "画面をドラッグすると、流れをかき混ぜられます。",
+  hint: "煙の中をドラッグすると、かき混ぜられます。",
   setup(context) {
     const { scene, params, pointer } = context;
     const fluid = gpuFluid(context, {
       simWidth: 224,
-      dyeWidth: 640,
-      aspect: ASPECT,
+      dyeWidth: 896,
+      aspect: WIDTH / HEIGHT,
+      openTop: true,
     });
-    const uniforms = {
-      uDye: { value: fluid.textures.dye },
-      uVelocity: { value: fluid.textures.velocity },
-      uPressure: { value: fluid.textures.pressure },
-      uCurl: { value: fluid.textures.curl },
-      uMode: { value: 0 },
-    };
-    const material = context.track(
-      new ShaderMaterial({
-        uniforms,
-        vertexShader:
-          "varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }",
-        fragmentShader: fluidDisplayFragment,
-      })
-    );
-    const screen = new Mesh(new PlaneGeometry(WIDTH, HEIGHT), material);
-    screen.position.set(0, 2.2, 0);
-    scene.add(screen);
-    const frame = new Mesh(
-      new BoxGeometry(WIDTH + 0.2, HEIGHT + 0.2, 0.1),
-      standard("#2a2f3a", { metalness: 0.6, roughness: 0.4 })
-    );
-    frame.position.set(0, 2.2, -0.08);
-    scene.add(frame);
+    const display = fluidScreen(context, fluid, {
+      width: WIDTH,
+      height: HEIGHT,
+      position: [0, CENTER_Y, 0],
+      arrows: 34,
+      full: { speed: 110, pressure: 70, curl: 45 },
+    });
+    const bottom = CENTER_Y - HEIGHT / 2;
+    for (const { x } of CHIMNEYS) {
+      const chimney = new Mesh(
+        new CylinderGeometry(0.13, 0.17, 0.42, 32),
+        standard("#8d857a", { roughness: 0.9 })
+      );
+      chimney.position.set((x - 0.5) * WIDTH, bottom + 0.02, 0.18);
+      scene.add(chimney);
+    }
 
-    const emitters = [
-      { x: 0.2, color: new Color(1.4, 0.35, 0.15) },
-      { x: 0.5, color: new Color(0.2, 0.9, 1.3) },
-      { x: 0.8, color: new Color(1.2, 0.3, 1.1) },
-    ];
-    const last = new Vector3();
-    const current = new Vector3();
-    let dragging = false;
+    const smoke = CHIMNEYS.map(({ x, color }) => ({
+      x,
+      puff: new Color(color).multiplyScalar(0.2),
+    }));
     let time = 0;
-    const toUv = (p: Vector3) => ({
-      u: p.x / WIDTH + 0.5,
-      v: (p.y - 2.2) / HEIGHT + 0.5,
-    });
+    const advance = () => {
+      time += STEP;
+      if (params["emit"] === true) {
+        for (const [index, { x, puff }] of smoke.entries()) {
+          // 噴き出す向きをゆっくり揺らして、左右が対称になりすぎないようにする
+          const sway = Math.sin(time * 1.1 + index * 2.1) * 26;
+          fluid.splat({
+            x,
+            y: 0.075,
+            velocity: [sway, 85],
+            color: puff,
+            radius: 0.026,
+          });
+        }
+      }
+      fluid.step({
+        dt: STEP,
+        pressureIterations: Number(params["iterations"]),
+        vorticity: Number(params["vorticity"]),
+        buoyancy: Number(params["buoyancy"]),
+        velocityDissipation: 0.1,
+        dyeDissipation: 0.18,
+      });
+    };
+    const run = fixedStep(STEP, 3);
+
+    const point = new Vector3();
+    const flick = new Vector2();
+    let last: { x: number; y: number } | null = null;
+    /** ドラッグした所の流れを、指の動く速さにそろえる。 */
+    const stir = (dt: number) => {
+      const hit = pointer.down
+        ? context.pointerOnPlane(
+            { normal: [0, 0, 1], origin: [0, CENTER_Y, 0] },
+            point
+          )
+        : null;
+      const now = hit
+        ? { x: hit.x / WIDTH + 0.5, y: (hit.y - CENTER_Y) / HEIGHT + 0.5 }
+        : null;
+      if (now && last && (now.x !== last.x || now.y !== last.y)) {
+        flick
+          .set(now.x - last.x, now.y - last.y)
+          .multiply(fluid.simSize)
+          .divideScalar(dt)
+          .clampLength(0, MAX_STIR);
+        fluid.splat({
+          x: now.x,
+          y: now.y,
+          velocity: [flick.x, flick.y],
+          color: NOTHING,
+          radius: 0.05,
+        });
+      }
+      last = now;
+    };
+
+    // 開いたときに、もう立ちのぼっているところから始める
+    for (let k = 0; k < 150; k++) {
+      advance();
+    }
 
     return {
       action(key) {
@@ -120,81 +216,15 @@ export const demo: DemoModule = {
         }
       },
       update({ dt }) {
-        const views = ["dye", "velocity", "pressure", "curl"];
-        const mode = views.indexOf(String(params["view"]));
-        uniforms.uMode.value = Math.max(0, mode);
         if (dt > 0) {
-          time += dt;
-          if (params["emit"] === true) {
-            for (const [index, emitter] of emitters.entries()) {
-              // 煙突：少し揺らしながら上向きの流れと煙を足し続ける
-              const sway = Math.sin(time * 1.3 + index * 2) * 120;
-              fluid.splat(
-                emitter.x,
-                0.04,
-                sway,
-                520,
-                emitter.color.clone().multiplyScalar(dt * 3.5),
-                0.0009
-              );
-            }
-          }
-          // ドラッグ：動かした向きと速さの流れを起こす
-          const hit = pointer.down
-            ? context.pointerOnPlane(
-                { normal: [0, 0, 1], origin: [0, 2.2, 0] },
-                current
-              )
-            : null;
-          injectPointerFluid(hit);
-          const iterations = Number(params["iterations"]);
-          fluid.step({
-            dt: Math.min(dt, 1 / 30),
-            pressureIterations: iterations,
-            vorticity: Number(params["vorticity"]),
-            velocityDissipation: 0.15,
-            dyeDissipation: Number(params["fade"]),
-            project: iterations > 0,
-          });
-          if (mode === 3) {
-            fluid.computeCurl();
-          }
+          stir(dt);
+          run(dt, advance);
         }
-        uniforms.uDye.value = fluid.textures.dye;
-        uniforms.uVelocity.value = fluid.textures.velocity;
-        uniforms.uPressure.value = fluid.textures.pressure;
-        uniforms.uCurl.value = fluid.textures.curl;
-        context.readout("格子", `${fluid.simSize.x}×${fluid.simSize.y}`);
-        context.caption(
-          "各マスは速度と煙の濃さを持つ。毎ステップ、①速度と煙を流れに沿って運び（半ラグランジュ移流）、②煙突やドラッグの力を足し、③圧力を解いて、流れが湧き出したり消えたりしないよう速度を直す（圧力投影）。どんなに大きな時間刻みでも発散しないのが「安定」の名の由来。"
-        );
+        display.show(String(params["view"]));
+        context.readout("速度の格子", `${fluid.simSize.x}×${fluid.simSize.y}`);
+        context.readout("煙の格子", `${fluid.dyeSize.x}×${fluid.dyeSize.y}`);
+        context.caption(describe(params));
       },
     };
-
-    function injectPointerFluid(hit: Vector3 | null) {
-      if (hit) {
-        if (dragging) {
-          const a = toUv(last);
-          const b = toUv(current);
-          const dx = (b.u - a.u) * 6000;
-          const dy = (b.v - a.v) * 6000;
-          if (Math.hypot(dx, dy) > 1) {
-            const hue = (time * 0.15) % 1;
-            fluid.splat(
-              b.u,
-              b.v,
-              dx,
-              dy,
-              new Color().setHSL(hue, 0.9, 0.5).multiplyScalar(1.6),
-              0.0015
-            );
-          }
-        }
-        last.copy(current);
-        dragging = true;
-      } else {
-        dragging = false;
-      }
-    }
   },
 };

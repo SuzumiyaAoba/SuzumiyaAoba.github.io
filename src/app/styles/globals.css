@@ -315,17 +315,25 @@
 /*
  * キーワードの Three.js ステージ。サイトのテーマに関係なく暗い撮影台として表示する。
  * 地は夜の配色と同じ墨、文字は生成り。紺やシアンの「画面の中の宇宙」には寄せない。
+ * 説明文と凡例は、3D の被写体やラベルを隠さないよう描画面の下に置く。
  */
 @utility keyword-stage {
-  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   isolation: isolate;
   width: 100%;
-  aspect-ratio: 4 / 3;
   overflow: hidden;
   border-radius: var(--radius);
   background: #131211;
   box-shadow: 0 0 0 1px color-mix(in oklch, var(--rule-ink) 85%, transparent);
   color: #e9e5df;
+}
+
+@utility keyword-stage-view {
+  position: relative;
+  grid-area: 1 / 1;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
   @media (width >= 40rem) {
     aspect-ratio: 16 / 9;
   }
@@ -334,30 +342,88 @@
   }
 }
 
-/* ステージ上の注記（説明文・凡例・数値）。すりガラスにせず、墨の地に置く。 */
-@utility keyword-stage-hud {
-  border-radius: calc(var(--radius) - 2px);
-  border: 1px solid rgb(233 229 223 / 0.14);
-  background: rgb(19 18 17 / 0.9);
-  padding: 0.4rem 0.65rem;
+/* 描画面の下の帯。説明文・凡例・操作の案内と、再生の操作。 */
+@utility keyword-stage-notes {
+  display: grid;
+  gap: 0.75rem 2rem;
+  align-items: start;
+  border-top: 1px solid rgb(233 229 223 / 0.14);
+  padding: 0.875rem 1rem 1rem;
+  @media (width >= 64rem) {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+}
+
+/* 操作のたびに文の長さが変わっても、下の操作パネルが動かないように高さを取っておく。 */
+@utility keyword-stage-caption {
+  max-width: 52rem;
+  min-height: 4lh;
+  font-size: 0.875rem;
+  line-height: 1.7;
+  @media (width >= 40rem) {
+    min-height: 2lh;
+  }
+}
+
+/* 数値とグラフ。広い画面では描画面の下の隅に重ね、狭い画面では説明文の下に並べる。 */
+@utility keyword-stage-data {
+  display: grid;
+  gap: 0.75rem;
+  @media (width >= 48rem) {
+    display: flex;
+    z-index: 1;
+    grid-area: 1 / 1;
+    align-items: flex-end;
+    align-self: end;
+    justify-content: space-between;
+    padding: 0.75rem;
+    pointer-events: none;
+  }
+}
+
+@utility keyword-stage-readouts {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 0.125rem 0.75rem;
+  border-top: 1px solid rgb(233 229 223 / 0.14);
+  padding: 0.75rem 1rem;
   font-size: 0.75rem;
   line-height: 1.5;
-  color: #e9e5df;
+  @media (width >= 48rem) {
+    grid-template-columns: auto auto;
+    border: 1px solid rgb(233 229 223 / 0.14);
+    border-radius: calc(var(--radius) - 2px);
+    background: rgb(19 18 17 / 0.9);
+    padding: 0.4rem 0.65rem;
+  }
+}
+
+@utility keyword-stage-graphs {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0 1rem 1rem;
+  &:empty {
+    display: none;
+  }
+  @media (width >= 48rem) {
+    justify-items: end;
+    margin-left: auto;
+    padding: 0;
+  }
 }
 
 @utility keyword-stage-muted {
   color: #a39e96;
 }
 
-@utility keyword-stage-icon-button {
-  display: inline-grid;
-  place-items: center;
-  width: 2.25rem;
-  height: 2.25rem;
+@utility keyword-stage-button {
+  min-height: 2.25rem;
   border-radius: calc(var(--radius) - 2px);
-  border: 1px solid rgb(233 229 223 / 0.16);
-  background: rgb(19 18 17 / 0.9);
+  border: 1px solid rgb(233 229 223 / 0.28);
+  padding-inline: 0.75rem;
+  font-size: 0.75rem;
   color: #e9e5df;
+  white-space: nowrap;
   cursor: pointer;
   transition: background-color var(--duration-fast, 120ms);
   &:hover {
@@ -373,11 +439,13 @@
   }
 }
 
+/* 描けない間の案内。中断した描画面をブラウザが白く塗ることがあるので、地の色で覆う。 */
 @utility keyword-stage-overlay {
   position: absolute;
   inset: 0;
   display: grid;
   place-items: center;
+  background: #131211;
   padding: 1.5rem;
   text-align: center;
   font-size: 0.875rem;
@@ -1473,30 +1541,25 @@
   }
 }
 
-/* デモが HUD に追加するグラフなどの置き場所（右下、操作ボタンの上）。 */
-.keyword-stage-hud-slot {
-  position: absolute;
-  right: 0.75rem;
-  bottom: 3.5rem;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 0.5rem;
-  pointer-events: none;
-}
-
+/* デモが描画面に重ねる要素の置き場所。 */
 .keyword-stage-overlay-slot {
   position: absolute;
   inset: 0;
   pointer-events: none;
 }
 
-/* ピクチャーインピクチャーの枠（WebGL 側で右上 30% に描く映像に重ねる）。 */
+/* キーボードで操作できるデモでは、描画面そのものがフォーカスを受け取る。 */
+.keyword-stage-view canvas:focus-visible {
+  outline: 2px solid #ff6a48;
+  outline-offset: -2px;
+}
+
+/* ピクチャーインピクチャーの枠（WebGL 側で隅に描く映像に重ねる）。幅はデモ側から渡せる。 */
 .keyword-stage-inset {
   position: absolute;
   top: 12px;
   right: 12px;
-  width: 30%;
+  width: var(--inset-width, 30%);
   aspect-ratio: 16 / 9;
   border: 1px solid rgb(233 229 223 / 0.4);
   border-radius: 2px;
@@ -1505,6 +1568,12 @@
   font-family: var(--font-ui), system-ui, sans-serif;
   font-size: 0.6875rem;
   text-shadow: 0 1px 2px rgb(0 0 0 / 0.8);
+}
+
+.keyword-stage-inset[data-side="left"] {
+  right: auto;
+  left: 12px;
+  border-color: rgb(233 229 223 / 0.85);
 }
 
 .keyword-stage-graph {
@@ -1520,16 +1589,23 @@
 
 .keyword-stage-graph svg {
   display: block;
-  width: 13.5rem;
+  width: var(--graph-width, 13.5rem);
   height: auto;
   overflow: visible;
+}
+
+.keyword-stage-graph canvas {
+  display: block;
+  width: var(--graph-width, 13.5rem);
+  height: auto;
+  margin-top: 0.3rem;
 }
 
 .keyword-stage-graph-legend {
   display: flex;
   flex-wrap: wrap;
   gap: 0.15rem 0.6rem;
-  max-width: 13.5rem;
+  max-width: var(--graph-width, 13.5rem);
 }
 
 .keyword-stage-graph-key::before {
@@ -1542,9 +1618,12 @@
   background: var(--key-color);
 }
 
-@media (width < 40rem) {
-  .keyword-stage-hud-slot {
-    display: none;
+@media (width < 48rem) {
+  .keyword-stage-graph svg,
+  .keyword-stage-graph canvas,
+  .keyword-stage-graph-legend {
+    width: 100%;
+    max-width: 24rem;
   }
 }
 

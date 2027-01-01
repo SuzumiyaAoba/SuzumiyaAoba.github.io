@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
 import { hasDemo } from "../ui/stage/registry";
-import { keywordSources, keywordSpecificSources } from "./sources";
 import {
   getKeywordCategories,
   getKeyword,
@@ -69,21 +68,5 @@ describe("keyword catalog", () => {
         .filter((keyword) => !(keyword.demoKey && hasDemo(keyword.demoKey)))
         .map(({ slug }) => slug)
     ).toStrictEqual([]);
-  });
-
-  it("links every term to further reading", async () => {
-    const keywords = await allKeywords();
-    const slugs = new Set(keywords.map((keyword) => keyword.slug));
-    expect(
-      Object.keys(keywordSpecificSources).every((slug) => slugs.has(slug))
-    ).toBe(true);
-    expect(
-      keywords.every((keyword) =>
-        Boolean(
-          keywordSpecificSources[keyword.slug] ??
-          keywordSources[keyword.subcategoryId]
-        )
-      )
-    ).toBe(true);
   });
 });

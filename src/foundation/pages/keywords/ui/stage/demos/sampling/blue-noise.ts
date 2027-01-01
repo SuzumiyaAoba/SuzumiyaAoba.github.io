@@ -1,355 +1,580 @@
-import {
-  CanvasTexture,
-  Mesh,
-  MeshBasicMaterial,
-  NearestFilter,
-  PlaneGeometry,
-  SRGBColorSpace,
-} from "three";
-import { palette, rng } from "../../kit";
-import type { DemoModule } from "../../types";
-import { historyGraph } from "../../widgets";
+import { convergenceChart } from "../../charts";
+import type { Curve } from "../../charts";
+import { flatStage, pixelPicture } from "../../flat-stage";
+import { clamp, fixedStep, palette, rng } from "../../kit";
+import type { DemoContext, DemoModule } from "../../types";
+import { hudGraph, isHudOverStage } from "../../widgets";
 
-const S = 64;
-const PANEL = 4.4;
-
-const paint = (
-  panel: { canvas: HTMLCanvasElement; texture: CanvasTexture },
-  value: (x: number, y: number) => number
-) => {
-  const context2d = panel.canvas.getContext("2d");
-  if (!context2d) {
-    return;
-  }
-  const image = context2d.createImageData(128, 128);
-  for (let y = 0; y < 128; y++) {
-    for (let x = 0; x < 128; x++) {
-      const v = Math.max(0, Math.min(1, value(x, y))) * 255;
-      const o = (y * 128 + x) * 4;
-      image.data[o] = v;
-      image.data[o + 1] = v;
-      image.data[o + 2] = v;
-      image.data[o + 3] = 255;
-    }
-  }
-  context2d.putImageData(image, 0, 0);
-  panel.texture.needsUpdate = true;
-};
-
-// 左から右へ明るくなるグラデーション
-const gradient = (x: number) => x / 127;
+/** 乱数の表の 1 辺。絵の上には、これをくり返し並べて使う。 */
+const TABLE = 64;
+/** 点の周りの混み具合を測るガウス関数の広がりと、打ち切る距離（画素）。 */
+const SIGMA = 1.5;
+const REACH = 8;
+const GOLDEN = 0.618033988749895;
+const FRAMES_PER_SECOND = 30;
+const MOST_FRAMES = 64;
+const FRAME_MARKS = new Set([1, 2, 4, 8, 16, 32, 64]);
+/** 平均する正方形の 1 辺の画素数。 */
+const BLOCKS = [1, 2, 4, 8, 16];
+const SHOWN_BLOCK = 4;
 
 /**
- * ボイド・アンド・クラスター法（Ulichney 1993）の簡略版でブルーノイズの順位表を作る。
- * 点の「混み具合」をガウス関数の和で測り、一番すいている所（ボイド）に次の点を置いていく。
+ * ボイド・アンド・クラスター法で、0〜1 の値が均等に散らばる表を作る。
+ * 点の周りの混み具合をガウス関数の和で測り、すいた所から順に番号を付けていく。
  */
 function voidAndCluster(size: number, seed: number) {
-  const n = size * size;
-  const sigma = 1.6;
-  const kernel = new Float32Array(n);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const dx = Math.min(x, size - x);
-      const dy = Math.min(y, size - y);
-      kernel[y * size + x] = Math.exp(
-        -(dx * dx + dy * dy) / (2 * sigma * sigma)
-      );
-    }
-  }
-  const energy = new Float32Array(n);
-  const on = new Uint8Array(n);
-  const toggle = (index: number, sign: number) => {
-    const px = index % size;
-    const py = Math.floor(index / size);
-    for (let y = 0; y < size; y++) {
-      const ky = (y - py + size) % size;
-      for (let x = 0; x < size; x++) {
-        const kx = (x - px + size) % size;
-        energy[y * size + x] =
-          (energy[y * size + x] ?? 0) + sign * (kernel[ky * size + kx] ?? 0);
-      }
+  const total = size * size;
+  const width = REACH * 2 + 1;
+  const weights = Array.from({ length: width * width }, (_, index) => {
+    const dx = (index % width) - REACH;
+    const dy = Math.floor(index / width) - REACH;
+    return Math.exp(-(dx * dx + dy * dy) / (2 * SIGMA * SIGMA));
+  });
+  const crowd = new Float64Array(total);
+  const isOn = new Uint8Array(total);
+  const put = (index: number, sign: 1 | -1) => {
+    isOn[index] = sign === 1 ? 1 : 0;
+    const column = index % size;
+    const row = Math.floor(index / size);
+    for (const [at, weight] of weights.entries()) {
+      // 端は反対側とつながっているものとして足す
+      const x = (column + (at % width) - REACH + size) % size;
+      const y = (row + Math.floor(at / width) - REACH + size) % size;
+      crowd[y * size + x] = (crowd[y * size + x] ?? 0) + sign * weight;
     }
   };
-  const extreme = (wantOn: boolean, pickMax: boolean) => {
-    let best = -1;
-    let value = pickMax ? Number.NEGATIVE_INFINITY : Number.POSITIVE_INFINITY;
-    for (let index = 0; index < n; index++) {
-      if ((on[index] === 1) !== wantOn) {
-        continue;
-      }
-      const e = energy[index] ?? 0;
-      if (pickMax ? e > value : e < value) {
-        value = e;
+  /** 点のある所で、最も混んだ場所。 */
+  const tightest = () => {
+    let best = 0;
+    let most = Number.NEGATIVE_INFINITY;
+    for (let index = 0; index < total; index++) {
+      const value = crowd[index] ?? 0;
+      if (isOn[index] === 1 && value > most) {
+        most = value;
         best = index;
       }
     }
     return best;
   };
-  // 最初の点：でたらめに約 10% 置き、混んだ点をすいた所へ移すことを落ち着くまでくり返す
-  const random = rng(seed);
-  const initial = Math.floor(n * 0.1);
-  for (let k = 0; k < initial; k++) {
-    let index = Math.floor(random() * n);
-    while (on[index] === 1) {
-      index = Math.floor(random() * n);
+  /** 点のない所で、最もすいた場所。 */
+  const emptiest = () => {
+    let best = 0;
+    let least = Number.POSITIVE_INFINITY;
+    for (let index = 0; index < total; index++) {
+      const value = crowd[index] ?? 0;
+      if (isOn[index] === 0 && value < least) {
+        least = value;
+        best = index;
+      }
     }
-    on[index] = 1;
-    toggle(index, 1);
+    return best;
+  };
+
+  // でたらめに置いた点を、混んだ所からすいた所へ、動かなくなるまで移す
+  const random = rng(seed);
+  const first = Math.floor(total / 10);
+  let placed = 0;
+  while (placed < first) {
+    const index = Math.floor(random() * total);
+    if (isOn[index] === 0) {
+      put(index, 1);
+      placed++;
+    }
   }
-  for (let guard = 0; guard < n; guard++) {
-    const cluster = extreme(true, true);
-    on[cluster] = 0;
-    toggle(cluster, -1);
-    const hole = extreme(false, false);
-    on[hole] = 1;
-    toggle(hole, 1);
-    if (hole === cluster) {
+  for (let move = 0; move < total; move++) {
+    const from = tightest();
+    put(from, -1);
+    const to = emptiest();
+    put(to, 1);
+    if (from === to) {
       break;
     }
   }
-  const rank = new Float32Array(n);
-  const saved = Uint8Array.from(on);
-  const savedEnergy = Float32Array.from(energy);
-  // 前半：最初の点を、混んだ所から順に取り除きながら順位を付ける
-  for (let k = initial - 1; k >= 0; k--) {
-    const cluster = extreme(true, true);
-    on[cluster] = 0;
-    toggle(cluster, -1);
-    rank[cluster] = k;
+
+  const table = new Float32Array(total);
+  const start = new Uint8Array(isOn);
+  // 最初の点には、混んだ所から取り除きながら、大きい番号から付ける
+  for (let rank = first - 1; rank >= 0; rank--) {
+    const index = tightest();
+    put(index, -1);
+    table[index] = (rank + 0.5) / total;
   }
-  on.set(saved);
-  energy.set(savedEnergy);
-  // 後半：一番すいた所に点を足しながら順位を付ける
-  for (let k = initial; k < n; k++) {
-    const hole = extreme(false, false);
-    on[hole] = 1;
-    toggle(hole, 1);
-    rank[hole] = k;
+  for (const [index, on] of start.entries()) {
+    if (on === 1) {
+      put(index, 1);
+    }
   }
-  return rank.map((value) => (value + 0.5) / n);
+  // 残りには、最もすいた所へ点を足しながら、続きの番号を付ける
+  for (let rank = first; rank < total; rank++) {
+    const index = emptiest();
+    put(index, 1);
+    table[index] = (rank + 0.5) / total;
+  }
+  return table;
 }
 
-/** 2 次元の離散フーリエ変換の大きさ（低い周波数を中心に並べ替え、対数で見やすくする）。 */
-function spectrum(values: Float32Array, size: number) {
-  const re = new Float32Array(size * size);
-  const im = new Float32Array(size * size);
-  const mean = values.reduce((sum, value) => sum + value, 0) / values.length;
-  // 行ごと
-  for (let y = 0; y < size; y++) {
-    for (let k = 0; k < size; k++) {
-      let sr = 0;
-      let si = 0;
-      for (let x = 0; x < size; x++) {
-        const angle = (-2 * Math.PI * k * x) / size;
-        const v = (values[y * size + x] ?? 0) - mean;
-        sr += v * Math.cos(angle);
-        si += v * Math.sin(angle);
+/** 周波数ごとの強さ（2 次元のフーリエ変換）。平均が 1 になるように割り、低い周波数を中心に並べる。 */
+function spectrumOf(table: Float32Array) {
+  const turn = (step: number) => ((step % TABLE) * 2 * Math.PI) / TABLE;
+  const cos = Array.from({ length: TABLE }, (_, step) => Math.cos(turn(step)));
+  const sin = Array.from({ length: TABLE }, (_, step) => Math.sin(turn(step)));
+  const re = new Float64Array(TABLE * TABLE);
+  const im = new Float64Array(TABLE * TABLE);
+  for (let row = 0; row < TABLE; row++) {
+    for (let k = 0; k < TABLE; k++) {
+      for (let x = 0; x < TABLE; x++) {
+        const value = (table[row * TABLE + x] ?? 0) - 0.5;
+        const at = row * TABLE + k;
+        re[at] = (re[at] ?? 0) + value * (cos[(k * x) % TABLE] ?? 0);
+        im[at] = (im[at] ?? 0) - value * (sin[(k * x) % TABLE] ?? 0);
       }
-      re[y * size + k] = sr;
-      im[y * size + k] = si;
     }
   }
-  const out = new Float32Array(size * size);
-  // 列ごと
-  for (let k = 0; k < size; k++) {
-    for (let l = 0; l < size; l++) {
-      let sr = 0;
-      let si = 0;
-      for (let y = 0; y < size; y++) {
-        const angle = (-2 * Math.PI * l * y) / size;
-        const cr = Math.cos(angle);
-        const ci = Math.sin(angle);
-        const ar = re[y * size + k] ?? 0;
-        const ai = im[y * size + k] ?? 0;
-        sr += ar * cr - ai * ci;
-        si += ar * ci + ai * cr;
+  const power = new Float32Array(TABLE * TABLE);
+  // 0〜1 に一様な値の分散は 1/12
+  const mean = (TABLE * TABLE) / 12;
+  for (let k = 0; k < TABLE; k++) {
+    for (let l = 0; l < TABLE; l++) {
+      let real = 0;
+      let imaginary = 0;
+      for (let y = 0; y < TABLE; y++) {
+        const c = cos[(l * y) % TABLE] ?? 0;
+        const s = sin[(l * y) % TABLE] ?? 0;
+        const a = re[y * TABLE + k] ?? 0;
+        const b = im[y * TABLE + k] ?? 0;
+        real += a * c + b * s;
+        imaginary += b * c - a * s;
       }
-      const sx = (k + size / 2) % size;
-      const sy = (l + size / 2) % size;
-      out[sy * size + sx] = Math.log(1 + Math.hypot(sr, si));
+      const column = (k + TABLE / 2) % TABLE;
+      const row = (l + TABLE / 2) % TABLE;
+      power[row * TABLE + column] = (real ** 2 + imaginary ** 2) / mean;
     }
   }
-  const max = Math.max(...out);
-  return out.map((value) => value / (max || 1));
+  return power;
 }
+
+/** 中心からの距離（周波数の高さ）ごとに、強さを平均する。 */
+function radialMean(power: Float32Array) {
+  const bins = 16;
+  const sums = Array.from({ length: bins }, () => ({ sum: 0, count: 0 }));
+  for (const [index, value] of power.entries()) {
+    const dx = (index % TABLE) - TABLE / 2;
+    const dy = Math.floor(index / TABLE) - TABLE / 2;
+    const bin = sums[Math.floor((Math.hypot(dx, dy) / (TABLE / 2)) * bins)];
+    if (bin && index !== (TABLE / 2) * (TABLE + 1)) {
+      bin.sum += value;
+      bin.count++;
+    }
+  }
+  const means = sums.map(({ sum, count }) => sum / Math.max(1, count));
+  return (t: number) => {
+    const at = clamp(t * bins - 0.5, 0, bins - 1);
+    const low = Math.floor(at);
+    const a = means[low] ?? 0;
+    return a + ((means[low + 1] ?? a) - a) * (at - low);
+  };
+}
+
+/** 絵の明るさ（光の量）。u は左から右、v は上から下へ 0〜1。 */
+function brightness(u: number, v: number) {
+  const radius = 0.3;
+  const x = (u - 0.42) / radius;
+  const y = (v - 0.45) / radius;
+  const depth = 1 - x * x - y * y;
+  if (depth > 0) {
+    // 左上から照らした球
+    const light = Math.max(0, -0.5 * x - 0.62 * y + 0.6 * Math.sqrt(depth));
+    return 0.03 + 0.85 * light;
+  }
+  if (v > 0.64) {
+    const shade = Math.exp(
+      -(((u - 0.56) / 0.27) ** 2) - ((v - 0.78) / 0.07) ** 2
+    );
+    return (0.28 + 0.4 * u) * (1 - 0.9 * shade);
+  }
+  return 0.03 + 0.45 * u;
+}
+
+/** 直近の数枚だけの和。古い 1 枚を引き、新しい 1 枚を足す。 */
+function slidingSum(size: number) {
+  const frames: Uint8Array[] = [];
+  const sum = new Uint16Array(size);
+  const push = (frame: Uint8Array, most: number) => {
+    frames.push(frame);
+    for (let index = 0; index < size; index++) {
+      sum[index] = (sum[index] ?? 0) + (frame[index] ?? 0);
+    }
+    while (frames.length > most) {
+      const oldest = frames.shift();
+      for (let index = 0; index < size; index++) {
+        sum[index] = (sum[index] ?? 0) - (oldest?.[index] ?? 0);
+      }
+    }
+  };
+  return { sum, push };
+}
+
+/** block × block 画素の平均どうしを比べた、誤差の二乗平均。 */
+function blockError(
+  shown: ArrayLike<number>,
+  target: ArrayLike<number>,
+  size: number,
+  block: number
+) {
+  let squares = 0;
+  let count = 0;
+  for (let top = 0; top + block <= size; top += block) {
+    for (let left = 0; left + block <= size; left += block) {
+      let difference = 0;
+      for (let at = 0; at < block * block; at++) {
+        const index =
+          (top + Math.floor(at / block)) * size + left + (at % block);
+        difference += (shown[index] ?? 0) - (target[index] ?? 0);
+      }
+      squares += (difference / (block * block)) ** 2;
+      count++;
+    }
+  }
+  return Math.sqrt(squares / count);
+}
+
+/** 2 枚の絵の間と、周りの余白。 */
+const marginOf = (isWide: boolean) => (isWide ? 16 : 12);
+/** 絵の 1 辺の画素数。狭い画面では、1 画素を 2 × 2 の大きさにして、2 枚がちょうど並ぶ数にする。 */
+const pictureSize = ({ canvas }: DemoContext) =>
+  isHudOverStage()
+    ? 128
+    : Math.max(48, Math.floor((canvas.clientWidth - marginOf(false) * 3) / 4));
+
+const percent = (value: number) => `${(value * 100).toFixed(1)}%`;
+
+type View = "picture" | "threshold" | "spectrum" | "temporal";
+const isView = (value: unknown): value is View =>
+  value === "picture" ||
+  value === "threshold" ||
+  value === "spectrum" ||
+  value === "temporal";
+
+/** 画素ごとの値（0〜1）を、白黒の濃さで描く。 */
+const paint = (
+  panel: ReturnType<typeof pixelPicture>,
+  columns: number,
+  valueAt: (index: number) => number
+) => {
+  for (let row = 0; row < columns; row++) {
+    for (let column = 0; column < columns; column++) {
+      panel.setPixel(column, row, 255 * clamp(valueAt(row * columns + column)));
+    }
+  }
+  panel.commit();
+};
+
+/** 光の量を、画面に出す値に直す。 */
+const encode = (light: number) => light ** (1 / 2.2);
 
 export const demo: DemoModule = {
-  alt: "ふつうの乱数（白色雑音）と、ブルーノイズを並べて比べるデモ。ブルーノイズは、近い所に同じような値が固まらないよう、細かい粒がまんべんなく散らばった乱数の表で、周波数で見ると低い周波数（大きなむら）がほとんどない。グラデーションを白と黒の点だけで表す（ディザ）と、白色雑音はざらざらしたむらが目立つが、ブルーノイズは細かく均一に見える。毎フレーム値をずらして時間方向にも平均すると、ブルーノイズの方が少ないフレーム数で正しい色に近づく。",
-  camera: { position: [0, 0, 11], target: [0, 0, 0], orbit: false, fov: 40 },
-  studio: { floor: false, fog: false, background: "#1f1d1b" },
+  alt: "ふつうの乱数（白色雑音）とブルーノイズを、並べて比べるデモ。球の絵を白と黒の点だけで描くと、白色雑音ではざらざらしたむらが出て、ブルーノイズでは粒がそろい、離れて見ると濃淡がなめらかに見える。乱数の表をしきい値で切ると、ブルーノイズの点は、どの割合でも均等に散らばる。周波数で見ると、ブルーノイズの中心は暗く、大きなむらの成分がほとんどない。毎フレーム値をずらして平均すると、少ない枚数でもとの絵に近づく。",
+  camera: { position: [0, 0, 10], target: [0, 0, 0], orbit: false, fov: 40 },
+  studio: { floor: false, fog: false, shadows: false },
   controls: [
     {
       type: "select",
       key: "view",
       label: "見るもの",
-      value: "dither",
+      value: "picture",
       options: [
-        { value: "pattern", label: "乱数の表そのもの" },
-        { value: "dither", label: "グラデーションのディザ（白黒 2 値）" },
-        { value: "spectrum", label: "周波数（パワースペクトル）" },
-        { value: "temporal", label: "時間方向に平均（毎フレームずらす）" },
+        { value: "picture", label: "絵を白と黒だけで描く" },
+        { value: "threshold", label: "表をしきい値で切る" },
+        { value: "spectrum", label: "周波数ごとの強さ" },
+        { value: "temporal", label: "フレームを重ねて平均する" },
       ],
     },
     {
       type: "range",
-      key: "points",
-      label: "しきい値（点の割合）",
+      key: "threshold",
+      label: "しきい値（白い点の割合）",
       min: 0.02,
       max: 0.98,
       step: 0.01,
-      value: 0.5,
+      value: 0.1,
+      when: { key: "view", is: ["threshold"] },
     },
-    { type: "button", key: "restart", label: "時間方向の平均をやり直す" },
+    {
+      type: "range",
+      key: "frames",
+      label: "平均するフレームの数",
+      min: 0,
+      max: 6,
+      step: 1,
+      value: 3,
+      format: (value) => String(2 ** value),
+      when: { key: "view", is: ["temporal"] },
+    },
   ],
   legend: [
-    { color: palette.coral, label: "白色雑音（ふつうの乱数）の誤差" },
-    { color: palette.sky, label: "ブルーノイズの誤差" },
+    { color: palette.coral, label: "白色雑音（ふつうの乱数）" },
+    { color: palette.sky, label: "ブルーノイズ" },
   ],
   setup(context) {
     const { scene, params } = context;
+    const size = pictureSize(context);
+    const pixels = size * size;
     const random = rng(3);
-    const white = new Float32Array(S * S).map(() => random());
-    const blue = voidAndCluster(S, 7);
-    const whiteSpectrum = spectrum(white, S);
-    const blueSpectrum = spectrum(blue, S);
+    const white = new Float32Array(pixels).map(() => random());
+    const blue = voidAndCluster(TABLE, 7);
+    const blueAt = (index: number) =>
+      blue[
+        (Math.floor(index / size) % TABLE) * TABLE + ((index % size) % TABLE)
+      ] ?? 0;
+    const picture = new Float32Array(pixels).map((_, index) =>
+      brightness(
+        ((index % size) + 0.5) / size,
+        (Math.floor(index / size) + 0.5) / size
+      )
+    );
 
-    const makePanel = (x: number, name: string) => {
-      const canvas = document.createElement("canvas");
-      canvas.width = 128;
-      canvas.height = 128;
-      const texture = new CanvasTexture(canvas);
-      texture.magFilter = NearestFilter;
-      texture.minFilter = NearestFilter;
-      texture.colorSpace = SRGBColorSpace;
-      const mesh = new Mesh(
-        new PlaneGeometry(PANEL, PANEL),
-        new MeshBasicMaterial({ map: texture })
+    const left = pixelPicture(context, size);
+    const right = pixelPicture(context, size);
+    const side = pixelPicture(context, 128);
+    const leftLabel = context.label("白色雑音（ふつうの乱数）", {
+      color: palette.coral,
+      short: "白色雑音",
+    });
+    const rightLabel = context.label("ブルーノイズ", { color: palette.sky });
+    const sideLabel = context.label("", { tone: "muted", short: "" });
+    scene.add(
+      left.mesh,
+      right.mesh,
+      side.mesh,
+      leftLabel,
+      rightLabel,
+      sideLabel
+    );
+    flatStage(context, ({ width, height, isWide, at, put, crisp }) => {
+      const gap = marginOf(isWide);
+      const text = isWide ? 28 : 24;
+      const large = crisp(
+        isWide ? 384 : Math.min((width - gap * 3) / 2, height - gap - text),
+        size
       );
-      mesh.position.set(x, 0.35, 0);
-      scene.add(mesh);
-      const label = context.label(name, { tone: "strong" });
-      label.position.set(x, 0.35 - PANEL / 2 - 0.4, 0);
-      scene.add(label);
-      return { canvas, texture };
-    };
-    const left = makePanel(-PANEL / 2 - 0.35, "白色雑音（ふつうの乱数）");
-    const right = makePanel(PANEL / 2 + 0.35, "ブルーノイズ");
-    const graph = historyGraph(context, {
-      title: "平均した色の誤差（フレームごと）",
-      min: 0,
-      max: 0.35,
-      length: 120,
-      series: [{ color: palette.coral }, { color: palette.sky }],
+      const top = isWide ? gap : Math.round((height - large - text) / 2);
+      const from = isWide ? gap : Math.round((width - large * 2 - gap) / 2);
+      put(left.mesh, { left: from, top, width: large });
+      put(right.mesh, { left: from + large + gap, top, width: large });
+      const under = top + large + text * 0.6;
+      leftLabel.position.copy(at(from + large / 2, under));
+      rightLabel.position.copy(at(from + large * 1.5 + gap, under));
+      // 右の空きに、もとの絵や表を小さく置く。狭い画面では場所がないので出さない
+      const rest = width - from - large * 2 - gap * 3;
+      const small = crisp(rest, 128);
+      side.mesh.visible = isWide && small <= rest;
+      sideLabel.visible = side.mesh.visible;
+      put(side.mesh, { left: width - gap - small, top, width: small });
+      sideLabel.position.copy(
+        at(width - gap - small / 2, top + small + text * 0.6)
+      );
     });
 
-    const accumulate = {
-      white: new Float32Array(128 * 128),
-      blue: new Float32Array(128 * 128),
-      frames: 0,
-    };
-    const noiseAt = (table: Float32Array, x: number, y: number) =>
-      table[(y % S) * S + (x % S)] ?? 0;
+    const blockChart = convergenceChart(context, {
+      title: "近くの画素を平均した後の誤差",
+      xMax: 256,
+      yMin: 0.001,
+      yMax: 0.6,
+    });
+    const frameChart = convergenceChart(context, {
+      title: "平均した枚数と、残る誤差",
+      xMax: MOST_FRAMES,
+      yMin: 0.008,
+      yMax: 0.6,
+    });
+    const spectrumChart = hudGraph(context, {
+      title: "周波数ごとの強さ（平均が 1）",
+      max: 2,
+      xStart: "大きなむら",
+      xLabel: "細かい粒",
+    });
 
-    let signature = "";
-    const phi = 0.61803398875;
-    const random2 = rng(11);
-    return {
-      action(key) {
-        if (key === "restart") {
-          accumulate.white.fill(0);
-          accumulate.blue.fill(0);
-          accumulate.frames = 0;
-          graph.clear();
-        }
-      },
-      update() {
-        const view = String(params["view"]);
-        const threshold = Number(params["points"]);
-        const key = `${view}|${threshold}`;
-        if (view === "temporal") {
-          // 毎フレーム、しきい値の表をずらして 2 値化し、結果を平均していく
-          const frame = accumulate.frames;
-          let errorWhite = 0;
-          let errorBlue = 0;
-          renderNoiseComparison(frame);
-          accumulate.frames++;
-          const { frames } = accumulate;
-          for (let index = 0; index < 128 * 128; index++) {
-            const g = gradient(index % 128);
-            errorWhite += ((accumulate.white[index] ?? 0) / frames - g) ** 2;
-            errorBlue += ((accumulate.blue[index] ?? 0) / frames - g) ** 2;
-          }
-          errorWhite = Math.sqrt(errorWhite / (128 * 128));
-          errorBlue = Math.sqrt(errorBlue / (128 * 128));
-          if (frames <= 120) {
-            graph.push([errorWhite, errorBlue]);
-          }
-          paint(left, (x, y) => (accumulate.white[y * 128 + x] ?? 0) / frames);
-          paint(right, (x, y) => (accumulate.blue[y * 128 + x] ?? 0) / frames);
-          graph.setVisible(true);
-          context.readout("平均したフレーム数", `${frames}`);
-          context.readout(
-            "誤差（白色雑音 / ブルーノイズ）",
-            `${errorWhite.toFixed(3)} / ${errorBlue.toFixed(3)}`
-          );
-          context.caption(
-            "毎フレーム、白色雑音は新しい乱数で、ブルーノイズは表の値を黄金比ずつずらして 2 値化し、結果を平均する（TAA などの時間方向の積み重ね）。ブルーノイズは空間でも時間でも偏りが少ないので、少ないフレーム数で正しいグラデーションに近づく。"
-          );
-          signature = "";
-          return;
-        }
-        graph.setVisible(false);
-        context.readout("平均したフレーム数", "");
-        context.readout("誤差（白色雑音 / ブルーノイズ）", "");
-        if (key === signature) {
-          return;
-        }
-        signature = key;
-        accumulate.white.fill(0);
-        accumulate.blue.fill(0);
-        accumulate.frames = 0;
-        graph.clear();
-        if (view === "pattern") {
-          paint(left, (x, y) => (noiseAt(white, x, y) < threshold ? 1 : 0));
-          paint(right, (x, y) => (noiseAt(blue, x, y) < threshold ? 1 : 0));
-          context.caption(
-            "値が「しきい値」より小さい所を白くした。白色雑音は、点が固まった所とすき間が混ざる。ブルーノイズは、点がほぼ同じ間隔で散らばり、どの割合で切っても均一になる。"
-          );
-        } else if (view === "spectrum") {
-          paint(
-            left,
-            (x, y) =>
-              whiteSpectrum[Math.floor(y / 2) * S + Math.floor(x / 2)] ?? 0
-          );
-          paint(
-            right,
-            (x, y) =>
-              blueSpectrum[Math.floor(y / 2) * S + Math.floor(x / 2)] ?? 0
-          );
-          context.caption(
-            "中心が低い周波数（大きなむら）、外側が高い周波数（細かい粒）。白色雑音はどの周波数も同じくらい含む。ブルーノイズは中心が暗い（低い周波数がない）ので、大きなむらとして目につく成分がない。"
-          );
-        } else {
-          paint(left, (x, y) => (gradient(x) > noiseAt(white, x, y) ? 1 : 0));
-          paint(right, (x, y) => (gradient(x) > noiseAt(blue, x, y) ? 1 : 0));
-          context.caption(
-            "左から右へ明るくなるグラデーションを、白と黒の点だけで表した（各画素で乱数の表の値と比べる）。白色雑音は、ざらざらした大きなむらが見える。ブルーノイズは粒が細かく均一なので、少し離れると滑らかなグラデーションに見える。"
-          );
-        }
-      },
+    /** しきい値の表と比べて、白と黒の 2 つの値にする。 */
+    const compare = (
+      target: ArrayLike<number>,
+      noiseAt: (index: number) => number
+    ) => {
+      const result = new Uint8Array(pixels);
+      for (let index = 0; index < pixels; index++) {
+        result[index] = (target[index] ?? 0) > noiseAt(index) ? 1 : 0;
+      }
+      return result;
+    };
+    const whiteFrame = () => compare(picture, random);
+    const blueFrame = (frame: number) =>
+      compare(picture, (index) => (blueAt(index) + frame * GOLDEN) % 1);
+
+    const showTwoTone = (target: ArrayLike<number>) => {
+      const results = [
+        compare(target, (index) => white[index] ?? 0),
+        compare(target, blueAt),
+      ] as const;
+      paint(left, size, (index) => results[0][index] ?? 0);
+      paint(right, size, (index) => results[1][index] ?? 0);
+      const curves = results.map((result, index): Curve => ({
+        color: index === 0 ? palette.coral : palette.sky,
+        points: BLOCKS.map((block) => [
+          block * block,
+          blockError(result, target, size, block),
+        ]),
+      }));
+      blockChart.draw(curves, SHOWN_BLOCK * SHOWN_BLOCK);
+      context.readout(
+        `${SHOWN_BLOCK} × ${SHOWN_BLOCK} 画素の平均の誤差（左 / 右）`,
+        curves
+          .map((curve) =>
+            percent(blockChart.valueAt(curve, SHOWN_BLOCK * SHOWN_BLOCK))
+          )
+          .join(" / ")
+      );
     };
 
-    function renderNoiseComparison(frame: number) {
-      for (let y = 0; y < 128; y++) {
-        for (let x = 0; x < 128; x++) {
-          const index = y * 128 + x;
-          const g = gradient(x);
-          const w = g > random2() ? 1 : 0;
-          const b = g > (noiseAt(blue, x, y) + frame * phi) % 1 ? 1 : 0;
-          accumulate.white[index] = (accumulate.white[index] ?? 0) + w;
-          accumulate.blue[index] = (accumulate.blue[index] ?? 0) + b;
+    const showSpectrum = () => {
+      // 左の表も、同じ大きさの 64 × 64 を切り出して比べる
+      const cut = new Float32Array(TABLE * TABLE).map(
+        (_, index) =>
+          white[Math.floor(index / TABLE) * size + (index % TABLE)] ?? 0
+      );
+      const powers = [spectrumOf(cut), spectrumOf(blue)] as const;
+      for (const [index, panel] of [left, right].entries()) {
+        const power = powers[index];
+        paint(panel, size, (at) => {
+          const column = Math.floor(((at % size) / size) * TABLE);
+          const row = Math.floor((Math.floor(at / size) / size) * TABLE);
+          return Math.sqrt(power?.[row * TABLE + column] ?? 0) / 2;
+        });
+      }
+      spectrumChart.setSeries([
+        { fn: radialMean(powers[0]), color: palette.coral },
+        { fn: radialMean(powers[1]), color: palette.sky },
+      ]);
+    };
+
+    /** 重ねた枚数ごとの誤差。画面に出す計算とは別に、先に 64 枚を重ねて求める。 */
+    const measureFrames = () => {
+      const sums = [slidingSum(pixels), slidingSum(pixels)] as const;
+      const points: [number, number][][] = [[], []];
+      for (let frame = 1; frame <= MOST_FRAMES; frame++) {
+        sums[0].push(whiteFrame(), MOST_FRAMES);
+        sums[1].push(blueFrame(frame), MOST_FRAMES);
+        if (FRAME_MARKS.has(frame)) {
+          for (const [index, { sum }] of sums.entries()) {
+            const mean = Array.from(sum, (value) => value / frame);
+            points[index]?.push([frame, blockError(mean, picture, size, 1)]);
+          }
         }
       }
-    }
+      return points.map((own, index): Curve => ({
+        color: index === 0 ? palette.coral : palette.sky,
+        points: own,
+      }));
+    };
+    let frameCurves: Curve[] | null = null;
+
+    let settings = "";
+    let history = [slidingSum(pixels), slidingSum(pixels)] as const;
+    let frame = 0;
+    let tick = fixedStep(1 / FRAMES_PER_SECOND, 2);
+
+    const addFrame = (most: number) => {
+      frame++;
+      history[0].push(whiteFrame(), most);
+      history[1].push(blueFrame(frame), most);
+    };
+    const showAverage = (most: number) => {
+      const [whiteSum, blueSum] = history;
+      paint(left, size, (at) => encode((whiteSum.sum[at] ?? 0) / most));
+      paint(right, size, (at) => encode((blueSum.sum[at] ?? 0) / most));
+    };
+    const beginTemporal = (most: number) => {
+      frameCurves ??= measureFrames();
+      history = [slidingSum(pixels), slidingSum(pixels)] as const;
+      tick = fixedStep(1 / FRAMES_PER_SECOND, 2);
+      for (let added = 0; added < most; added++) {
+        addFrame(most);
+      }
+      showAverage(most);
+      frameChart.draw(frameCurves, most);
+      context.readout(
+        "残る誤差（左 / 右）",
+        frameCurves
+          .map((curve) => percent(frameChart.valueAt(curve, most)))
+          .join(" / ")
+      );
+    };
+
+    const showSide = (isTable: boolean) => {
+      paint(side, 128, (index) => {
+        const column = index % 128;
+        const row = Math.floor(index / 128);
+        return isTable
+          ? (blue[Math.floor(row / 2) * TABLE + Math.floor(column / 2)] ?? 0)
+          : encode(brightness((column + 0.5) / 128, (row + 0.5) / 128));
+      });
+      sideLabel.setText(isTable ? "ブルーノイズの表" : "もとの絵", "");
+    };
+
+    const begin = (view: View, most: number) => {
+      const isTwoTone = view === "picture" || view === "threshold";
+      blockChart.setVisible(isTwoTone);
+      frameChart.setVisible(view === "temporal");
+      spectrumChart.setVisible(view === "spectrum");
+      context.readout(
+        `${SHOWN_BLOCK} × ${SHOWN_BLOCK} 画素の平均の誤差（左 / 右）`,
+        ""
+      );
+      context.readout("残る誤差（左 / 右）", "");
+      showSide(view === "threshold" || view === "spectrum");
+      if (view === "picture") {
+        showTwoTone(picture);
+      } else if (view === "threshold") {
+        showTwoTone(new Float32Array(pixels).fill(Number(params["threshold"])));
+      } else if (view === "spectrum") {
+        showSpectrum();
+      } else {
+        beginTemporal(most);
+      }
+    };
+
+    const captions: Record<View, (most: number) => string> = {
+      picture: () =>
+        "濃淡を、白い点の密度で表した。白色雑音はざらつき、ブルーノイズは粒がそろって見える。",
+      threshold: () =>
+        "値がしきい値より小さい画素を白くした。ブルーノイズの点は、どの割合で切っても均等に散らばる。",
+      spectrum: () =>
+        "中心が大きなむら、外側が細かい粒の強さ。ブルーノイズは中心が暗く、大きなむらを含まない。",
+      temporal: (most) =>
+        most === 1
+          ? "平均せずに、毎フレーム違う乱数で描いた。このままでは、どちらもちらつく。"
+          : `毎フレーム乱数を変え、直近の ${most} 枚を平均した。ブルーノイズの表は、黄金比ずつずらして使う。`,
+    };
+
+    return {
+      update({ dt }) {
+        const { view } = params;
+        if (!isView(view)) {
+          return;
+        }
+        const most = 2 ** Number(params["frames"]);
+        const now = [view, params["threshold"], most].join("|");
+        if (now !== settings) {
+          settings = now;
+          begin(view, most);
+        }
+        if (view === "temporal") {
+          const before = frame;
+          tick(dt, () => addFrame(most));
+          if (frame !== before) {
+            showAverage(most);
+          }
+        }
+        context.caption(captions[view](most));
+      },
+    };
   },
 };

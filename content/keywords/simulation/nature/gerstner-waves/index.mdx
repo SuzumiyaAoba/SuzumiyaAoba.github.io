@@ -4,70 +4,104 @@ related:
   - nature/buoyancy
   - nature/whitewater
   - materials/vertex-displacement
+sources:
+  - title: "GPU Gems, Chapter 1: Effective Water Simulation from Physical Models"
+    by: "Mark Finch (2004)"
+    url: "https://developer.nvidia.com/gpugems/gpugems/part-i-natural-effects/chapter-1-effective-water-simulation-physical-models"
 ---
 
 ## ひとことで
 
-水面の頂点を**上下だけでなく前後にも円を描くように動かして**、波頭の尖った海の波を作る方法です。正弦波で上下に揺らすだけだと山も谷も同じ丸い形になりますが、ゲルストナー波では水の粒が山で前へ寄り集まり、谷で離れるので、本物の海のように山は鋭く、谷は平らになります。
+水面の点を**上下だけでなく前後にも動かして輪を描かせ**、山の尖った海の波を作る方法です。上下に揺らすだけの正弦波では、山も谷も同じ丸い形になります。ゲルストナー波では、点が山で寄り集まり、谷で離れるので、山は鋭く、谷は平らになります。
+
+## デモで試すこと
+
+1. 「波の動かし方」を「正弦波（上下だけ）」に切り替えると、切り口の縦の線は等間隔のまま上下し、山も谷も同じ丸い形になります。「ゲルストナー波（円運動）」に戻すと、縦の線が山で寄り集まり、谷で離れます。
+2. 切り口の水の粒は、波が通るたびに輪を描き、波と一緒に遠くへ運ばれることはありません。深い所の粒ほど輪が小さく、水面の動きが底のほうまでは届かないことも分かります。
+3. 「横の動き Q」を 0 にすると正弦波と同じ形になり、上げるほど波頭が鋭くなります。上限を超える値にすると、実際に使う Q は、水面が裏返る手前で止まります。
+4. 「重ねる波の数」を 1 にすると規則正しい波になり、増やすほど不規則な海面になります。本数を増やすと、Q の上限は下がります。デモでは、水面が裏返る値の 97% を上限にしていて、3 本で 1.07、8 本で 0.59 です。
 
 ## ゲームでの使いどころ
 
-- **海や湖の水面**：船が進む海原、港、ビーチ。[頂点変位](/keywords/graphics/materials/vertex-displacement/)だけで作れるので、多くのゲームで海の基本形として使われます。
-- **CPU と GPU で同じ波を計算できる**：波の式が単純なので、描画用の頂点シェーダーと、船を浮かべる[浮力](/keywords/simulation/nature/buoyancy/)の計算で同じ高さを求められます。見た目と物理がずれません。
-- **波頭の泡**：水面がどれだけ縮んだか（ヤコビアン）も式から求まるので、尖った波頭だけを白く泡立たせられます（[ホワイトウォーター](/keywords/simulation/nature/whitewater/)）。
-- **遠景とのつなぎ**：近くはゲルストナー波、遠くは法線マップだけ、という使い分けがよく行われます。
+- **海や湖の水面**：船で進む海、港、砂浜。数本の波なら[頂点変位](/keywords/graphics/materials/vertex-displacement/)だけで作れる。
+- **CPU と GPU で同じ波を計算する**：式が短いので、描画用の頂点シェーダーと、船を浮かべる[浮力](/keywords/simulation/nature/buoyancy/)の計算で、同じ水面を使える。見た目と物理がずれない。
+- **狙った形の波**：波の長さ・向き・高さを 1 本ずつ決められる。大きなうねりが決まった向きから来る場面では、風から波を決める [FFT 海洋](/keywords/simulation/nature/fft-ocean/)より扱いやすい。
+- **波頭の泡**：水面がどれだけ縮んだかも式から求まるので、縮んだ波頭だけを白く泡立たせられる（[ホワイトウォーター](/keywords/simulation/nature/whitewater/)）。
 
 ## しくみ
 
-水面上の元の位置 $\mathbf{x}_0 = (x, z)$ にある点を、次の位置へ動かします。
+水面のもとの位置 $\mathbf{x}_0 = (x, z)$ にある点を、次の位置へ動かします。$y$ は水面の高さです。
 
 $$
-\mathbf{x} = \mathbf{x}_0 + \sum_i Q_i A_i \mathbf{d}_i \cos\theta_i, \qquad y = \sum_i A_i \sin\theta_i, \qquad \theta_i = k_i\, \mathbf{d}_i \cdot \mathbf{x}_0 - \omega_i t + \varphi_i
+\mathbf{x} = \mathbf{x}_0 + Q\sum_i A_i\, \mathbf{d}_i \cos\theta_i, \qquad y = \sum_i A_i \sin\theta_i, \qquad \theta_i = k_i\, \mathbf{d}_i \cdot \mathbf{x}_0 - \omega_i t + \varphi_i
 $$
 
-- $A_i$ は振幅、$\mathbf{d}_i$ は進む向き、$k_i = 2\pi / \lambda_i$ は波数（波長 $\lambda_i$ の逆数）、$\varphi_i$ はばらばらの初期位相です。
-- $\omega_i = \sqrt{g k_i}$（深い海の分散関係）とすると、**長い波ほど速く進む**という本物の海の性質が再現されます。
-- 水平方向の項 $Q_i A_i \mathbf{d}_i \cos\theta_i$ があるので、各点は縦の円（$Q=1$ で真円）を描きます。山（$\sin\theta = 1$）では $\cos\theta = 0$ 付近で点が前へ寄り、尖ります。
+- $A_i$ は振幅、$\mathbf{d}_i$ は波の進む向き、$k_i = 2\pi / \lambda_i$ は波数（$\lambda_i$ は波の長さ）、$\varphi_i$ は波ごとにずらす位相です。
+- $Q$ は、横に動く幅が縦に動く幅の何倍かを表します。1 なら、各点は円を描きます。
+- $\cos\theta$ の項によって、山の手前にある点は前へ、山を過ぎた所にある点は後ろへずれます。どちらも山へ近づくので、山が尖ります。谷では、逆に点が離れます。
+- $\omega_i = \sqrt{g k_i}$ とすると、深い海の波と同じように、**長い波ほど速く進みます**。波の進む速さは $\sqrt{g / k_i}$ なので、長さが 4 倍の波は 2 倍の速さで進みます。
 
-波の向きや長さを少しずつ変えて 4〜12 本ほど重ねると、規則的すぎない海面になります。多くの場合、風向きの周りに向きを散らし、波長の短い波ほど振幅を小さくします。
+### 水面が裏返らない条件
 
-**尖り $Q$ の上限**に注意します。$\sum_i Q_i k_i A_i > 1$ になると、隣の点を追い越して水面が裏返り、輪（ループ）ができてしまいます。そこで、各波の $Q_i$ を「全体の尖り ÷（$k_i A_i \times$ 波の本数）」とし、合計が 1 を超えないようにします。
+隣り合う点の間隔は、山でもとの $1 - Q\sum_i k_i A_i$ 倍まで縮みます。これが 0 を下回ると、点の並びが入れ替わり、波頭に輪ができて水面が裏返ります。
+
+$$
+Q \sum_i k_i A_i \le 1
+$$
+
+すべての波に同じ $Q$ を使うなら、上限は $1 / \sum_i k_i A_i$ です。波を高くしても、本数を増やしても、上限は下がります。
+
+GPU Gems の解説（Mark Finch）では、尖り具合 $S$ を 0〜1 で決めて、波ごとに $Q_i = S / (k_i A_i N)$ と割り振っています（$N$ は波の本数）。$S$ が 1 以下なら裏返りません。なだらかな波ほど $Q_i$ が大きくなるので、点の描く輪は横長になります。
+
+### 深い所の動き
+
+深さ $d$ の点が描く輪の半径は、水面の $e^{-kd}$ 倍です。波の長さの半分の深さまで潜ると、約 4% しか動きません。
 
 ## 実装のポイント
 
 ```glsl
-vec3 gerstner(vec2 p, float t, out vec3 normal) {
-  vec3 offset = vec3(0.0);
-  vec3 n = vec3(0.0, 1.0, 0.0);
+struct Wave { vec2 dir; float k; float amplitude; float phase; };
+
+vec3 gerstner(vec2 p, float t, float q, out vec3 normal) {
+  vec3 point = vec3(p.x, 0.0, p.y);
+  vec3 alongX = vec3(1.0, 0.0, 0.0); // 位置を x で微分した値
+  vec3 alongZ = vec3(0.0, 0.0, 1.0); // 位置を z で微分した値
   for (int i = 0; i < WAVE_COUNT; i++) {
-    float k = waves[i].k, a = waves[i].amplitude;
-    vec2 d = waves[i].dir;
-    float theta = k * dot(d, p) - sqrt(9.81 * k) * t + waves[i].phase;
-    float q = steepness / (k * a * float(WAVE_COUNT));
-    offset.xz += q * a * d * cos(theta);
-    offset.y  += a * sin(theta);
-    // 法線も解析的に求まる（偏微分の和）
-    n.xz -= d * k * a * cos(theta);
-    n.y  -= q * k * a * sin(theta);
+    Wave w = waves[i];
+    float theta = w.k * dot(w.dir, p) - sqrt(9.81 * w.k) * t + w.phase;
+    float s = w.amplitude * sin(theta);
+    float c = w.amplitude * cos(theta);
+    point += vec3(q * w.dir.x * c, s, q * w.dir.y * c);
+    vec3 slope = w.k * vec3(-q * w.dir.x * s, c, -q * w.dir.y * s);
+    alongX += w.dir.x * slope;
+    alongZ += w.dir.y * slope;
   }
-  normal = normalize(n);
-  return vec3(p.x, 0.0, p.y) + offset;
+  normal = normalize(cross(alongZ, alongX));
+  return point;
 }
 ```
 
-- **法線は解析的に**：式を微分すれば法線が求まるので、周りの頂点から差分で計算する必要はありません。細かい波は頂点を増やさず、法線にだけ足す（または法線マップを重ねる）とコストを抑えられます。
-- **ある地点の水面の高さ**：点は水平にも動くので、$(x, z)$ の真上の高さは式にそのまま代入しても求まりません。「代入 → ずれた分だけ戻す」を数回くり返して、元の位置を逆算します（浮力の計算で必要になります）。
-- **タイル状の繰り返しを隠す**：本数が少ないと周期が目立ちます。互いに割り切れない波長を選び、遠くは霧や[空気遠近法](/keywords/graphics/volume/aerial-perspective/)でぼかします。
+- **法線は式から求める**：2 方向の微分を波ごとに足し、最後に外積を取ります。周りの頂点との差を取る必要はありません。
+- **細かい波は法線だけに足す**：頂点の間隔より短い波は形にできないので、法線や法線マップに足します。GPU Gems の例では、形に 4 本、法線マップに約 15 本を使っています。
+- **ある地点の水面の高さ**：点は横にも動くので、$(x, z)$ をそのまま式に入れても、その真上の高さにはなりません。式に入れて、ずれた分だけ戻す計算を数回くり返し、もとの位置を探します。
+
+```ts
+// gerstner は、上の式を CPU で計算し、動いた後の位置を返す関数
+function heightAt(x: number, z: number, time: number) {
+  let restX = x;
+  let restZ = z;
+  for (let i = 0; i < 3; i++) {
+    const point = gerstner(restX, restZ, time);
+    restX -= point.x - x;
+    restZ -= point.z - z;
+  }
+  return gerstner(restX, restZ, time).y;
+}
+```
 
 ## つまずきやすい点
 
-- **尖らせすぎて水面が裏返る**：尖りを上げすぎると、波頭で三角形が裏返ってちらつきます。上に書いた $Q$ の正規化を入れます。
-- **頂点が足りない**：波長より頂点の間隔が粗いと、波がカクカクに折れて見えます。カメラの近くほど細かい格子（[LOD](/keywords/implementation/performance/level-of-detail/)）にします。
-- **法線を変位前の位置で使う**：シェーダーで法線を計算し忘れると、形は波打っているのに陰影が平らなままになります。
-
-## デモで試すこと
-
-1. 「波の動かし方」を「正弦波（上下だけ）」に切り替えると、山も谷も同じ丸い形になります。「ゲルストナー波（円運動）」に戻すと、山が尖り谷が広がります。
-2. 光る点の列は、最初は一直線に並んだ水の粒です。波が通るたびに縦の円を描いて元に戻る様子と、山の所で点が詰まる様子を見てください。
-3. 「尖り具合 Q」を 0 にすると正弦波と同じになり、1 に近づけるほど波頭が鋭くなります。
-4. 「重ねる波の数」を 1 にすると、規則正しい 1 本の波になります。本数を増やすほど自然な海に近づきます。
+- **尖らせすぎて水面が裏返る**：波頭の三角形が裏返り、ちらつきます。波の高さや本数を変えるたびに、$Q$ の上限も計算し直します。
+- **頂点が足りない**：波の長さに対して頂点の間隔が粗いと、尖った山が欠け、波が折れ線のように見えます。カメラの近くほど格子を細かくします（[LOD](/keywords/implementation/performance/level-of-detail/)）。
+- **法線を更新していない**：頂点だけを動かして法線を上向きのままにすると、形は波打っているのに陰影が変わりません。
+- **くり返しが目立つ**：波の本数が少なく、長さが 2 倍、3 倍とそろっていると、同じ形がすぐに現れます。長さを簡単な比にせず、向きも少しずつ変えます。

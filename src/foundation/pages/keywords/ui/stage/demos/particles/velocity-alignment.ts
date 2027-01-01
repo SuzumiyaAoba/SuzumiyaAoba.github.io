@@ -13,6 +13,8 @@ import type { DemoModule } from "../../types";
 const COUNT = 520;
 const HEIGHT = 5;
 const FORWARD = new Vector3(0, 0, 1);
+/** 木片の色。 */
+const STICK_COLORS = ["#caa472", "#8c6a45", "#6f8a4d", "#a58e6d"] as const;
 
 export const demo: DemoModule = {
   alt: "竜巻に巻き上げられる木片のデモ。木片の長軸を進む向きに合わせると、渦に沿って流れる筋が見え、風の速さと向きが伝わる。ランダムな向きのままだと、同じ速さで動いていても散らかった破片にしか見えない。",
@@ -80,15 +82,7 @@ export const demo: DemoModule = {
     );
     const tint = new Color();
     for (let index = 0; index < COUNT; index++) {
-      tint.set(
-        index % 4 === 0
-          ? "#caa472"
-          : index % 4 === 1
-            ? "#8c6a45"
-            : index % 4 === 2
-              ? "#6f8a4d"
-              : "#a58e6d"
-      );
+      tint.set(STICK_COLORS[index % STICK_COLORS.length] ?? STICK_COLORS[0]);
       sticks.setColorAt(index, tint);
     }
     const matrix = new Matrix4();
@@ -104,14 +98,17 @@ export const demo: DemoModule = {
         const aligned = params["mode"] === "aligned";
         const stretch = Number(params["stretch"]);
         for (let index = 0; index < COUNT; index++) {
-          let height =
-            (heights[index] ?? 0) + dt * (0.8 + (offsets[index] ?? 0) * 0.8);
+          const offset = offsets[index] ?? 0;
+          const rise = 0.8 + offset * 0.8;
+          let height = (heights[index] ?? 0) + dt * rise;
           if (height > HEIGHT) {
             height -= HEIGHT;
           }
           heights[index] = height;
-          const radius =
-            0.25 + (height / HEIGHT) ** 1.4 * 2.2 + (offsets[index] ?? 0) * 0.4;
+          const level = height / HEIGHT;
+          const radius = 0.25 + level ** 1.4 * 2.2 + offset * 0.4;
+          // 半径は高さで決まるので、上昇した分だけ外へも動く
+          const outward = ((2.2 * 1.4 * level ** 0.4) / HEIGHT) * rise;
           const angularSpeed = (spin * 1.6) / (0.5 + radius);
           const angle = (angles[index] ?? 0) + dt * angularSpeed;
           angles[index] = angle;
@@ -120,11 +117,11 @@ export const demo: DemoModule = {
             height + 0.1,
             Math.sin(angle) * radius
           );
-          // 接線方向の速度 + 上昇 + わずかな外向き
+          // 接線方向 + 上昇 + 外向き
           velocity.set(
-            -Math.sin(angle) * angularSpeed * radius,
-            0.8 + (offsets[index] ?? 0) * 0.8,
-            Math.cos(angle) * angularSpeed * radius
+            Math.cos(angle) * outward - Math.sin(angle) * angularSpeed * radius,
+            rise,
+            Math.sin(angle) * outward + Math.cos(angle) * angularSpeed * radius
           );
           const speed = velocity.length();
           if (aligned) {

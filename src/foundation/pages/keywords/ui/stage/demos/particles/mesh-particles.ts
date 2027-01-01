@@ -10,7 +10,7 @@ import {
   SRGBColorSpace,
   Vector3,
 } from "three";
-import { palette, perlin2, rng, standard } from "../../kit";
+import { perlin2, rng, standard } from "../../kit";
 import { particleSystem } from "../../particles";
 import type { DemoModule } from "../../types";
 
@@ -76,7 +76,7 @@ export const demo: DemoModule = {
     { type: "toggle", key: "repeat", label: "自動で繰り返す", value: true },
     { type: "button", key: "shatter", label: "砕く" },
   ],
-  legend: [{ color: palette.amber, label: "破片" }],
+  legend: [{ color: "#b8b0a4", label: "破片" }],
   setup(context) {
     const { scene, params } = context;
     const random = rng(17);
@@ -111,6 +111,17 @@ export const demo: DemoModule = {
     const spins = Array.from({ length: MAX }, () => new Vector3());
     const rotations = Array.from({ length: MAX }, () => new Quaternion());
     const scales = new Float32Array(MAX);
+    // 縦横比をばらつかせると、1 種類の形でも繰り返しが目立たない
+    const proportions = Array.from(
+      { length: MAX },
+      () =>
+        new Vector3(
+          0.65 + random() * 0.7,
+          0.65 + random() * 0.7,
+          0.65 + random() * 0.7
+        )
+    );
+    const hidden = new Vector3(0, -50, 0);
     const tint = new Color();
     for (let index = 0; index < MAX; index++) {
       const shade = 0.28 + random() * 0.25;
@@ -179,8 +190,8 @@ export const demo: DemoModule = {
         context.readout("1 個あたりの三角形", meshMode ? "36 個" : "2 個");
         context.caption(
           meshMode
-            ? "破片の一つ一つが厚みのある形なので、回転すると面ごとに明るさが変わり、床に影を落とす。インスタンシングでまとめて描けば数百個でも軽い。"
-            : "板ポリゴンは常に正面を向くため回転しても形が変わらず、光の当たり方も影もない。遠くの細かな破片なら十分だが、近くでは平らさが目立つ。"
+            ? "破片の一つ一つに厚みがあるので、回転すると面ごとに明るさが変わり、床に影も落ちる。描画命令は 1 回で済む。"
+            : "板は常に正面を向くので、回転しても形が変わらず、影もない。遠くの細かな破片なら十分だが、近くでは平らさが目立つ。"
         );
       },
     };
@@ -191,15 +202,16 @@ export const demo: DemoModule = {
         const velocity = velocities[index];
         const spin = spins[index];
         const rotation = rotations[index];
-        if (!(position && velocity && spin && rotation)) {
+        const proportion = proportions[index];
+        if (!(position && velocity && spin && rotation && proportion)) {
           continue;
         }
         const size = (scales[index] ?? 1) * 0.1;
         advanceFragment(dt, velocity, position, size, spin, rotation);
         matrix.compose(
-          broken ? position : new Vector3(0, -50, 0),
+          broken ? position : hidden,
           rotation,
-          scale.setScalar(scales[index] ?? 1)
+          scale.copy(proportion).multiplyScalar(scales[index] ?? 1)
         );
         chunks.setMatrixAt(index, matrix);
         sprites.positions.set(

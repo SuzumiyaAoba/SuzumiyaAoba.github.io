@@ -7,7 +7,7 @@ import {
   screenTarget,
   showcaseScene,
 } from "../../post";
-import type { DemoModule } from "../../types";
+import type { DemoModule, DemoParams } from "../../types";
 
 const LEVELS = 5;
 
@@ -16,10 +16,31 @@ type View = keyof typeof views;
 const isView = (value: unknown): value is View =>
   typeof value === "string" && Object.hasOwn(views, value);
 
+function describe(params: DemoParams, view: View) {
+  const threshold = Number(params["threshold"]);
+  if (params["hdr"] !== true) {
+    return threshold >= 1
+      ? "明るさを 1 で切り捨てると、ネオンも白い球も同じ明るさになる。しきい値が 1 以上なので、どれもほとんどにじまない。"
+      : "明るさを 1 で切り捨てると、ネオンも白い球も同じ明るさになる。しきい値を 1 より下げると、白い球まで一緒ににじむ。";
+  }
+  if (view === "bright") {
+    return "しきい値より明るい部分だけを取り出した画像。ネオンのほか、照明を強く受けた白い球や金属の反射も残る。";
+  }
+  if (view === "glow") {
+    return "取り出した画像を 1/2、1/4 … と縮小しながらぼかし、重ねた光。小さい段ほど遠くまでにじむ。";
+  }
+  if (view === "none" || Number(params["intensity"]) === 0) {
+    return "ブルームなし。ネオンは画面の上限の明るさで描かれているが、明るい色の棒にしか見えない。";
+  }
+  return threshold < 0.5
+    ? "しきい値が低いので、床や柱の光までにじみ、画面全体がかすんで見える。"
+    : "ぼかした光を元の画面に足す。明るい物の周りへ光があふれ、光源のように見える。";
+}
+
 export const demo: DemoModule = {
-  alt: "ネオンが光る夜の広場で、明るい部分を周囲へにじませるブルームのデモ。描いた画面から一定より明るい部分だけを取り出し、段階的に縮小しながらぼかして、元の画面に足し戻す。1 を超える明るさ（HDR）を保ったまま計算するので、本当に強く光るものだけがにじむ。各段階の画像を切り替えて確かめられる。",
+  alt: "ネオンが光る夜の広場で、明るい部分を周囲へにじませるブルームのデモ。描いた画面から一定より明るい部分だけを取り出し、段階的に縮小しながらぼかして、元の画面に足し戻す。1 を超える明るさ（HDR）を保ったまま計算するので、強く光るものを、照らされているだけの白い物と区別できる。各段階の画像を切り替えて確かめられる。",
   camera: { position: [0, 2.2, 7.5], target: [0, 1.8, -4] },
-  studio: { background: "#07090f" },
+  studio: { background: "#07090f", floor: false },
   controls: [
     {
       type: "select",
@@ -64,9 +85,9 @@ export const demo: DemoModule = {
     {
       type: "toggle",
       key: "hdr",
-      label: "HDR（1 を超える明るさ）で計算",
+      label: "HDR で計算",
       value: true,
-      hint: "オフにすると明るさを 1 で切り捨ててからにじませるので、白い物まで一様に光ってしまいます。",
+      hint: "オフにすると、描いた画面の明るさを 1 で切り捨ててから、明るい部分を取り出します。",
     },
   ],
   legend: [{ color: palette.cyan, label: "光る看板・ネオン" }],
@@ -255,15 +276,7 @@ export const demo: DemoModule = {
           "ぼかしの段数",
           `${LEVELS} 段（1/2 〜 1/${2 ** LEVELS}）`
         );
-        context.caption(
-          view === "bright"
-            ? "1. しきい値より明るい部分だけを取り出した画像。ネオンや電球のように、画面で表示できる白（1）を超えて明るい部分が残る。"
-            : view === "glow"
-              ? "2. 取り出した画像を、1/2、1/4 … と縮小しながらぼかし、重ね合わせた光。小さい段ほど遠くまでにじむ。"
-              : view === "none"
-                ? "ブルームなし。光るはずの看板も、ただの明るい色の板にしか見えない。"
-                : "ぼかした光を元の画面に足すと、明るいものの周りに光があふれ、本当に光っているように見える。"
-        );
+        context.caption(describe(params, view));
       },
     };
   },

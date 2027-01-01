@@ -6,8 +6,15 @@ import type {
   Vector3,
   WebGLRenderer,
 } from "three";
+import type { CSS2DObject } from "three/addons/renderers/CSS2DRenderer.js";
 
 export type Vec3 = readonly [number, number, number];
+
+/** ほかの操作が、この値のどれかになっていること。 */
+export type Condition = {
+  key: string;
+  is: readonly (number | boolean | string)[];
+};
 
 type ControlBase = {
   /** params のキー。 */
@@ -15,6 +22,8 @@ type ControlBase = {
   label: string;
   /** 補足説明（ツールチップではなく下段に小さく表示する）。 */
   hint?: string;
+  /** ほかの操作がこの値のときだけ効く。それ以外では薄く表示し、操作できないようにする。 */
+  when?: Condition;
 };
 
 export type RangeControl = ControlBase & {
@@ -51,7 +60,12 @@ export type DemoControl =
 
 export type DemoParams = Record<string, number | boolean | string>;
 
-export type LegendItem = { color: string; label: string };
+export type LegendItem = {
+  color: string;
+  label: string;
+  /** どれかが成り立つときだけ出す。省くと、いつも出す。 */
+  when?: readonly Condition[];
+};
 
 export type PointerState = {
   /** 正規化デバイス座標（-1〜1）。 */
@@ -81,9 +95,11 @@ export type DemoContext = {
   readout: (label: string, value: string) => void;
   /** camera.autoRotate で指定した自動回転を止めたり再開したりする。 */
   setAutoRotate: (enabled: boolean) => void;
+  /** 場面に合わせて視点を移す。「視点を戻す」を押したときも、この視点へ戻る。 */
+  setView: (position: Vec3, target: Vec3) => void;
   /** デモ側からパラメータを変更し、操作パネルの表示にも反映する。 */
   setParam: (key: string, value: number | boolean | string) => void;
-  /** 状況説明の一文を HUD に出す。 */
+  /** 状況の説明を描画面の下に出す。操作した状態に合わせて書き換える。 */
   caption: (text: string) => void;
   /** 3D 空間に追従する HTML ラベル。 */
   label: (
@@ -92,9 +108,15 @@ export type DemoContext = {
       color?: string | undefined;
       tone?: "strong" | "muted";
       size?: "sm" | "md";
+      /** 描画面が狭いときの短い表記。隣のラベルと重なるときに使う。空文字なら出さない。 */
+      short?: string | undefined;
     }
-  ) => Object3D & { setText: (text: string) => void };
-  /** 右下の HUD 領域に DOM 要素を追加する（グラフなど）。 */
+  ) => CSS2DObject & {
+    /** short を省くと、狭い画面でも text を出す。 */
+    setText: (text: string, short?: string) => void;
+    setColor: (color: string) => void;
+  };
+  /** グラフなどの DOM 要素を追加する。広い画面では描画面の右下、狭い画面では描画面の下に並ぶ。 */
   hud: (element: HTMLElement) => void;
   /** ステージ全面に重ねる DOM 要素を追加する（位置は要素側の CSS で決める）。 */
   overlay: (element: HTMLElement) => void;
@@ -106,8 +128,8 @@ export type DemoContext = {
   draggable: (
     object: Object3D,
     options: {
-      /** ドラッグ面の法線（既定は +Y）。 */
-      normal?: Vec3;
+      /** ドラッグ面の法線（既定は +Y）。"view" なら、つかんだときの画面に平行な面。 */
+      normal?: Vec3 | "view";
       /** ドラッグ面が通る点（既定はオブジェクト位置）。 */
       origin?: Vec3;
       clamp?: (position: Vector3) => unknown;

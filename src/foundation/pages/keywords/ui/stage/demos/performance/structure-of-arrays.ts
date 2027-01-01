@@ -1,275 +1,354 @@
-import { diagramPanel, svg } from "../../arena";
-import { palette, pointCloud, rng } from "../../kit";
+import { barChart } from "../../charts";
+import { stagePicture } from "../../flat-stage";
+import type { FlatStage } from "../../flat-stage";
+import { palette } from "../../kit";
+import {
+  PARTICLE_FIELDS,
+  TASK_FIELDS,
+  particleLayouts,
+} from "../../particle-layouts";
+import type { ParticleLayout, ParticleTask } from "../../particle-layouts";
 import type { DemoModule } from "../../types";
-import { historyGraph } from "../../widgets";
+import { HUD_FONT } from "../../widgets";
 
-const SHOWN = 30_000;
-const HALF = 3;
+/** 1 行は 64 バイト。4 バイトの値が 16 個並ぶ。 */
+const LINE = 16;
+const LINE_BYTES = 64;
+/** 図に描く粒子の数。 */
+const SHOWN = 16;
+/** 図で 1 秒に処理する粒子の数と、終わったあとに待つ秒数。 */
+const PACE = 3;
+const HOLD = 3;
+/** 実測で平均を取る回数。 */
+const SAMPLES = 40;
 
-/** 配列の構造体（AoS）：粒子 1 個の全部の値を 1 つのオブジェクトにまとめる。 */
-type Particle = {
-  x: number;
-  y: number;
-  z: number;
-  vx: number;
-  vy: number;
-  vz: number;
-  r: number;
-  g: number;
-  b: number;
-  life: number;
-  size: number;
-  id: number;
+/** 値でないマス。オブジェクトの置き場所を指す参照と、オブジェクトの管理情報。 */
+const REFERENCE = -1;
+const HEADER = -2;
+type Cell = { particle: number; field: number } | null;
+type MemoryMap = {
+  key: ParticleLayout;
+  name: string;
+  short: string;
+  rows: readonly (readonly Cell[])[];
 };
 
-const FIELDS = [
-  "x",
-  "y",
-  "z",
-  "vx",
-  "vy",
-  "vz",
-  "r",
-  "g",
-  "b",
-  "life",
-  "size",
-  "id",
-] as const;
-const TOUCHED = new Set(["x", "y", "z", "vx", "vy", "vz"]);
+/** オブジェクトは作られた順に並ぶとは限らないので、混ぜた順に置く。 */
+const SCATTER = [3, 9, 0, 12, 6, 15, 1, 10, 4, 13, 7, 2, 11, 5, 14, 8];
+
+const range = (length: number) => Array.from({ length }, (_, i) => i);
+
+const objectRows = (): Cell[][] => [
+  range(LINE).map((particle) => ({ particle, field: REFERENCE })),
+  ...SCATTER.map((particle) => [
+    ...range(3).map(() => ({ particle, field: HEADER })),
+    ...PARTICLE_FIELDS.map((_, field) => ({ particle, field })),
+    null,
+  ]),
+];
+
+const packedRows = (): Cell[][] => {
+  const stride = PARTICLE_FIELDS.length;
+  return range((SHOWN * stride) / LINE).map((row) =>
+    range(LINE).map((column) => {
+      const at = row * LINE + column;
+      return { particle: Math.floor(at / stride), field: at % stride };
+    })
+  );
+};
+
+const arrayRows = (): Cell[][] =>
+  PARTICLE_FIELDS.map((_, field) =>
+    range(LINE).map((particle) => ({ particle, field }))
+  );
+
+const MAPS: readonly MemoryMap[] = [
+  {
+    key: "object",
+    name: "AoS（オブジェクトの配列）",
+    short: "オブジェクト",
+    rows: objectRows(),
+  },
+  {
+    key: "packed",
+    name: "AoS（1 本の配列に詰める）",
+    short: "詰めた AoS",
+    rows: packedRows(),
+  },
+  { key: "soa", name: "SoA（値ごとの配列）", short: "SoA", rows: arrayRows() },
+];
+
+const isUsed = (cell: Cell, task: ParticleTask) =>
+  cell !== null &&
+  (cell.field === REFERENCE || TASK_FIELDS[task].has(cell.field));
+
+/** 粒子 current まで処理したとき、もう読み込んでいる行か。 */
+const isLoaded = (row: readonly Cell[], task: ParticleTask, current: number) =>
+  row.some(
+    (cell) => cell !== null && cell.particle <= current && isUsed(cell, task)
+  );
+
+/** 図の位置と大きさ（CSS ピクセル）。 */
+function layoutOf({ width, height, isWide }: FlatStage) {
+  const gap = isWide ? 56 : 12;
+  const margin = isWide ? 36 : 7;
+  const top = isWide ? 56 : 28;
+  const pitch = (width - margin * 2 - gap * 2) / (MAPS.length * LINE);
+  const cellWidth = isWide ? Math.floor(pitch) : pitch;
+  const cellHeight = isWide
+    ? cellWidth
+    : Math.floor((height - top - 22) / (SHOWN + 1));
+  const mapWidth = cellWidth * LINE;
+  const left = (width - mapWidth * MAPS.length - gap * 2) / 2;
+  return {
+    isWide,
+    top,
+    cellWidth,
+    cellHeight,
+    mapWidth,
+    lefts: MAPS.map((_, index) => left + index * (mapWidth + gap)),
+  };
+}
+type Layout = ReturnType<typeof layoutOf>;
+type Paint = CanvasRenderingContext2D;
+type View = { task: ParticleTask; current: number };
+
+/** マスの色と濃さ。読み込んだ行だけに色を付ける。 */
+function styleOf(cell: Cell, view: View, loaded: boolean) {
+  if (!loaded || cell === null) {
+    return { color: "#2b2825", alpha: 1 };
+  }
+  if (!isUsed(cell, view.task)) {
+    return { color: palette.amber, alpha: 0.42 };
+  }
+  const color = cell.field === REFERENCE ? palette.sky : palette.lime;
+  if (cell.particle === view.current) {
+    return { color, alpha: 1 };
+  }
+  return { color, alpha: cell.particle < view.current ? 0.55 : 0.3 };
+}
+
+const labelOf = (cell: Cell) => {
+  const name = PARTICLE_FIELDS[cell?.field ?? REFERENCE] ?? "";
+  return name === "life" ? "寿命" : name;
+};
+
+function drawRow(
+  paint: Paint,
+  layout: Layout,
+  at: { left: number; top: number },
+  row: readonly Cell[],
+  view: View
+) {
+  const { cellWidth, cellHeight } = layout;
+  const loaded = isLoaded(row, view.task, view.current);
+  for (const [column, cell] of row.entries()) {
+    const { color, alpha } = styleOf(cell, view, loaded);
+    const left = at.left + column * cellWidth;
+    paint.globalAlpha = alpha;
+    paint.fillStyle = color;
+    paint.fillRect(left, at.top, cellWidth - 1, cellHeight - 3);
+    const isCurrent = cell?.particle === view.current;
+    if (layout.isWide && loaded && isCurrent && isUsed(cell, view.task)) {
+      paint.globalAlpha = 1;
+      paint.fillStyle = palette.background;
+      paint.font = `${labelOf(cell) === "寿命" ? 8 : 10}px ${HUD_FONT}`;
+      paint.textAlign = "center";
+      paint.fillText(
+        labelOf(cell),
+        left + (cellWidth - 1) / 2,
+        at.top + (cellHeight - 3) / 2 + 0.5
+      );
+    }
+  }
+  paint.globalAlpha = 1;
+}
+
+/** 参照から、オブジェクトの置き場所へ引く線。マスを横切らないよう、左の外側を通す。 */
+function drawReference(
+  paint: Paint,
+  { cellWidth, cellHeight, isWide, top }: Layout,
+  left: number,
+  { rows }: MemoryMap,
+  current: number
+) {
+  const row = rows.findIndex(
+    (cells, index) => index > 0 && cells[0]?.particle === current
+  );
+  const x = left + (current + 0.5) * cellWidth;
+  const y = top + (row + 0.5) * cellHeight - 1.5;
+  const margin = isWide ? 9 : 4;
+  paint.strokeStyle = palette.sky;
+  paint.lineWidth = 1.5;
+  paint.beginPath();
+  paint.moveTo(x, top);
+  paint.lineTo(x, top - margin * 0.6);
+  paint.lineTo(left - margin, top - margin * 0.6);
+  paint.lineTo(left - margin, y);
+  paint.lineTo(left, y);
+  paint.stroke();
+}
+
+function drawMap(paint: Paint, layout: Layout, index: number, view: View) {
+  const map = MAPS[index];
+  const left = layout.lefts[index];
+  if (!map || left === undefined) {
+    return;
+  }
+  const { isWide, top, cellHeight } = layout;
+  paint.textAlign = "left";
+  paint.fillStyle = palette.ink;
+  paint.font = `${isWide ? 14 : 10}px ${HUD_FONT}`;
+  paint.fillText(isWide ? map.name : map.short, left, top - (isWide ? 20 : 13));
+  for (const [row, cells] of map.rows.entries()) {
+    drawRow(paint, layout, { left, top: top + row * cellHeight }, cells, view);
+  }
+  if (map.key === "object") {
+    drawReference(paint, layout, left, map, view.current);
+  }
+  const lines = map.rows.filter((row) =>
+    isLoaded(row, view.task, view.current)
+  ).length;
+  const bottom = top + map.rows.length * cellHeight + (isWide ? 16 : 8);
+  paint.textAlign = "left";
+  paint.fillStyle = palette.muted;
+  paint.font = `${isWide ? 13 : 9}px ${HUD_FONT}`;
+  const bytes = (lines * LINE_BYTES).toLocaleString();
+  paint.fillText(
+    isWide ? `読み込んだ量：${lines} 行（${bytes} バイト）` : `${bytes} バイト`,
+    left,
+    bottom
+  );
+}
+
+const CAPTIONS: Record<ParticleTask, string> = {
+  move: "1 行は、CPU がまとめて読む 64 バイト。粒子の順に並べた AoS では、使わない色や寿命も一緒に読む。SoA は、使う 6 行だけを読む。",
+  age: "使う値が 1 つだけなら、差は広がる。AoS は 16 個の寿命のためにすべての行を読むが、SoA は寿命の 1 行を読めば済む。",
+};
 
 export const demo: DemoModule = {
-  alt: "同じ種類のデータを 1 本の配列にまとめる構造体の配列（SoA）と、粒子ごとにすべての値をまとめる配列の構造体（AoS）とで、大量の粒子の位置の更新にかかる時間を実際に測るデモ。位置の更新では、12 個ある値のうち位置と速度の 6 個しか使わない。SoA なら、使う値だけがメモリに隙間なく並ぶので、CPU のキャッシュに読み込んだデータがむだにならず、ループも単純になる。AoS（ここでは JavaScript のオブジェクトの配列）では、使わない値も一緒に読み込み、オブジェクトごとにメモリの別の場所を参照するので遅くなる。",
-  camera: { position: [0, 3, 9], target: [0, 0, 0], fov: 45, autoRotate: 8 },
-  studio: { floor: false, background: "#131211" },
+  alt: "粒子のデータのメモリ上での並べ方を、3 通り並べて比べるデモ。粒子ごとのオブジェクトの配列、1 本の配列に粒子の順に詰めた形、値の種類ごとの配列（SoA）について、CPU がまとめて読む 64 バイトを 1 行として描く。処理が進むと読み込んだ行に色が付き、使う値は緑、一緒に読み込まれるだけの値は黄色になる。同じ処理を実際に実行して測った時間も表示する。",
+  camera: { position: [0, 0, 10], target: [0, 0, 0], fov: 40, orbit: false },
+  studio: { floor: false, fog: false, shadows: false },
   controls: [
     {
       type: "select",
-      key: "layout",
-      label: "データの並べ方",
-      value: "soa",
+      key: "task",
+      label: "行う処理",
+      value: "move",
       options: [
-        { value: "aos", label: "AoS：粒子ごとのオブジェクト" },
-        { value: "soa", label: "SoA：値の種類ごとの配列" },
+        { value: "move", label: "位置の更新（12 個の値のうち 6 個を使う）" },
+        { value: "age", label: "寿命を減らす（1 個だけ使う）" },
       ],
     },
     {
       type: "select",
       key: "count",
-      label: "粒子の数",
-      value: "500000",
+      label: "時間を測る粒子の数",
+      value: "200000",
       options: [
-        { value: "100000", label: "10 万" },
+        { value: "50000", label: "5 万" },
+        { value: "200000", label: "20 万" },
         { value: "500000", label: "50 万" },
-        { value: "1000000", label: "100 万" },
       ],
     },
   ],
   legend: [
-    { color: palette.lime, label: "更新で使う値（位置・速度）" },
-    { color: "#3a4352", label: "使わない値（色・寿命など）" },
-    { color: palette.amber, label: "キャッシュライン（64 バイト）の区切り" },
+    { color: palette.lime, label: "使う値" },
+    { color: palette.amber, label: "一緒に読み込まれるだけの値" },
+    { color: palette.sky, label: "参照（オブジェクトの置き場所）" },
   ],
   setup(context) {
-    const { scene, params } = context;
-    const dots = pointCloud(SHOWN, { size: 3, color: palette.sky });
-    scene.add(dots);
-    const graph = historyGraph(context, {
-      title: "1 フレームの更新時間（ミリ秒、実測）",
-      min: 0,
-      max: 12,
-      series: [{ color: palette.amber }],
+    const { params } = context;
+    let task: ParticleTask = "move";
+    let count = 0;
+    let run = particleLayouts(0);
+    let clock = 0;
+    let current = 0;
+    let turn = 0;
+    let samples: Record<ParticleLayout, number[]> = {
+      object: [],
+      packed: [],
+      soa: [],
+    };
+    const picture = stagePicture(context, (paint, stage) => {
+      const layout = layoutOf(stage);
+      paint.textBaseline = "middle";
+      for (const index of MAPS.keys()) {
+        drawMap(paint, layout, index, { task, current });
+      }
+    });
+    const chart = barChart(context, {
+      title: "1 回の処理の時間（実測）",
+      max: 1,
+      height: 190,
     });
 
-    // メモリの並びの図
-    const { root } = diagramPanel(context, {
-      title: "メモリの並び（1 マス = 4 バイト）",
-      width: 330,
-      height: 120,
-      rem: 18,
-    });
-    const drawLayout = (layout: string) => {
-      root.replaceChildren();
-      const cell = 10;
-      const rows =
-        layout === "soa"
-          ? ["x", "y", "z", "vx", "r", "life"]
-          : ["粒子 0", "粒子 1", "粒子 2", "粒子 3"];
-      for (const [row, name] of rows.entries()) {
-        const y = 6 + row * 18;
-        root.append(
-          svg("text", { x: 0, y: y + 9, fill: "#a39e96", "font-size": 9 }, name)
-        );
-        for (let k = 0; k < 24; k++) {
-          const field =
-            layout === "soa" ? name : (FIELDS[k % FIELDS.length] ?? "x");
-          const used = TOUCHED.has(field);
-          root.append(
-            svg("rect", {
-              x: 40 + k * (cell + 1),
-              y,
-              width: cell,
-              height: 12,
-              fill: used ? palette.lime : "#3a4352",
-              "fill-opacity": used ? 0.85 : 1,
-            })
-          );
-        }
-        // 64 バイト = 16 マスごとの区切り
-        root.append(
-          svg("line", {
-            x1: 40 + 16 * (cell + 1) - 1,
-            y1: y - 2,
-            x2: 40 + 16 * (cell + 1) - 1,
-            y2: y + 14,
-            stroke: palette.amber,
-            "stroke-width": 1.5,
-          })
-        );
+    /** 1 フレームに 1 つの並べ方だけを測る。平均は最近の SAMPLES 回で取る。 */
+    const measure = (dt: number) => {
+      const map = MAPS[turn % MAPS.length];
+      turn++;
+      if (!map) {
+        return;
+      }
+      const start = performance.now();
+      run(task, map.key, dt);
+      const list = samples[map.key];
+      list.push(performance.now() - start);
+      if (list.length > SAMPLES) {
+        list.shift();
       }
     };
+    const averageOf = (key: ParticleLayout) => {
+      const list = samples[key];
+      return list.reduce((sum, value) => sum + value, 0) / (list.length || 1);
+    };
 
-    let count = 0;
-    let layout = "";
-    let objects: Particle[] = [];
-    let px = new Float32Array(0);
-    let py = new Float32Array(0);
-    let pz = new Float32Array(0);
-    let vx = new Float32Array(0);
-    let vy = new Float32Array(0);
-    let vz = new Float32Array(0);
-    // 使わない値も SoA 側に持っておく（同じデータ量で比べる）
-    let extra = new Float32Array(0);
-    let smoothed = 0;
-
-    const build = () => {
-      const random = rng(4);
-      px = new Float32Array(count);
-      py = new Float32Array(count);
-      pz = new Float32Array(count);
-      vx = new Float32Array(count);
-      vy = new Float32Array(count);
-      vz = new Float32Array(count);
-      extra = new Float32Array(count * 6);
-      objects = [];
-      for (let i = 0; i < count; i++) {
-        const p = {
-          x: (random() * 2 - 1) * HALF,
-          y: (random() * 2 - 1) * HALF,
-          z: (random() * 2 - 1) * HALF,
-          vx: (random() * 2 - 1) * 1.5,
-          vy: (random() * 2 - 1) * 1.5,
-          vz: (random() * 2 - 1) * 1.5,
-          r: random(),
-          g: random(),
-          b: random(),
-          life: random(),
-          size: random(),
-          id: i,
-        };
-        objects.push(p);
-        px[i] = p.x;
-        py[i] = p.y;
-        pz[i] = p.z;
-        vx[i] = p.vx;
-        vy[i] = p.vy;
-        vz[i] = p.vz;
-        extra.set([p.r, p.g, p.b, p.life, p.size, p.id], i * 6);
-      }
+    const restart = () => {
+      clock = 0;
+      samples = { object: [], packed: [], soa: [] };
     };
 
     return {
       update({ dt }) {
+        const nextTask: ParticleTask =
+          params["task"] === "age" ? "age" : "move";
         const nextCount = Number(params["count"]);
-        const nextLayout = String(params["layout"]);
+        const isChanged = nextTask !== task || nextCount !== count;
         if (nextCount !== count) {
           count = nextCount;
-          build();
+          run = particleLayouts(count);
         }
-        if (nextLayout !== layout) {
-          layout = nextLayout;
-          drawLayout(layout);
+        if (isChanged) {
+          task = nextTask;
+          restart();
         }
-        const step = Math.min(dt, 1 / 30);
-        const start = performance.now();
-        advanceParticleLayout(step);
-        const elapsed = performance.now() - start;
-        smoothed += (elapsed - smoothed) * 0.1;
-        graph.push([smoothed]);
-        // 表示は先頭の 3 万個だけ
-        const shown = Math.min(SHOWN, count);
-        for (let i = 0; i < shown; i++) {
-          const p = objects[i];
-          if (layout === "soa") {
-            dots.positions.set([px[i] ?? 0, py[i] ?? 0, pz[i] ?? 0], i * 3);
-          } else if (p) {
-            dots.positions.set([p.x, p.y, p.z], i * 3);
-          }
+        clock += dt;
+        if (clock > SHOWN / PACE + HOLD) {
+          clock = 0;
         }
-        dots.geometry.setDrawRange(0, shown);
-        dots.commit();
-        context.readout("粒子の数", count.toLocaleString());
-        context.readout(
-          "更新にかかった時間（実測）",
-          `${smoothed.toFixed(2)} ms`
+        const next = Math.min(SHOWN - 1, Math.floor(clock * PACE));
+        if (next !== current || isChanged) {
+          current = next;
+          picture.repaint();
+        }
+        if (dt > 0) {
+          measure(1 / 60);
+        }
+        const averages = MAPS.map(({ key }) => averageOf(key));
+        chart.draw(
+          MAPS.map(({ key, short }, index) => ({
+            value: averages[index] ?? 0,
+            color: key === "soa" ? palette.lime : palette.muted,
+            label: short,
+          })),
+          Math.max(0.1, ...averages) * 1.1
         );
-        context.readout(
-          "使わない値の量",
-          `${((extra.length * 4) / 1_000_000).toFixed(1)} MB（SoA では読まない）`
-        );
-        context.caption(
-          layout === "soa"
-            ? "SoA では、x だけ、vx だけ…と同じ種類の値が隙間なく並ぶ。位置の更新は使う 6 本の配列を先頭から順に読むだけなので、キャッシュに読み込んだデータを全部使え、CPU の先読みも効く。SIMD（1 命令で 4〜8 個を同時に計算）にも向く。"
-            : "AoS（オブジェクトの配列）では、粒子ごとに 12 個の値がまとまっている。位置の更新に使うのは半分だけなのに、キャッシュには使わない値（色や寿命）も一緒に読み込まれる。JavaScript のオブジェクトはメモリのあちこちに置かれるので、参照をたどる手間も加わる。"
-        );
+        for (const [index, { name }] of MAPS.entries()) {
+          context.readout(name, `${(averages[index] ?? 0).toFixed(2)} ms`);
+        }
+        context.caption(CAPTIONS[task]);
       },
     };
-
-    function advanceParticleLayout(step: number) {
-      if (layout === "soa") {
-        advanceSoaParticles(step);
-      } else {
-        for (const p of objects) {
-          p.x += p.vx * step;
-          p.y += p.vy * step;
-          p.z += p.vz * step;
-          if (p.x > HALF || p.x < -HALF) {
-            p.vx = -p.vx;
-            p.x = Math.max(-HALF, Math.min(HALF, p.x));
-          }
-          if (p.y > HALF || p.y < -HALF) {
-            p.vy = -p.vy;
-            p.y = Math.max(-HALF, Math.min(HALF, p.y));
-          }
-          if (p.z > HALF || p.z < -HALF) {
-            p.vz = -p.vz;
-            p.z = Math.max(-HALF, Math.min(HALF, p.z));
-          }
-        }
-      }
-    }
-
-    function advanceSoaParticles(step: number) {
-      for (let i = 0; i < count; i++) {
-        let x = (px[i] ?? 0) + (vx[i] ?? 0) * step;
-        let y = (py[i] ?? 0) + (vy[i] ?? 0) * step;
-        let z = (pz[i] ?? 0) + (vz[i] ?? 0) * step;
-        if (x > HALF || x < -HALF) {
-          vx[i] = -(vx[i] ?? 0);
-          x = Math.max(-HALF, Math.min(HALF, x));
-        }
-        if (y > HALF || y < -HALF) {
-          vy[i] = -(vy[i] ?? 0);
-          y = Math.max(-HALF, Math.min(HALF, y));
-        }
-        if (z > HALF || z < -HALF) {
-          vz[i] = -(vz[i] ?? 0);
-          z = Math.max(-HALF, Math.min(HALF, z));
-        }
-        px[i] = x;
-        py[i] = y;
-        pz[i] = z;
-      }
-    }
   },
 };

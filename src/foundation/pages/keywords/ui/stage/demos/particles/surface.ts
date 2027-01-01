@@ -48,7 +48,11 @@ export const demo: DemoModule = {
   ],
   legend: [
     { color: palette.amber, label: "表面から出る粒子" },
-    { color: palette.muted, label: "メッシュの辺（UV 球は極ほど細かい）" },
+    {
+      color: palette.muted,
+      label: "メッシュの辺（UV 球は極ほど細かい）",
+      when: [{ key: "wire", is: [true] }],
+    },
   ],
   setup(context) {
     const { scene, params } = context;
@@ -137,6 +141,7 @@ export const demo: DemoModule = {
       () => 0.8 + random() * 0.8
     );
     const point = new Vector3();
+    const spinAxis = new Vector3(0, 1, 0);
     let polar = 0;
 
     return {
@@ -154,7 +159,8 @@ export const demo: DemoModule = {
           }
           if (age >= 1 || origin.lengthSq() === 0) {
             age %= 1;
-            sample(mode, origin);
+            // 球の回転に合わせて、いま表面がある場所から放つ
+            sample(mode, origin).applyAxisAngle(spinAxis, core.rotation.y);
             normal.copy(origin).normalize();
           }
           ages[particle] = age;
@@ -185,13 +191,13 @@ export const demo: DemoModule = {
         const expected = 0.2;
         context.readout(
           "極付近（|y| > 0.8r）の割合",
-          `${((polar / COUNT) * 100).toFixed(1)} %`
+          `${((polar / COUNT) * 100).toFixed(1)}%`
         );
-        context.readout("面積どおりなら", `${(expected * 100).toFixed(1)} %`);
+        context.readout("面積どおりなら", `${(expected * 100).toFixed(1)}%`);
         context.caption(
           mode === "vertex"
-            ? "UV 球の頂点は極に集中している。頂点から選ぶと、見た目の面積とは関係なく極ばかりから粒子が出てしまう。"
-            : "三角形を面積に比例した確率で選び、その中の一点を一様に取る。メッシュの分割の粗密に関係なく、表面全体から均等に放出できる。"
+            ? "UV 球の頂点は極に集中している。頂点から選ぶと、面積に関係なく極の近くにばかり粒子が出る。"
+            : "三角形を面積に比例した確率で選び、その中の 1 点を一様に取る。分割の粗密に関係なく、表面全体から均等に放出できる。"
         );
       },
     };

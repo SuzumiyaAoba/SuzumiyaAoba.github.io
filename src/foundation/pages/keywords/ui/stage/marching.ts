@@ -2,6 +2,8 @@ import {
   edgeTable,
   triTable,
 } from "three/examples/jsm/objects/MarchingCubes.js";
+import { mix } from "./kit";
+import { length3 } from "./numeric";
 
 /**
  * 立方体の 8 つの角（Paul Bourke の表の並び）。
@@ -89,6 +91,81 @@ export type MarchedMesh = {
   activeCells: number;
 };
 
+/** 長さが足りなくなるたびに 2 倍に伸ばす、x, y, z の並び。 */
+function vectorList() {
+  let data = new Float32Array(3 * 1024);
+  let length = 0;
+  return {
+    push(x: number, y: number, z: number) {
+      if (length === data.length) {
+        const longer = new Float32Array(length * 2);
+        longer.set(data);
+        data = longer;
+      }
+      data[length] = x;
+      data[length + 1] = y;
+      data[length + 2] = z;
+      length += 3;
+    },
+    toArray: () => data.slice(0, length),
+  };
+}
+
+/** 1 つのセルの 12 本の辺について、表面が横切る点の位置と法線を求める。 */
+function cellEdges(grid: ScalarGrid, iso: number, interpolate: boolean) {
+  const { nx, ny, nz, values, origin, spacing } = grid;
+  const points = new Float64Array(36);
+  const normals = new Float64Array(36);
+  /** 標本点の値。格子の外は、いちばん近い標本点の値にする。 */
+  const at = (i: number, j: number, k: number) =>
+    values[
+      Math.min(nx - 1, Math.max(0, i)) +
+        nx *
+          (Math.min(ny - 1, Math.max(0, j)) +
+            ny * Math.min(nz - 1, Math.max(0, k)))
+    ] ?? 0;
+  /** 値が増える向きの反対（外向き）を、weight の割合で法線に足す。 */
+  const lean = (
+    offset: number,
+    [i, j, k]: readonly [number, number, number],
+    weight: number
+  ) => {
+    normals[offset] =
+      (normals[offset] ?? 0) - (at(i + 1, j, k) - at(i - 1, j, k)) * weight;
+    normals[offset + 1] =
+      (normals[offset + 1] ?? 0) - (at(i, j + 1, k) - at(i, j - 1, k)) * weight;
+    normals[offset + 2] =
+      (normals[offset + 2] ?? 0) - (at(i, j, k + 1) - at(i, j, k - 1)) * weight;
+  };
+  /** セル (i, j, k) の辺のうち、bits のビットが立ったものを計算する。 */
+  const solve = (bits: number, i: number, j: number, k: number) => {
+    for (const [edge, [from, to]] of CUBE_EDGES.entries()) {
+      if ((bits & (1 << edge)) === 0) {
+        continue;
+      }
+      const [ax, ay, az] = CUBE_CORNERS[from];
+      const [bx, by, bz] = CUBE_CORNERS[to];
+      const a = [i + ax, j + ay, k + az] as const;
+      const b = [i + bx, j + by, k + bz] as const;
+      const va = at(...a);
+      const vb = at(...b);
+      const t =
+        interpolate && Math.abs(vb - va) > 1e-9 ? (iso - va) / (vb - va) : 0.5;
+      const offset = edge * 3;
+      points[offset] = origin[0] + mix(a[0], b[0], t) * spacing;
+      points[offset + 1] = origin[1] + mix(a[1], b[1], t) * spacing;
+      points[offset + 2] = origin[2] + mix(a[2], b[2], t) * spacing;
+      normals.fill(0, offset, offset + 3);
+      lean(offset, a, 1 - t);
+      lean(offset, b, t);
+    }
+  };
+  return { points, normals, solve };
+}
+
+/** 表の三角形は内側から見て反時計回りなので、外から見て反時計回りになる順に読む。 */
+const OUTWARD = [0, 2, 1] as const;
+
 /**
  * マーチングキューブ：値が iso を超える領域の境界を三角形で取り出す。
  * 頂点は辺の両端の値から線形補間し、法線は値の勾配（中心差分）から作る。
@@ -99,59 +176,62 @@ export function marchCubes(
   iso: number,
   interpolate = true
 ): MarchedMesh {
-  const { nx, ny, nz, values, origin, spacing } = grid;
-  const at = (i: number, j: number, k: number) =>
-    values[
-      Math.min(nx - 1, Math.max(0, i)) +
-        nx *
-          (Math.min(ny - 1, Math.max(0, j)) +
-            ny * Math.min(nz - 1, Math.max(0, k)))
-    ] ?? 0;
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const cornerValue = new Float64Array(8);
-  const edgePoint = new Float64Array(36);
-  const edgeNormal = new Float64Array(36);
+  const { nx, ny, nz, values } = grid;
+  const edges = cellEdges(grid, iso, interpolate);
+  const positions = vectorList();
+  const normals = vectorList();
+  let corners = 0;
   let activeCells = 0;
-  const gradient = (
-    i: number,
-    j: number,
-    k: number,
-    out: Float64Array,
-    offset: number,
-    weight: number
-  ) => {
-    // 値が増える向きの反対（外向き）を法線にする
-    out[offset] =
-      (out[offset] ?? 0) - (at(i + 1, j, k) - at(i - 1, j, k)) * weight;
-    out[offset + 1] =
-      (out[offset + 1] ?? 0) - (at(i, j + 1, k) - at(i, j - 1, k)) * weight;
-    out[offset + 2] =
-      (out[offset + 2] ?? 0) - (at(i, j, k + 1) - at(i, j, k - 1)) * weight;
+
+  /** セルの標本点 (0, 0, 0) の番号に足すと、角の標本点の番号になる数。 */
+  const steps = CUBE_CORNERS.map(([dx, dy, dz]) => dx + nx * (dy + ny * dz));
+  const caseOf = (cell: number) => {
+    let index = 0;
+    for (let corner = 0; corner < 8; corner++) {
+      if ((values[cell + (steps[corner] ?? 0)] ?? 0) > iso) {
+        index |= 1 << corner;
+      }
+    }
+    return index;
   };
+  const addTriangles = (index: number) => {
+    // 表は 1 ケース 16 個で、三角形の終わりに -1 が入っている
+    for (let n = index * 16; (triTable[n] ?? -1) >= 0; n += 3) {
+      for (const step of OUTWARD) {
+        const at = (triTable[n + step] ?? 0) * 3;
+        positions.push(
+          edges.points[at] ?? 0,
+          edges.points[at + 1] ?? 0,
+          edges.points[at + 2] ?? 0
+        );
+        const x = edges.normals[at] ?? 0;
+        const y = edges.normals[at + 1] ?? 0;
+        const z = edges.normals[at + 2] ?? 0;
+        const length = length3(x, y, z) || 1;
+        normals.push(x / length, y / length, z / length);
+        corners++;
+      }
+    }
+  };
+
   for (let k = 0; k < nz - 1; k++) {
-    activeCells = polygonizeCubeLayer(
-      ny,
-      nx,
-      at,
-      k,
-      cornerValue,
-      iso,
-      activeCells,
-      interpolate,
-      edgePoint,
-      origin,
-      spacing,
-      edgeNormal,
-      gradient,
-      positions,
-      normals
-    );
+    for (let j = 0; j < ny - 1; j++) {
+      const row = nx * (j + ny * k);
+      for (let i = 0; i < nx - 1; i++) {
+        const index = caseOf(row + i);
+        const bits = edgeTable[index] ?? 0;
+        if (bits !== 0) {
+          activeCells++;
+          edges.solve(bits, i, j, k);
+          addTriangles(index);
+        }
+      }
+    }
   }
   return {
-    positions: new Float32Array(positions),
-    normals: new Float32Array(normals),
-    triangles: positions.length / 9,
+    positions: positions.toArray(),
+    normals: normals.toArray(),
+    triangles: corners / 3,
     activeCells,
   };
 }
@@ -199,143 +279,8 @@ export type MarchedContour = {
   cases: Uint8Array;
 };
 
-function polygonizeCubeLayer(
-  ny: number,
-  nx: number,
-  at: (i: number, j: number, k: number) => number,
-  k: number,
-  cornerValue: Float64Array<ArrayBuffer>,
-  iso: number,
-  initialActiveCells: number,
-  interpolate: boolean,
-  edgePoint: Float64Array<ArrayBuffer>,
-  origin: readonly [number, number, number],
-  spacing: number,
-  edgeNormal: Float64Array<ArrayBuffer>,
-  gradient: (
-    i: number,
-    j: number,
-    k: number,
-    out: Float64Array,
-    offset: number,
-    weight: number
-  ) => void,
-  positions: number[],
-  normals: number[]
-) {
-  let activeCells = initialActiveCells;
-
-  for (let j = 0; j < ny - 1; j++) {
-    for (let i = 0; i < nx - 1; i++) {
-      let cubeIndex = 0;
-      for (const [corner, [dx, dy, dz]] of CUBE_CORNERS.entries()) {
-        const value = at(i + dx, j + dy, k + dz);
-        cornerValue[corner] = value;
-        if (value > iso) {
-          cubeIndex |= 1 << corner;
-        }
-      }
-      const bits = edgeTable[cubeIndex] ?? 0;
-      if (bits === 0) {
-        continue;
-      }
-      activeCells++;
-      interpolateCubeEdges(
-        bits,
-        cornerValue,
-        interpolate,
-        iso,
-        i,
-        j,
-        k,
-        edgePoint,
-        origin,
-        spacing,
-        edgeNormal,
-        gradient
-      );
-      const base = cubeIndex * 16;
-      appendCubeTriangles(base, positions, edgePoint, edgeNormal, normals);
-    }
-  }
-  return activeCells;
-}
-
-function appendCubeTriangles(
-  base: number,
-  positions: number[],
-  edgePoint: Float64Array<ArrayBuffer>,
-  edgeNormal: Float64Array<ArrayBuffer>,
-  normals: number[]
-) {
-  for (let n = 0; n < 16; n += 3) {
-    const e0 = triTable[base + n] ?? -1;
-    if (e0 < 0) {
-      break;
-    }
-    const e1 = triTable[base + n + 1] ?? 0;
-    const e2 = triTable[base + n + 2] ?? 0;
-    // 表の三角形は内側から見て反時計回りなので、外から見て反時計回りになるよう並べ替える
-    for (const edge of [e0, e2, e1]) {
-      const offset = edge * 3;
-      positions.push(
-        edgePoint[offset] ?? 0,
-        edgePoint[offset + 1] ?? 0,
-        edgePoint[offset + 2] ?? 0
-      );
-      const gx = edgeNormal[offset] ?? 0;
-      const gy = edgeNormal[offset + 1] ?? 0;
-      const gz = edgeNormal[offset + 2] ?? 0;
-      const length = Math.hypot(gx, gy, gz) || 1;
-      normals.push(gx / length, gy / length, gz / length);
-    }
-  }
-}
-
-function interpolateCubeEdges(
-  bits: number,
-  cornerValue: Float64Array<ArrayBuffer>,
-  interpolate: boolean,
-  iso: number,
-  i: number,
-  j: number,
-  k: number,
-  edgePoint: Float64Array<ArrayBuffer>,
-  origin: readonly [number, number, number],
-  spacing: number,
-  edgeNormal: Float64Array<ArrayBuffer>,
-  gradient: (
-    i: number,
-    j: number,
-    k: number,
-    out: Float64Array,
-    offset: number,
-    weight: number
-  ) => void
-) {
-  for (const [edge, [a, b]] of CUBE_EDGES.entries()) {
-    if ((bits & (1 << edge)) === 0) {
-      continue;
-    }
-    const va = cornerValue[a] ?? 0;
-    const vb = cornerValue[b] ?? 0;
-    const t =
-      interpolate && Math.abs(vb - va) > 1e-9 ? (iso - va) / (vb - va) : 0.5;
-    const ca = CUBE_CORNERS[a] ?? CUBE_CORNERS[0];
-    const cb = CUBE_CORNERS[b] ?? CUBE_CORNERS[0];
-    const offset = edge * 3;
-    for (let axis = 0; axis < 3; axis++) {
-      const cellCoordinate = [i, j, k][axis] ?? 0;
-      const pa = cellCoordinate + (ca[axis] ?? 0);
-      const pb = cellCoordinate + (cb[axis] ?? 0);
-      edgePoint[offset + axis] =
-        (origin[axis] ?? 0) + (pa + (pb - pa) * t) * spacing;
-      edgeNormal[offset + axis] = 0;
-    }
-    gradient(i + ca[0], j + ca[1], k + ca[2], edgeNormal, offset, 1 - t);
-    gradient(i + cb[0], j + cb[1], k + cb[2], edgeNormal, offset, t);
-  }
-}
+/** 4 つの角が、すべて内側のケース。 */
+const FULL = 15;
 
 /**
  * マーチングスクエア：2 次元の格子の値から、iso を境にした輪郭線と内側の塗りを作る。
@@ -353,143 +298,76 @@ export function marchSquares(
   const lines: number[] = [];
   const fill: number[] = [];
   const cases = new Uint8Array((nx - 1) * (ny - 1));
-  const corner = new Float64Array(4);
-  const edgeX = new Float64Array(4);
-  const edgeY = new Float64Array(4);
-  const polygon: number[] = [];
+  const valueAt = (i: number, j: number) => values[i + nx * j] ?? 0;
+  /** 調べているセルの、角 c と、角 c から次の角への辺を境界が横切る点（x, y の並び）。 */
+  const corners = new Float64Array(8);
+  const crossings = new Float64Array(8);
+
+  const caseOf = (i: number, j: number) =>
+    (valueAt(i, j) > iso ? 1 : 0) +
+    (valueAt(i + 1, j) > iso ? 2 : 0) +
+    (valueAt(i + 1, j + 1) > iso ? 4 : 0) +
+    (valueAt(i, j + 1) > iso ? 8 : 0);
+  const readCell = (i: number, j: number) => {
+    for (const [corner, [dx, dy]] of SQUARE_CORNERS.entries()) {
+      const [ex, ey] = SQUARE_CORNERS[(corner + 1) % 4] ?? SQUARE_CORNERS[0];
+      const from = valueAt(i + dx, j + dy);
+      const change = valueAt(i + ex, j + ey) - from;
+      const t =
+        interpolate && Math.abs(change) > 1e-9 ? (iso - from) / change : 0.5;
+      corners[corner * 2] = origin[0] + (i + dx) * spacing;
+      corners[corner * 2 + 1] = origin[1] + (j + dy) * spacing;
+      crossings[corner * 2] = origin[0] + (i + mix(dx, ex, t)) * spacing;
+      crossings[corner * 2 + 1] = origin[1] + (j + mix(dy, ey, t)) * spacing;
+    }
+  };
+  /** 角と辺の点を反時計回りにたどり、内側の角と境界の点だけで作った多角形（x, y の並び）。 */
+  const insideOutline = (index: number) => {
+    const outline: number[] = [];
+    for (let corner = 0; corner < 4; corner++) {
+      const isInside = (index & (1 << corner)) !== 0;
+      const isNextInside = (index & (1 << ((corner + 1) % 4))) !== 0;
+      if (isInside) {
+        outline.push(corners[corner * 2] ?? 0, corners[corner * 2 + 1] ?? 0);
+      }
+      if (isInside !== isNextInside) {
+        outline.push(
+          crossings[corner * 2] ?? 0,
+          crossings[corner * 2 + 1] ?? 0
+        );
+      }
+    }
+    return outline;
+  };
+
   for (let j = 0; j < ny - 1; j++) {
-    contourGridRow(
-      nx,
-      values,
-      j,
-      corner,
-      iso,
-      cases,
-      interpolate,
-      edgeX,
-      origin,
-      spacing,
-      edgeY,
-      lines,
-      polygon,
-      fill
-    );
+    for (let i = 0; i < nx - 1; i++) {
+      const index = caseOf(i, j);
+      cases[i + (nx - 1) * j] = index;
+      if (index === 0) {
+        continue;
+      }
+      readCell(i, j);
+      for (const edge of (SQUARE_SEGMENTS[index] ?? []).flat()) {
+        lines.push(crossings[edge * 2] ?? 0, crossings[edge * 2 + 1] ?? 0);
+      }
+      pushFan(fill, index === FULL ? corners : insideOutline(index));
+    }
   }
   return { lines, fill, cases };
 }
 
-function contourGridRow(
-  nx: number,
-  values: Float32Array,
-  j: number,
-  corner: Float64Array<ArrayBuffer>,
-  iso: number,
-  cases: Uint8Array<ArrayBuffer>,
-  interpolate: boolean,
-  edgeX: Float64Array<ArrayBuffer>,
-  origin: readonly [number, number],
-  spacing: number,
-  edgeY: Float64Array<ArrayBuffer>,
-  lines: number[],
-  polygon: number[],
-  fill: number[]
-) {
-  for (let i = 0; i < nx - 1; i++) {
-    let index = 0;
-    for (const [c, [dx, dy]] of SQUARE_CORNERS.entries()) {
-      const value = values[i + dx + nx * (j + dy)] ?? 0;
-      corner[c] = value;
-      if (value > iso) {
-        index |= 1 << c;
-      }
-    }
-    cases[i + (nx - 1) * j] = index;
-    if (index === 0) {
-      continue;
-    }
-    // 辺 e は角 e と角 (e+1)%4 を結ぶ
-    interpolateSquareEdges(
-      corner,
-      interpolate,
-      iso,
-      edgeX,
-      origin,
-      i,
-      spacing,
-      edgeY,
-      j
+/** 多角形を、最初の点を共有する三角形に分けて fill に足す。 */
+function pushFan(fill: number[], outline: ArrayLike<number>) {
+  const [x = 0, y = 0] = [outline[0], outline[1]];
+  for (let n = 2; n + 3 < outline.length; n += 2) {
+    fill.push(
+      x,
+      y,
+      outline[n] ?? 0,
+      outline[n + 1] ?? 0,
+      outline[n + 2] ?? 0,
+      outline[n + 3] ?? 0
     );
-    for (const [e0, e1] of SQUARE_SEGMENTS[index] ?? []) {
-      lines.push(
-        edgeX[e0] ?? 0,
-        edgeY[e0] ?? 0,
-        edgeX[e1] ?? 0,
-        edgeY[e1] ?? 0
-      );
-    }
-    // 塗り：角と辺の点を反時計回りにたどり、内側の角と境界の点だけで多角形を作る
-    polygon.length = 0;
-    appendCellPolygon(index, polygon, origin, i, spacing, j, edgeX, edgeY);
-    for (let p = 2; p + 3 < polygon.length; p += 2) {
-      fill.push(
-        polygon[0] ?? 0,
-        polygon[1] ?? 0,
-        polygon[p] ?? 0,
-        polygon[p + 1] ?? 0,
-        polygon[p + 2] ?? 0,
-        polygon[p + 3] ?? 0
-      );
-    }
-  }
-}
-
-function interpolateSquareEdges(
-  corner: Float64Array<ArrayBuffer>,
-  interpolate: boolean,
-  iso: number,
-  edgeX: Float64Array<ArrayBuffer>,
-  origin: readonly [number, number],
-  i: number,
-  spacing: number,
-  edgeY: Float64Array<ArrayBuffer>,
-  j: number
-) {
-  for (let e = 0; e < 4; e++) {
-    const a = e;
-    const b = (e + 1) % 4;
-    const va = corner[a] ?? 0;
-    const vb = corner[b] ?? 0;
-    const t =
-      interpolate && Math.abs(vb - va) > 1e-9 ? (iso - va) / (vb - va) : 0.5;
-    const [ax, ay] = SQUARE_CORNERS[a] ?? SQUARE_CORNERS[0];
-    const [bx, by] = SQUARE_CORNERS[b] ?? SQUARE_CORNERS[0];
-    edgeX[e] = origin[0] + (i + ax + (bx - ax) * t) * spacing;
-    edgeY[e] = origin[1] + (j + ay + (by - ay) * t) * spacing;
-  }
-}
-
-function appendCellPolygon(
-  index: number,
-  polygon: number[],
-  origin: readonly [number, number],
-  i: number,
-  spacing: number,
-  j: number,
-  edgeX: Float64Array<ArrayBuffer>,
-  edgeY: Float64Array<ArrayBuffer>
-) {
-  for (let c = 0; c < 4; c++) {
-    const inside = (index & (1 << c)) !== 0;
-    const nextInside = (index & (1 << ((c + 1) % 4))) !== 0;
-    if (inside) {
-      const [cx, cy] = SQUARE_CORNERS[c] ?? SQUARE_CORNERS[0];
-      polygon.push(
-        origin[0] + (i + cx) * spacing,
-        origin[1] + (j + cy) * spacing
-      );
-    }
-    if (inside !== nextInside) {
-      polygon.push(edgeX[c] ?? 0, edgeY[c] ?? 0);
-    }
   }
 }

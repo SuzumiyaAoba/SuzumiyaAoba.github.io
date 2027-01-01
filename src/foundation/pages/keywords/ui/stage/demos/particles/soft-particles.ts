@@ -40,7 +40,13 @@ export const demo: DemoModule = {
       hint: "赤いほど、背後の物体に近いため薄くしている部分です。",
     },
   ],
-  legend: [{ color: palette.coral, label: "深度差で薄めた部分（表示時）" }],
+  legend: [
+    {
+      color: palette.coral,
+      label: "深度差で薄めた部分",
+      when: [{ key: "debug", is: [true] }],
+    },
+  ],
   setup(context) {
     const { scene, params, renderer, camera } = context;
     const random = rng(8);
@@ -189,8 +195,8 @@ export const demo: DemoModule = {
         context.readout("霧の板", `${PUFFS} 枚`);
         context.caption(
           params["soft"] === true
-            ? "粒子の深度と、その画素に描かれている物体の深度の差が小さいほど透明にする。板が床や柱に刺さる線が消え、霧が地面に溶け込む。"
-            : "板は平面なので、床や柱と交わるところで切り取られ、硬い直線の境界がくっきり見えてしまう。"
+            ? "粒子の深度と、その奥にある物体の深度の差が小さいほど透明にする。板が床や柱に刺さる線が消え、境目が溶け込む。"
+            : "板は平面なので、床や柱と交わるところで切り取られ、硬い直線の境目がくっきり見える。"
         );
       },
     };
