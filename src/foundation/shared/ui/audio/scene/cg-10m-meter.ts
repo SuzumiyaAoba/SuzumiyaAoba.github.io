@@ -1,10 +1,11 @@
-import {
-  ExtrudeGeometry,
-  MeshPhysicalMaterial,
-  MeshStandardMaterial,
-  Shape,
-} from "three";
+import { MeshPhysicalMaterial, MeshStandardMaterial, Shape } from "three";
 import type { ModelParts } from "./parts";
+import { extrudeGeometry } from "./extrude-geometry";
+import {
+  sealedGlass,
+  showOnlyThroughGlass,
+  showThroughGlass,
+} from "./glass-visibility";
 
 export const cg10mMeter = {
   front: 115,
@@ -112,7 +113,7 @@ function cg10mMovementCoverGeometry() {
     true
   );
   cover.closePath();
-  return new ExtrudeGeometry(cover, {
+  return extrudeGeometry(cover, {
     depth: 0.35,
     bevelEnabled: true,
     bevelSize: 0.08,
@@ -137,7 +138,7 @@ export function createCg10mMeter(parts: ModelParts) {
   face.material.transparent = false;
   face.material.alphaTest = 0.3;
   face.material.depthWrite = true;
-  parts.lathe(
+  const lining = parts.lathe(
     [
       [radius + 0.1, -6.1],
       [radius + 0.1, -2.6],
@@ -155,7 +156,7 @@ export function createCg10mMeter(parts: ModelParts) {
   blade.lineTo(0.2, -1.6);
   blade.closePath();
   const needle = parts.mesh(
-    new ExtrudeGeometry(blade, {
+    extrudeGeometry(blade, {
       depth: 0.1,
       bevelEnabled: true,
       bevelSize: 0.015,
@@ -171,7 +172,7 @@ export function createCg10mMeter(parts: ModelParts) {
     "Tapered moving-coil pointer separated from the printed scale"
   );
   needle.rotation.z = 0.42;
-  parts.mesh(
+  const cover = parts.mesh(
     cg10mMovementCoverGeometry(),
     new MeshPhysicalMaterial({
       color: 0x02_03_04,
@@ -198,6 +199,8 @@ export function createCg10mMeter(parts: ModelParts) {
   legend.material.transparent = false;
   legend.material.alphaTest = 0.3;
   legend.material.depthWrite = true;
+  showThroughGlass(lining);
+  showOnlyThroughGlass(face, needle, cover, legend);
   const lens = parts.lathe(
     [
       [0, -0.08],
@@ -212,17 +215,20 @@ export function createCg10mMeter(parts: ModelParts) {
       [0, 0.45],
     ],
     [0, y, front + lensDepth],
-    new MeshPhysicalMaterial({
-      color: 0xff_ff_ff,
-      transmission: 1,
-      thickness: 0.55,
-      ior: 1.5,
-      roughness: 0.015,
-      specularIntensity: 0.55,
-      attenuationColor: 0xe6_f2_ff,
-      attenuationDistance: 100,
-      envMapIntensity: 0.5,
-    }),
+    sealedGlass(
+      new MeshPhysicalMaterial({
+        color: 0xff_ff_ff,
+        transmission: 1,
+        thickness: 0.55,
+        ior: 1.5,
+        roughness: 0.015,
+        specularIntensity: 0.55,
+        attenuationColor: 0xe6_f2_ff,
+        attenuationDistance: 100,
+        envMapIntensity: 0.5,
+      }),
+      0x80_80_80
+    ),
     "Convex meter glass with physical transmission and refraction"
   );
   lens.userData["castShadow"] = false;

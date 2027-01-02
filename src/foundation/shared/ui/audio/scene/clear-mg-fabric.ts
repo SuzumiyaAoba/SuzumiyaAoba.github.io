@@ -4,68 +4,57 @@ import {
   Float32BufferAttribute,
   LinearFilter,
   LinearMipmapLinearFilter,
+  RedFormat,
   RepeatWrapping,
+  RGFormat,
   SRGBColorSpace,
   Vector3,
 } from "three";
-import { clearMgPadPerforations } from "./clear-mg-geometry";
+import type { clearMgPadPerforations } from "./clear-mg-geometry";
+import { createNoiseRows, createRandom } from "./value-noise";
 
 type SurfacePoint = (u: number, v: number) => Vector3;
+type Perforations = ReturnType<typeof clearMgPadPerforations>;
 
-function fabricNoise(cells: number) {
-  let seed = cells * 603;
-  const samples = Array.from({ length: cells * cells }, () => {
-    seed = (seed * 48_271) % 2_147_483_647;
-    return seed / 2_147_483_647;
-  });
-  const at = (x: number, y: number) =>
-    samples[(y % cells) * cells + (x % cells)] ?? 0;
-  return (x: number, y: number) => {
-    const column = Math.floor(x);
-    const row = Math.floor(y);
-    const fx = x - column;
-    const fy = y - row;
-    const u = fx * fx * (3 - 2 * fx);
-    const v = fy * fy * (3 - 2 * fy);
-    return (
-      (at(column, row) * (1 - u) + at(column + 1, row) * u) * (1 - v) +
-      (at(column, row + 1) * (1 - u) + at(column + 1, row + 1) * u) * v
-    );
-  };
+function fabricNoise(cells: number, size: number) {
+  const random = createRandom(cells * 603);
+  const samples = Float64Array.from({ length: cells * cells }, random);
+  return createNoiseRows(samples, cells, size);
 }
 
 /** 起毛の濃淡・繊維の高さ・粗さを別々の色空間で扱う。 */
 export function createClearMgFabricTextures() {
   const size = 512;
   const color = new Uint8Array(size * size * 4);
-  const height = new Uint8Array(size * size * 4);
-  const roughness = new Uint8Array(size * size * 4);
-  const napNoise = fabricNoise(24);
-  const clumpNoise = fabricNoise(64);
-  let seed = 603;
+  const height = new Uint8Array(size * size);
+  const roughness = new Uint8Array(size * size * 2);
+  const readNap = fabricNoise(24, size);
+  const readClump = fabricNoise(64, size);
+  const naps = new Float64Array(size);
+  const clumps = new Float64Array(size);
+  const random = createRandom(603);
   for (let y = 0; y < size; y += 1) {
+    readNap(y, naps);
+    readClump(y, clumps);
     for (let x = 0; x < size; x += 1) {
-      seed = (seed * 48_271) % 2_147_483_647;
-      const fiber = seed / 2_147_483_647;
-      const nap = napNoise((x / size) * 24, (y / size) * 24);
-      const clump = clumpNoise((x / size) * 64, (y / size) * 64);
-      const index = (y * size + x) * 4;
-      for (const [pixels, shade] of [
-        [color, 183 + nap * 38 + clump * 18 + fiber * 16],
-        [height, 85 + clump * 48 + fiber * 100],
-        [roughness, 231 + nap * 14 + fiber * 10],
-      ] as const) {
-        pixels[index] = shade;
-        pixels[index + 1] = shade;
-        pixels[index + 2] = shade;
-        pixels[index + 3] = 255;
-      }
+      const fiber = random();
+      const nap = naps[x] ?? 0;
+      const clump = clumps[x] ?? 0;
+      const index = y * size + x;
+      const shade = 183 + nap * 38 + clump * 18 + fiber * 16;
+      color[index * 4] = shade;
+      color[index * 4 + 1] = shade;
+      color[index * 4 + 2] = shade;
+      color[index * 4 + 3] = 255;
+      height[index] = 85 + clump * 48 + fiber * 100;
+      roughness[index * 2 + 1] = 231 + nap * 14 + fiber * 10;
     }
   }
   const textures = {
     color: new DataTexture(color, size, size),
-    height: new DataTexture(height, size, size),
-    roughness: new DataTexture(roughness, size, size),
+    // 凹凸は R、粗さは G だけが読まれる。
+    height: new DataTexture(height, size, size, RedFormat),
+    roughness: new DataTexture(roughness, size, size, RGFormat),
   };
   textures.color.colorSpace = SRGBColorSpace;
   for (const texture of Object.values(textures)) {
@@ -81,27 +70,53 @@ export function createClearMgFabricTextures() {
   return textures;
 }
 
-/** 赤いクッションの短い起毛。一本ずつ向きを変え、輪郭にも柔らかさを残す。 */
-export function createClearMgPile(pointAt: SurfacePoint) {
-  const positions: number[] = [];
-  const perforations = clearMgPadPerforations();
-  let seed = 245;
-  const random = () => {
-    seed = (seed * 48_271) % 2_147_483_647;
-    return seed / 2_147_483_647;
+/** 一周する座標の、近いほうの差。 */
+function turnBetween(first: number, second: number) {
+  const delta = Math.abs(first - second);
+  return Math.min(delta, Math.PI * 2 - delta);
+}
+
+/** 穴とその縁に当たるかを調べる関数を返す。穴は段に並ぶので、近い段の穴だけを比べる。 */
+function createPerforationTest(perforations: Perforations) {
+  // 穴の大きさに対する、起毛を植えない範囲の二乗。
+  const limit = 1.2;
+  const rows = new Map<number, Perforations>();
+  for (const hole of perforations) {
+    const row = rows.get(hole.v) ?? [];
+    row.push(hole);
+    rows.set(hole.v, row);
+  }
+  const reach =
+    Math.max(...perforations.map(({ radiusV }) => radiusV)) * Math.sqrt(limit);
+  return (u: number, v: number) => {
+    for (const [height, holes] of rows) {
+      const dv = turnBetween(v, height);
+      const isPerforated =
+        dv < reach &&
+        holes.some((hole) => {
+          const du = turnBetween(u, hole.u);
+          return (du / hole.radiusU) ** 2 + (dv / hole.radiusV) ** 2 < limit;
+        });
+      if (isPerforated) {
+        return true;
+      }
+    }
+    return false;
   };
+}
+
+/** 赤いクッションの短い起毛。一本ずつ向きを変え、輪郭にも柔らかさを残す。 */
+export function createClearMgPile(
+  pointAt: SurfacePoint,
+  perforations: Perforations
+) {
+  const positions: number[] = [];
+  const isPerforated = createPerforationTest(perforations);
+  const random = createRandom(245);
   for (let fiber = 0; fiber < 6500; fiber += 1) {
     const u = random() * Math.PI * 2;
     const v = random() * Math.PI * 2;
-    if (
-      perforations.some((hole) => {
-        const deltaU = Math.abs(u - hole.u);
-        const deltaV = Math.abs(v - hole.v);
-        const du = Math.min(deltaU, Math.PI * 2 - deltaU);
-        const dv = Math.min(deltaV, Math.PI * 2 - deltaV);
-        return (du / hole.radiusU) ** 2 + (dv / hole.radiusV) ** 2 < 1.2;
-      })
-    ) {
+    if (isPerforated(u, v)) {
       continue;
     }
     const point = pointAt(u, v);

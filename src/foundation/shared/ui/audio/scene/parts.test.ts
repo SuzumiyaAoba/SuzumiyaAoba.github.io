@@ -11,7 +11,10 @@ it.each([
 ])(
   "%s × %s mm の印字画像を長辺 %s px 内に収める",
   (width, height, resolution, expectedWidth, expectedHeight) => {
-    const context = { scale: vi.fn<CanvasRenderingContext2D["scale"]>() };
+    const context = {
+      scale: vi.fn<CanvasRenderingContext2D["scale"]>(),
+      getImageData: () => ({ data: [] }),
+    };
     const canvas = { width: 0, height: 0, getContext: () => context };
     vi.stubGlobal("document", { createElement: () => canvas });
     const draw = vi.fn<(context: CanvasRenderingContext2D) => void>();

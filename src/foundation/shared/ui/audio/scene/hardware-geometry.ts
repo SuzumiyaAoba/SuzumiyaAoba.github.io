@@ -1,4 +1,5 @@
-import { ExtrudeGeometry, Path, Shape } from "three";
+import { Path, Shape } from "three";
+import { extrudeGeometry } from "./extrude-geometry";
 
 /** 平面に十字を描く代わりに、面取りされたねじ頭へ工具穴を切る。 */
 export function screwHeadGeometry() {
@@ -28,7 +29,7 @@ export function screwHeadGeometry() {
   }
   recess.closePath();
   head.holes.push(recess);
-  return new ExtrudeGeometry(head, {
+  return extrudeGeometry(head, {
     depth: 0.24,
     bevelEnabled: true,
     bevelThickness: 0.07,

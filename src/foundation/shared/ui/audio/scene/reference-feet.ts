@@ -1,13 +1,8 @@
-import {
-  BufferGeometry,
-  ExtrudeGeometry,
-  Float32BufferAttribute,
-  Path,
-  Shape,
-  ShapeGeometry,
-} from "three";
-import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
+import { Path, Shape } from "three";
 import type { ModelParts } from "./parts";
+import { extrudeGeometry, shapeGeometry } from "./extrude-geometry";
+import { reshapeGeometry } from "./curve-detail";
+import { projectUv } from "./surface-uv";
 
 function footOutline() {
   const shape = new Shape();
@@ -18,8 +13,11 @@ function footOutline() {
   return shape;
 }
 
+// 受け皿の底面の高さ。
+const undersideZ = -0.35;
+
 function lowerCupGeometry() {
-  const source = new ExtrudeGeometry(footOutline(), {
+  const cup = extrudeGeometry(footOutline(), {
     depth: 2.7,
     bevelEnabled: true,
     bevelSize: 0.35,
@@ -27,33 +25,19 @@ function lowerCupGeometry() {
     bevelSegments: 5,
     curveSegments: 64,
   });
-  const positions = source.getAttribute("position");
-  const vertices: number[] = [];
-  for (let vertex = 0; vertex < positions.count; vertex += 3) {
-    if (
-      [vertex, vertex + 1, vertex + 2].every(
-        (index) => positions.getZ(index) < -0.3499
-      )
-    ) {
-      continue;
-    }
-    vertices.push(vertex, vertex + 1, vertex + 2);
-  }
-  const geometry = new BufferGeometry();
-  for (const [name, attribute] of Object.entries(source.attributes)) {
-    const values: number[] = [];
-    for (const vertex of vertices) {
-      for (let component = 0; component < attribute.itemSize; component += 1) {
-        values.push(attribute.getComponent(vertex, component));
-      }
-    }
-    geometry.setAttribute(
-      name,
-      new Float32BufferAttribute(values, attribute.itemSize)
+  // 旋盤面は別メッシュで張るため、同じ位置の底面を残さない。
+  return reshapeGeometry(cup, (geometry) => {
+    const positions = geometry.getAttribute("position");
+    const corners = [...(geometry.getIndex()?.array ?? [])];
+    const isUnderside = (corner: number | undefined) =>
+      corner !== undefined && positions.getZ(corner) < undersideZ + 1e-4;
+    geometry.setIndex(
+      corners.filter((_, index) => {
+        const first = index - (index % 3);
+        return !corners.slice(first, first + 3).every(isUnderside);
+      })
     );
-  }
-  source.dispose();
-  return toCreasedNormals(geometry, Math.PI / 4);
+  });
 }
 
 /** 底面写真の工具穴と、分離した受け皿・一点支持ピンを再現する。 */
@@ -61,18 +45,11 @@ export function createReferenceFeet(parts: ModelParts) {
   const endFace = parts.turnedFace().clone();
   endFace.color.setHex(0xb9_b7_ae);
   endFace.roughness = 0.26;
-  // 旋盤面は別メッシュで張るため、同じ位置の底面を残さない。
   const lowerGeometry = lowerCupGeometry();
-  const faceGeometry = new ShapeGeometry(footOutline(), 64);
-  const positions = faceGeometry.getAttribute("position");
-  const uvs = faceGeometry.getAttribute("uv");
-  for (let vertex = 0; vertex < positions.count; vertex += 1) {
-    uvs.setXY(
-      vertex,
-      positions.getX(vertex) / 41 + 0.5,
-      positions.getY(vertex) / 41 + 0.5
-    );
-  }
+  const faceGeometry = projectUv(shapeGeometry(footOutline(), 64), (x, y) => [
+    x / 41 + 0.5,
+    y / 41 + 0.5,
+  ]);
   for (const [x, z] of [
     [-104, 88],
     [104, 88],

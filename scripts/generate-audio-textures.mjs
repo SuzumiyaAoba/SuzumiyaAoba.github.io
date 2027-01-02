@@ -10,68 +10,65 @@ import path from "node:path";
 import sharp from "sharp";
 import { z } from "zod";
 
-const root = path.resolve(import.meta.dirname, "..");
-const sceneDirectory = "src/foundation/shared/ui/audio/scene";
-const manifestPath = path.join(root, sceneDirectory, "audio-textures.json");
-const sourceFiles = [
-  "catalog.ts",
-  "hd-800s.ts",
-  "ha-1a.ts",
-  "kantof.ts",
-  "cinnamon.ts",
-  "../hd-800s-grille.ts",
-];
-const hash = createHash("sha256");
-const sources = await Promise.all(
-  sourceFiles.map(async (file) => ({
-    file,
-    source: await readFile(
-      path.join(root, sceneDirectory, "texture-sources", file)
-    ),
-  }))
-);
-for (const { file, source } of sources) {
-  hash.update(file);
-  hash.update(source);
-}
-const sourceHash = hash.digest("hex");
-const textureSchema = z.object({
-  url: z.string(),
-  previewUrl: z.string(),
-  width: z.number(),
-  height: z.number(),
-  digest: z.string(),
-  previewDigest: z.string(),
-});
-const manifestSchema = z.object({
-  sourceHash: z.string(),
-  textures: z.record(z.string(), textureSchema),
-});
+// 端末側で描き直す模様は、描き終わるまでの間だけ使うので、この幅まで縮めて配る。
+const previewWidth = 128;
 
-if (process.argv.includes("--check")) {
-  const manifest = manifestSchema.parse(
-    JSON.parse(await readFile(manifestPath, "utf-8"))
+const root = path.resolve(import.meta.dirname, "..");
+const sceneDirectory = path.join(root, "src/foundation/shared/ui/audio/scene");
+const manifestPath = path.join(sceneDirectory, "audio-textures.json");
+const outputDirectory = path.join(root, "public/assets/audio/textures");
+const publicPath = "/assets/audio/textures";
+
+/** @param {Buffer} content 名前に付ける要約を求めるファイルの中身。 */
+function shortDigest(content) {
+  return createHash("sha256").update(content).digest("hex").slice(0, 12);
+}
+
+async function hashSources() {
+  const generators = await readdir(
+    path.join(sceneDirectory, "texture-sources")
   );
+  const files = [
+    ...generators
+      .filter((file) => !file.endsWith(".test.ts"))
+      .toSorted()
+      .map((file) => `texture-sources/${file}`),
+    "hd-800s-grille-layout.ts",
+    "value-noise.ts",
+  ];
+  const sources = await Promise.all(
+    files.map(async (file) => await readFile(path.join(sceneDirectory, file)))
+  );
+  const hash = createHash("sha256");
+  for (const [index, source] of sources.entries()) {
+    hash.update(files[index] ?? "");
+    hash.update(source);
+  }
+  return hash.digest("hex");
+}
+
+/** @param {string} sourceHash 今の生成元から求めた要約。 */
+async function checkTextures(sourceHash) {
+  const manifest = z
+    .object({ sourceHash: z.string(), urls: z.record(z.string(), z.string()) })
+    .parse(JSON.parse(await readFile(manifestPath, "utf-8")));
   if (manifest.sourceHash !== sourceHash) {
     throw new Error(
       "Audio textures are stale. Run npm run build:audio-textures."
     );
   }
   await Promise.all(
-    Object.values(manifest.textures).flatMap((texture) =>
-      [
-        { url: texture.url, digest: texture.digest },
-        { url: texture.previewUrl, digest: texture.previewDigest },
-      ].map(async ({ url, digest }) => {
-        const image = await readFile(path.join(root, "public", url));
-        if (createHash("sha256").update(image).digest("hex") !== digest) {
-          throw new Error(`Audio texture is missing or modified: ${url}`);
-        }
-      })
-    )
+    Object.entries(manifest.urls).map(async ([name, url]) => {
+      const image = await readFile(path.join(root, "public", url));
+      if (url !== `${publicPath}/${name}.${shortDigest(image)}.webp`) {
+        throw new Error(`Audio texture is modified: ${url}`);
+      }
+    })
   );
   console.log("Audio textures are up to date.");
-} else {
+}
+
+async function captureTextures() {
   const { createServer } = await import("vite");
   const { chromium } = await import("playwright");
   const server = await createServer({
@@ -112,96 +109,64 @@ if (process.argv.includes("--check")) {
       throw new Error("Cannot start the audio texture generator.");
     }
     await page.goto(url);
-    const images = await page.evaluate(async () => {
-      const { captureAudioTextureSources } =
+    return await page.evaluate(async () => {
+      const { captureAudioTextures } =
         await import("../src/foundation/shared/ui/audio/scene/texture-sources/catalog.ts");
-      return captureAudioTextureSources();
+      return captureAudioTextures();
     });
-    const outputDirectory = path.join(root, "public/assets/audio/textures");
-    await mkdir(outputDirectory, { recursive: true });
-    const outputs = await Promise.all(
-      images.map(async ({ name, width, height, png }) => {
-        const source = Buffer.from(png, "base64");
-        const full = sharp(source)
-          .removeAlpha()
-          .webp({ lossless: true, effort: 6 })
-          .toBuffer();
-        const thumbnail =
-          width > 128
-            ? sharp(source)
-                .removeAlpha()
-                .resize({ width: 128 })
-                .webp({ lossless: true, effort: 6 })
-                .toBuffer()
-            : full;
-        const [image, preview] = await Promise.all([full, thumbnail]);
-        const [originalPixels, encodedPixels] = await Promise.all([
-          sharp(source).removeAlpha().raw().toBuffer(),
-          sharp(image).removeAlpha().raw().toBuffer(),
-        ]);
-        if (!originalPixels.equals(encodedPixels)) {
-          throw new Error(
-            `Audio texture compression changed the pixels: ${name}`
-          );
-        }
-        const digest = createHash("sha256").update(image).digest("hex");
-        const previewDigest = createHash("sha256")
-          .update(preview)
-          .digest("hex");
-        const filename = `${name}.${digest.slice(0, 12)}.webp`;
-        const previewFilename = `${name}.${previewDigest.slice(0, 12)}.webp`;
-        await writeFile(path.join(outputDirectory, filename), image);
-        if (previewFilename !== filename) {
-          await writeFile(path.join(outputDirectory, previewFilename), preview);
-        }
-        return {
-          name,
-          imageBytes: image.length,
-          previewBytes: preview.length,
-          files: [filename, previewFilename],
-          texture: {
-            url: `/assets/audio/textures/${filename}`,
-            previewUrl: `/assets/audio/textures/${previewFilename}`,
-            width,
-            height,
-            digest,
-            previewDigest,
-          },
-        };
-      })
-    );
-    const generatedFiles = new Set(outputs.flatMap((output) => output.files));
-    await Promise.all(
-      (await readdir(outputDirectory))
-        .filter(
-          (file) =>
-            /\.[a-f0-9]{12}\.(?:png|webp)$/u.test(file) &&
-            !generatedFiles.has(file)
-        )
-        .map(async (file) => {
-          await unlink(path.join(outputDirectory, file));
-        })
-    );
-    const textures = Object.fromEntries(
-      outputs.map((output) => [output.name, output.texture])
-    );
-    await writeFile(
-      manifestPath,
-      `${JSON.stringify({ sourceHash, textures }, null, 2)}\n`
-    );
-    const imageBytes = outputs.reduce(
-      (sum, output) => sum + output.imageBytes,
-      0
-    );
-    const previewBytes = outputs.reduce(
-      (sum, output) => sum + output.previewBytes,
-      0
-    );
-    console.log(
-      `Generated ${images.length} audio textures (preview ${Math.round(previewBytes / 1024)} KiB, full ${Math.round(imageBytes / 1024)} KiB).`
-    );
   } finally {
     await browser?.close();
     await server.close();
   }
 }
+
+/** @param {{ name: string; painted: boolean; png: string }} texture 描いた模様。png は base64。 */
+async function encodeTexture({ name, painted, png }) {
+  const source = sharp(Buffer.from(png, "base64")).removeAlpha();
+  const image = painted ? source.resize({ width: previewWidth }) : source;
+  const [pixels, content] = await Promise.all([
+    image.clone().raw().toBuffer(),
+    image.clone().webp({ lossless: true, effort: 6 }).toBuffer(),
+  ]);
+  const decoded = await sharp(content).removeAlpha().raw().toBuffer();
+  if (!pixels.equals(decoded)) {
+    throw new Error(`Audio texture compression changed the pixels: ${name}`);
+  }
+  return { name, content, file: `${name}.${shortDigest(content)}.webp` };
+}
+
+/** @param {string} sourceHash 今の生成元から求めた要約。 */
+async function buildTextures(sourceHash) {
+  const captured = await captureTextures();
+  const images = await Promise.all(captured.map(encodeTexture));
+  images.sort((a, b) => a.name.localeCompare(b.name, "en"));
+  await mkdir(outputDirectory, { recursive: true });
+  await Promise.all(
+    images.map(async ({ content, file }) => {
+      await writeFile(path.join(outputDirectory, file), content);
+    })
+  );
+  const files = new Set(images.map(({ file }) => file));
+  const outdated = (await readdir(outputDirectory)).filter(
+    (file) => /\.[a-f0-9]{12}\.(?:png|webp)$/u.test(file) && !files.has(file)
+  );
+  await Promise.all(
+    outdated.map(async (file) => {
+      await unlink(path.join(outputDirectory, file));
+    })
+  );
+  const urls = Object.fromEntries(
+    images.map(({ name, file }) => [name, `${publicPath}/${file}`])
+  );
+  await writeFile(
+    manifestPath,
+    `${JSON.stringify({ sourceHash, urls }, null, 2)}\n`
+  );
+  const bytes = images.reduce((sum, { content }) => sum + content.length, 0);
+  console.log(
+    `Generated ${images.length} audio textures (${Math.round(bytes / 1024)} KiB).`
+  );
+}
+
+const run = process.argv.includes("--check") ? checkTextures : buildTextures;
+await run(await hashSources());

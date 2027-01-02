@@ -1,10 +1,5 @@
-import {
-  BackSide,
-  CylinderGeometry,
-  RingGeometry,
-  TorusGeometry,
-  Vector3,
-} from "three";
+import { BackSide, Vector3 } from "three";
+import { partsAddedBy, showThroughGlass } from "./glass-visibility";
 import { createSigmaSocket } from "./sigma-pro-sockets";
 import type { SigmaParts } from "./sigma-pro-parts";
 import {
@@ -14,6 +9,11 @@ import {
   sigmaKnobGeometry,
   sigmaOutputs,
 } from "./sigma-pro-geometry";
+import {
+  cylinderGeometry,
+  ringGeometry,
+  torusGeometry,
+} from "./round-geometry";
 
 function knobSetScrew(parts: SigmaParts) {
   const direction = new Vector3(
@@ -25,14 +25,14 @@ function knobSetScrew(parts: SigmaParts) {
   const wallMaterial = parts.machined.clone();
   wallMaterial.side = BackSide;
   const wall = parts.mesh(
-    new CylinderGeometry(1.02, 1.02, 1.8, 48, 1, true),
+    cylinderGeometry(1.02, 1.02, 1.8, 48, 1, true),
     wallMaterial,
     center.clone().addScaledVector(direction, 7.1).toArray(),
     "Radial volume-knob set-screw bore wall"
   );
   wall.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), direction);
   const rim = parts.mesh(
-    new RingGeometry(1.02, 1.26, 64),
+    ringGeometry(1.02, 1.26, 64),
     parts.machined,
     center.clone().addScaledVector(direction, 8.03).toArray(),
     "Chamfered mouth of the radial knob set-screw bore"
@@ -47,7 +47,7 @@ function knobSetScrew(parts: SigmaParts) {
   floor.quaternion.copy(rim.quaternion);
 }
 
-export function createSigmaFront(parts: SigmaParts) {
+function jacksAndKnob(parts: SigmaParts) {
   parts.mesh(
     sigmaFrontGeometry(),
     parts.aluminium,
@@ -66,38 +66,6 @@ export function createSigmaFront(parts: SigmaParts) {
       label !== "6.35mm SE"
     );
   }
-  parts.text(
-    "SIGMA Pro",
-    2.35,
-    [-3, 16.9, SIGMA_FRONT + 0.12],
-    "Solid laser-etched product name",
-    parts.ink,
-    "serif"
-  );
-  parts.text(
-    "Portable DAC With Headphone Amplifier",
-    0.9,
-    [-3, 14.2, SIGMA_FRONT + 0.12],
-    "Solid front-panel product subtitle",
-    parts.ink,
-    "sans",
-    36
-  );
-  for (const { x, label } of sigmaOutputs) {
-    parts.text(
-      label,
-      0.8,
-      [x, 1.75, SIGMA_FRONT + 0.12],
-      "Solid headphone output legends"
-    );
-  }
-  parts.text(
-    "VOL",
-    0.8,
-    [37, 1.75, SIGMA_FRONT + 0.12],
-    "Solid volume control legend"
-  );
-
   parts.cylinder(
     6.75,
     1.4,
@@ -132,11 +100,55 @@ export function createSigmaFront(parts: SigmaParts) {
   const arc = (Math.PI * 2) / 3 - 0.045;
   for (let index = 0; index < 3; index += 1) {
     const lip = parts.mesh(
-      new TorusGeometry(7.28, 0.13, 10, 96, arc),
+      torusGeometry(7.28, 0.13, 10, 96, arc),
       parts.machined,
       [27.5, 10, 77.42],
       "Polished front lip with three machining breaks"
     );
     lip.rotation.z = (index * Math.PI * 2) / 3 + 0.025;
   }
+}
+
+function lettering(parts: SigmaParts) {
+  parts.text(
+    "SIGMA Pro",
+    2.35,
+    [-3, 16.9, SIGMA_FRONT + 0.12],
+    "Solid laser-etched product name",
+    parts.ink,
+    "serif"
+  );
+  parts.text(
+    "Portable DAC With Headphone Amplifier",
+    0.9,
+    [-3, 14.2, SIGMA_FRONT + 0.12],
+    "Solid front-panel product subtitle",
+    parts.ink,
+    "sans",
+    36
+  );
+  for (const { x, label } of sigmaOutputs) {
+    parts.text(
+      label,
+      0.8,
+      [x, 1.75, SIGMA_FRONT + 0.12],
+      "Solid headphone output legends"
+    );
+  }
+  parts.text(
+    "VOL",
+    0.8,
+    [37, 1.75, SIGMA_FRONT + 0.12],
+    "Solid volume control legend"
+  );
+}
+
+export function createSigmaFront(parts: SigmaParts) {
+  // 端子やつまみの裏側は、天面のガラスを斜めにのぞくと見える。
+  showThroughGlass(
+    ...partsAddedBy(parts.root, () => {
+      jacksAndKnob(parts);
+    })
+  );
+  lettering(parts);
 }

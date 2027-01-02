@@ -2,12 +2,10 @@ import {
   CatmullRomCurve3,
   BufferGeometry,
   DoubleSide,
-  ExtrudeGeometry,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   Path,
   Shape,
-  TubeGeometry,
   Vector3,
 } from "three";
 import type { Material, Camera } from "three";
@@ -24,11 +22,39 @@ import {
 } from "./hd-800s-geometry";
 import { createHd800sTextures } from "./hd-800s-textures";
 import { createDetailLevels } from "./detail-levels";
+import { extrudeGeometry } from "./extrude-geometry";
+import { tubeGeometry } from "./tube-geometry";
+import { fitUv } from "./surface-uv";
 
 function ellipticalOutline(width: number, height: number) {
   const shape = new Shape();
   shape.absellipse(0, 0, width / 2, height / 2, 0, Math.PI * 2, false, 0);
   return shape;
+}
+
+function plateGeometry(outline: Shape, depth: number, bevel: number) {
+  return fitUv(
+    extrudeGeometry(outline, {
+      depth,
+      bevelEnabled: bevel > 0,
+      bevelSize: bevel,
+      bevelThickness: bevel,
+      bevelSegments: 6,
+      curveSegments: 96,
+    })
+  );
+}
+
+function pipingGeometry(points: readonly Vector3[], radius: number) {
+  const curve = new CatmullRomCurve3([...points], true);
+  return tubeGeometry(curve, 192, radius, 8, true);
+}
+
+function cableGeometry(points: readonly Position[]) {
+  const curve = new CatmullRomCurve3(
+    points.map((point) => new Vector3(...point))
+  );
+  return tubeGeometry(curve, 64, 1.5, 16, false);
 }
 
 export function createHd800sParts() {
@@ -141,31 +167,13 @@ export function createHd800sParts() {
     material: Material,
     name: string,
     bevel = 0.5
-  ) => {
-    const geometry = new ExtrudeGeometry(outline, {
-      depth,
-      bevelEnabled: bevel > 0,
-      bevelSize: bevel,
-      bevelThickness: bevel,
-      bevelSegments: 6,
-      curveSegments: 96,
-    });
-    geometry.computeBoundingBox();
-    const bounds = geometry.boundingBox;
-    if (bounds) {
-      const positions = geometry.getAttribute("position");
-      const uvs = geometry.getAttribute("uv");
-      for (let index = 0; index < positions.count; index += 1) {
-        uvs.setXY(
-          index,
-          (positions.getX(index) - bounds.min.x) /
-            (bounds.max.x - bounds.min.x),
-          (positions.getY(index) - bounds.min.y) / (bounds.max.y - bounds.min.y)
-        );
-      }
-    }
-    return parts.mesh(geometry, material, position, name);
-  };
+  ) =>
+    parts.mesh(
+      parts.shared(plateGeometry, outline, depth, bevel),
+      material,
+      position,
+      name
+    );
 
   const ovalRing = (
     outer: readonly [number, number],
@@ -184,19 +192,13 @@ export function createHd800sParts() {
   };
 
   const piping = (
-    points: Vector3[],
+    points: readonly Vector3[],
     radius: number,
     material: Material,
     name: string
   ) =>
     parts.mesh(
-      new TubeGeometry(
-        new CatmullRomCurve3(points, true),
-        192,
-        radius,
-        8,
-        true
-      ),
+      parts.shared(pipingGeometry, points, radius),
       material,
       [0, 0, 0],
       name
@@ -223,22 +225,19 @@ export function createHd800sParts() {
     height: number,
     position: Position,
     draw: (context: CanvasRenderingContext2D) => void,
-    name: string
-  ) => {
-    const decal = parts.print(width, height, [0, 0, 0], draw, name, 1024);
-    decal.removeFromParent();
-    return parts.mesh(geometry, decal.material, position, name);
-  };
+    name: string,
+    resolution = 1024
+  ) =>
+    parts.mesh(
+      geometry,
+      parts.label(width, height, draw, resolution),
+      position,
+      name
+    );
 
   const cable = (points: readonly Position[], name: string) =>
     parts.mesh(
-      new TubeGeometry(
-        new CatmullRomCurve3(points.map((point) => new Vector3(...point))),
-        64,
-        1.5,
-        16,
-        false
-      ),
+      parts.shared(cableGeometry, points),
       parts.rubber,
       [0, 0, 0],
       name

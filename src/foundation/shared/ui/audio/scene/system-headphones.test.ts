@@ -11,6 +11,7 @@ import { createClearMgPro } from "./clear-mg-pro";
 import { createHd800s } from "./hd-800s";
 import { createIe600 } from "./ie-600";
 import { createSystemHeadphones } from "./system-headphones";
+import { stubCanvas } from "./test-fixtures";
 
 vi.mock(import("./hd-800s"), () => ({
   createHd800s: vi.fn<typeof createHd800s>(),
@@ -76,24 +77,8 @@ function stand() {
   return group;
 }
 
-function noop() {}
-
 beforeEach(() => {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    fill: noop,
-    fillRect: noop,
-    fillText: noop,
-    strokeText: noop,
-    save: noop,
-    restore: noop,
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-  vi.stubGlobal("Path2D", noop);
+  stubCanvas();
   disposals.length = 0;
   // oxlint-disable vitest/prefer-mock-return-shorthand -- 遅延生成を検証するため、呼び出し時にモデルを作る。
   vi.mocked(createHd800s)

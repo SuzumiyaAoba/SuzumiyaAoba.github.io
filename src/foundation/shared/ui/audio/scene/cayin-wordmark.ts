@@ -1,6 +1,9 @@
-import { MeshStandardMaterial, Shape, ShapeGeometry, Vector2 } from "three";
+import { MeshStandardMaterial, Shape, Vector2 } from "three";
 import type { ModelParts, Position } from "./parts";
 import outlines from "./cayin-logo-shapes.json";
+import { shapeGeometry } from "./extrude-geometry";
+import { adaptiveGeometry, withScale } from "./curve-detail";
+import { flipWinding } from "./geometry-builder";
 
 /** 正規代理店の SVG 輪郭を、前板の細いシルク印刷として再現する。
  * Source: https://kopek.jp/wp-content/uploads/2026/07/cayin-logo-t.svg
@@ -16,17 +19,12 @@ export function createCayinWordmark(parts: ModelParts, position: Position) {
       })),
     })
   );
-  const geometry = new ShapeGeometry(shapes, 16);
-  geometry.scale(0.42, -0.42, 1);
-  geometry.translate(-51.2 * 0.42, 13.3 * 0.42, 0);
-  const { index } = geometry;
-  if (index) {
-    for (let vertex = 0; vertex < index.count; vertex += 3) {
-      const second = index.getX(vertex + 1);
-      index.setX(vertex + 1, index.getX(vertex + 2));
-      index.setX(vertex + 2, second);
-    }
-  }
+  const geometry = adaptiveGeometry(() => {
+    const letters = withScale(0.42, () => shapeGeometry(shapes, 16));
+    letters.scale(0.42, -0.42, 1);
+    letters.translate(-51.2 * 0.42, 13.3 * 0.42, 0);
+    return flipWinding(letters);
+  });
   const ink = new MeshStandardMaterial({
     color: 0x2b_2b_2c,
     roughness: 0.8,

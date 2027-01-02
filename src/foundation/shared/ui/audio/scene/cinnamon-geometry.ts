@@ -1,17 +1,20 @@
 import {
   BufferGeometry,
   BoxGeometry,
-  ExtrudeGeometry,
   Float32BufferAttribute,
+  SphereGeometry,
   MathUtils,
   Path,
   Shape,
   Vector2,
   Vector3,
-  SphereGeometry,
 } from "three";
 
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { extrudeGeometry } from "./extrude-geometry";
+import { adaptiveGeometry, arcSegments } from "./curve-detail";
+import { flipWinding } from "./geometry-builder";
+import { gridGeometry } from "./grid-geometry";
 
 export type CinnamonConnector = "usb-a" | "usb-b";
 
@@ -41,7 +44,7 @@ export function cinnamonShieldGeometry(type: CinnamonConnector) {
     [-0.025, -3.325],
   ];
   const shape = new Shape(profile.map(([x, y]) => new Vector2(x, y)));
-  return new ExtrudeGeometry(shape, {
+  return extrudeGeometry(shape, {
     depth: 12,
     bevelEnabled: true,
     bevelSize: 0.035,
@@ -52,6 +55,10 @@ export function cinnamonShieldGeometry(type: CinnamonConnector) {
 
 /** USB-A の保持ばねが掛かる上下二組の開口も板厚を持つ。 */
 function cinnamonUsbAShield() {
+  return adaptiveGeometry(buildUsbAShield);
+}
+
+function buildUsbAShield() {
   const pieces: BufferGeometry[] = [];
   for (const side of [-1, 1]) {
     const plate = new Shape();
@@ -72,34 +79,34 @@ function cinnamonUsbAShield() {
     const stamp = new Path();
     stamp.absellipse(0, -9.4, 0.75, 0.28, 0, Math.PI * 2, true, 0);
     plate.holes.push(stamp);
-    const depression = new SphereGeometry(
-      1,
-      24,
-      12,
-      0,
-      Math.PI * 2,
-      Math.PI / 2,
-      Math.PI / 2
-    ).toNonIndexed();
+    // The inside of the lower hemisphere is the shallow stamped depression.
+    const depression = flipWinding(
+      new SphereGeometry(
+        1,
+        arcSegments(0.75, 24),
+        arcSegments(0.75, 12, Math.PI / 2),
+        0,
+        Math.PI * 2,
+        Math.PI / 2,
+        Math.PI / 2
+      )
+    );
     depression.scale(0.75, 0.16, 0.28);
-    const depressionNormals = depression.getAttribute("normal");
-    for (let index = 0; index < depressionNormals.count; index += 1) {
-      depressionNormals.setXYZ(
+    const normals = depression.getAttribute("normal");
+    for (let index = 0; index < normals.count; index += 1) {
+      normals.setXYZ(
         index,
-        -depressionNormals.getX(index),
-        -depressionNormals.getY(index),
-        -depressionNormals.getZ(index)
+        -normals.getX(index),
+        -normals.getY(index),
+        -normals.getZ(index)
       );
     }
-    // The inside of the lower hemisphere is the shallow stamped depression.
-    const attributes = Object.values(depression.attributes);
-    appendShieldDepressions(depression, attributes);
     if (side < 0) {
       depression.rotateZ(Math.PI);
     }
     depression.translate(0, side * 2.25, 9.4);
     pieces.push(depression);
-    const face = new ExtrudeGeometry(plate, {
+    const face = extrudeGeometry(plate, {
       depth: 0.3,
       bevelEnabled: false,
     });
@@ -109,7 +116,7 @@ function cinnamonUsbAShield() {
     }
     face.translate(0, side * 1.95, 0);
     pieces.push(face);
-    const edge = new BoxGeometry(0.3, 3.9, 12).toNonIndexed();
+    const edge = new BoxGeometry(0.3, 3.9, 12);
     edge.translate(side * 5.85, 0, 6);
     pieces.push(edge);
   }
@@ -126,29 +133,6 @@ export const cinnamonPlugProfile = {
   "usb-a": { width: 8, height: 4.4, taperStart: 17, seam: 23.5, tail: 34 },
   "usb-b": { width: 5.6, height: 6, taperStart: 25, seam: 25.5, tail: 40 },
 } as const;
-
-function appendShieldDepressions(
-  depression: BufferGeometry,
-  attributes: ReturnType<BufferGeometry["getAttribute"]>[]
-) {
-  for (
-    let index = 0;
-    index < depression.getAttribute("position").count;
-    index += 3
-  ) {
-    for (const attribute of attributes) {
-      for (let component = 0; component < attribute.itemSize; component += 1) {
-        const value = attribute.getComponent(index + 1, component);
-        attribute.setComponent(
-          index + 1,
-          component,
-          attribute.getComponent(index + 2, component)
-        );
-        attribute.setComponent(index + 2, component, value);
-      }
-    }
-  }
-}
 
 function housingSection(type: CinnamonConnector, z: number) {
   const profile = cinnamonPlugProfile[type];
@@ -179,86 +163,31 @@ export function cinnamonHousingGeometry(
   type: CinnamonConnector,
   section: "cover" | "boot"
 ) {
-  const around = 128;
-  const along = 48;
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const indices: number[] = [];
-  appendHousingRings(along, around, section, type, positions, normals, indices);
+  const { seam, tail } = cinnamonPlugProfile[type];
+  const isBoot = section === "boot";
+  const surface = (u: number, v: number) => {
+    const angle = u * Math.PI * 2;
+    const join = seam + 6 * Math.abs(Math.sin(angle)) ** 4;
+    const z = isBoot
+      ? MathUtils.lerp(join, tail, v)
+      : MathUtils.lerp(cinnamonShoulder, join, v);
+    return housingPoint(type, angle, z);
+  };
   // A flat annular lip surrounds the jacket where it leaves each rubber boot.
-  const boot = section === "boot";
-  const z = boot ? cinnamonPlugProfile[type].tail : cinnamonShoulder;
-  const innerRadius = boot ? cinnamonCableRadius : 0;
-  const normalZ = boot ? 1 : -1;
-  for (let column = 0; column <= around; column += 1) {
-    const angle = (column / around) * Math.PI * 2;
-    const outer = positions.length / 3;
-    positions.push(...housingPoint(type, angle, z).toArray());
-    positions.push(
-      innerRadius * Math.cos(angle),
-      innerRadius * Math.sin(angle),
-      z
+  const lip = (u: number) => {
+    const angle = u * Math.PI * 2;
+    return new Vector3(
+      cinnamonCableRadius * Math.cos(angle),
+      cinnamonCableRadius * Math.sin(angle),
+      tail
     );
-    normals.push(0, 0, normalZ, 0, 0, normalZ);
-    if (column < around) {
-      if (boot) {
-        indices.push(
-          outer,
-          outer + 2,
-          outer + 1,
-          outer + 2,
-          outer + 3,
-          outer + 1
-        );
-      } else {
-        indices.push(outer, outer + 1, outer + 2);
-      }
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("normal", new Float32BufferAttribute(normals, 3));
-  geometry.setIndex(indices);
-  return geometry;
-}
-
-function appendHousingRings(
-  along: number,
-  around: number,
-  section: "cover" | "boot",
-  type: CinnamonConnector,
-  positions: number[],
-  normals: number[],
-  indices: number[]
-) {
-  const profile = cinnamonPlugProfile[type];
-  for (let row = 0; row <= along; row += 1) {
-    for (let column = 0; column <= around; column += 1) {
-      const angle = (column / around) * Math.PI * 2;
-      const seam = profile.seam + 6 * Math.abs(Math.sin(angle)) ** 4;
-      const z =
-        section === "cover"
-          ? MathUtils.lerp(cinnamonShoulder, seam, row / along)
-          : MathUtils.lerp(seam, profile.tail, row / along);
-      const point = housingPoint(type, angle, z);
-      const tangent = housingPoint(type, angle + 0.0001, z).sub(
-        housingPoint(type, angle - 0.0001, z)
-      );
-      const axial = housingPoint(
-        type,
-        angle,
-        Math.min(profile.tail, z + 0.0001)
-      ).sub(housingPoint(type, angle, Math.max(cinnamonShoulder, z - 0.0001)));
-      const normal = tangent.cross(axial).normalize();
-      positions.push(...point.toArray());
-      normals.push(...normal.toArray());
-      if (row < along && column < around) {
-        const first = row * (around + 1) + column;
-        const next = first + around + 1;
-        indices.push(first, first + 1, next, first + 1, next + 1, next);
-      }
-    }
-  }
+  };
+  const shoulder = () => new Vector3(0, 0, cinnamonShoulder);
+  return gridGeometry(surface, {
+    columns: 128,
+    rows: 48,
+    ends: isBoot ? [undefined, lip] : [shoulder],
+  });
 }
 
 /** 印字を湾曲した赤い塗装面へ密着させる。 */

@@ -1,5 +1,4 @@
 import {
-  ExtrudeGeometry,
   Group,
   Mesh,
   MeshPhysicalMaterial,
@@ -7,13 +6,19 @@ import {
   MathUtils,
   Shape,
 } from "three";
-import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
+import type { Vector3 } from "three";
 import { createPreparedTexture } from "./prepared-textures";
 import { applySurfaceFinish } from "./surface-finish";
 import { turnedProfileGeometry } from "./turned-profile";
+import { extrudeGeometry } from "./extrude-geometry";
+import { bendGeometry } from "./bend-geometry";
+import { projectUv } from "./surface-uv";
 
 export const kantofStandPosition = [390, 0, 25] as const;
 export const kantofCradleName = "Curved walnut headphone cradle";
+// 木部の下側から上面まで、鞍形の沈みを少しずつ強める高さの範囲。
+const liftStart = 272;
+const liftEnd = 286;
 
 function cradleGeometry() {
   const outline = new Shape();
@@ -26,7 +31,7 @@ function cradleGeometry() {
   outline.bezierCurveTo(-17, 274, -20, 266, -32, 266);
   outline.lineTo(-47, 266);
   outline.quadraticCurveTo(-50, 266, -49, 269);
-  const geometry = new ExtrudeGeometry(outline, {
+  const geometry = extrudeGeometry(outline, {
     depth: 63,
     steps: 10,
     bevelEnabled: true,
@@ -34,23 +39,28 @@ function cradleGeometry() {
     bevelThickness: 1,
     bevelSegments: 3,
     curveSegments: 32,
+    bend: { from: liftStart, to: liftEnd, deform: bendCradle },
   });
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    const x = positions.getX(index);
-    const y = positions.getY(index);
-    const z = positions.getZ(index);
-    // 幅方向のアーチに、前後の縁が残る浅い鞍形を重ねる。
-    const distanceFromMiddle = Math.abs(z - 31.5) / 32.5;
-    const saddle = 3.5 * (1 - distanceFromMiddle ** 2);
-    const topWeight = MathUtils.smoothstep(y, 272, 286);
-    positions.setY(index, y - saddle * topWeight);
-    // 表面と面取りで投影を連続させ、木目の継ぎ目を目立たせない。
-    uvs.setXY(index, (x + 50) / 100, (z + (y - 265) * 1.5 + 1) / 103);
-  }
-  // 削り出した木部の曲面から面取りへ、三角形の境目をまたいで反射をつなぐ。
-  return toCreasedNormals(geometry, Math.PI / 4);
+  // 表面と面取りで投影を連続させ、木目の継ぎ目を目立たせない。
+  projectUv(geometry, (x, y, z) => [
+    (x + 50) / 100,
+    (z + (y - 265) * 1.5 + 1) / 103,
+  ]);
+  return bendGeometry(geometry, bendCradle);
+}
+
+/** 幅方向のアーチに、前後の縁が残る浅い鞍形を重ねる。 */
+function bendCradle(position: Vector3, normal: Vector3) {
+  const fromMiddle = (position.z - 31.5) / 32.5;
+  const saddle = 3.5 * (1 - fromMiddle ** 2);
+  const height = liftEnd - liftStart;
+  const lift = MathUtils.clamp((position.y - liftStart) / height, 0, 1);
+  const weight = lift * lift * (3 - 2 * lift);
+  position.y -= saddle * weight;
+  // 鞍形に沿って法線も傾け、木部の曲面から面取りへ反射をつなぐ。
+  const stretch = 1 - (saddle * 6 * lift * (1 - lift)) / height;
+  normal.y /= stretch;
+  normal.z -= (normal.y * 7 * fromMiddle * weight) / 32.5;
 }
 
 /** 公表寸法は mm。木部の曲率と支柱径は製品写真から推定。 */

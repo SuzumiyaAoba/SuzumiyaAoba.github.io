@@ -1,109 +1,18 @@
 {
-  "sourceHash": "2ae574252c89ca2aaf5b5dec2a6c903278ebafb2ccc497fc8472c07eeeeb2583",
-  "textures": {
-    "hd-fabric-color": {
-      "url": "/assets/audio/textures/hd-fabric-color.c45d88b4b2b9.webp",
-      "previewUrl": "/assets/audio/textures/hd-fabric-color.2495f915ecfa.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "c45d88b4b2b954b1e4fa45370ea7cc2c888a5b8f6bf874ff81cc434f33db48b0",
-      "previewDigest": "2495f915ecfa72b67456bbea6366d8e8441bc636429f5bc69c122ab10d6f04fe"
-    },
-    "hd-fabric-surface": {
-      "url": "/assets/audio/textures/hd-fabric-surface.21e808034c29.webp",
-      "previewUrl": "/assets/audio/textures/hd-fabric-surface.30741dea6894.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "21e808034c2954c69bc5b483e2a5a0a673ed2bbc34a44dc0459b581d3701aa1b",
-      "previewDigest": "30741dea6894ac606c5a978372bc08075723d67469d1d955be443748b63adde7"
-    },
-    "hd-metal-roughness": {
-      "url": "/assets/audio/textures/hd-metal-roughness.044ae16cdd47.webp",
-      "previewUrl": "/assets/audio/textures/hd-metal-roughness.17faf76edf2d.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "044ae16cdd47bd023ca29f346a43d1149796d829ccb444026156575847ef2bfa",
-      "previewDigest": "17faf76edf2db5fdc0bd95c11f1189a3b18646a0a5b0b5b14e02623d88c62acb"
-    },
-    "hd-cloth": {
-      "url": "/assets/audio/textures/hd-cloth.f798607a58cf.webp",
-      "previewUrl": "/assets/audio/textures/hd-cloth.2e50ef89b511.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "f798607a58cfba387dd5385ba0618f1bf5a2f16dbb1cbb0b180804e3f03c1368",
-      "previewDigest": "2e50ef89b5111183ba0de64df26eb35bf3786f4f88a6cd3d4bf878f149e4a53f"
-    },
-    "hd-mesh-surface": {
-      "url": "/assets/audio/textures/hd-mesh-surface.af4299a8aaca.webp",
-      "previewUrl": "/assets/audio/textures/hd-mesh-surface.af4299a8aaca.webp",
-      "width": 64,
-      "height": 64,
-      "digest": "af4299a8aaca233b2b51dfeea8f6c76bb74840448c02b15bc3a168a5adf16983",
-      "previewDigest": "af4299a8aaca233b2b51dfeea8f6c76bb74840448c02b15bc3a168a5adf16983"
-    },
-    "hd-grille-mask": {
-      "url": "/assets/audio/textures/hd-grille-mask.545298b86429.webp",
-      "previewUrl": "/assets/audio/textures/hd-grille-mask.40bf8f61b0ae.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "545298b86429994b4656a4959926ea37e6cef83d28a6f61a66a2d1235fbd77a3",
-      "previewDigest": "40bf8f61b0aec9b00d78980e71a694ef1e5b86d840617b5767d20784418d34bb"
-    },
-    "ha-wood": {
-      "url": "/assets/audio/textures/ha-wood.905b4850722a.webp",
-      "previewUrl": "/assets/audio/textures/ha-wood.9b3d9d8459fd.webp",
-      "width": 1024,
-      "height": 768,
-      "digest": "905b4850722a1e329325bdaa91e3101a1cbaa551e68e5475060ccefa39b02c11",
-      "previewDigest": "9b3d9d8459fd188ecb83db2fcf34b1dbc18ce8f84ce6cb431bfeab98d17e497e"
-    },
-    "wood-surface": {
-      "url": "/assets/audio/textures/wood-surface.ec7d2023e340.webp",
-      "previewUrl": "/assets/audio/textures/wood-surface.066fa2cc2c6e.webp",
-      "width": 1024,
-      "height": 768,
-      "digest": "ec7d2023e34057ad53186f55b2f7131f99197d5fcb4d91fa6518d6da93929b35",
-      "previewDigest": "066fa2cc2c6e704bf9f289a706ebbdc5daf42299adfe5f96dfec2fcd3817b48f"
-    },
-    "kantof-wood": {
-      "url": "/assets/audio/textures/kantof-wood.fc665589681c.webp",
-      "previewUrl": "/assets/audio/textures/kantof-wood.577302827617.webp",
-      "width": 1024,
-      "height": 768,
-      "digest": "fc665589681cef55eb102afbf5872456f32efd514d478e4d4899b71cea061471",
-      "previewDigest": "5773028276170fbe061b790e47e176e7a313fcf2bb094043945ad576eaae5ad5"
-    },
-    "ha-dial-anisotropy": {
-      "url": "/assets/audio/textures/ha-dial-anisotropy.cbd6a68025f5.webp",
-      "previewUrl": "/assets/audio/textures/ha-dial-anisotropy.d6967db5382d.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "cbd6a68025f59f9ca3a0075e10fc1e1201c8eb110b4bd2cf201eb50d192e756c",
-      "previewDigest": "d6967db5382debcf992e19dc03f610801647bfb459f74560cda99c328f71f6af"
-    },
-    "ha-dial-bump": {
-      "url": "/assets/audio/textures/ha-dial-bump.8d7e84c6520e.webp",
-      "previewUrl": "/assets/audio/textures/ha-dial-bump.6856d935c734.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "8d7e84c6520eca72d535cb79aa2ed38778beee86b7435207eaaf50d337b538c8",
-      "previewDigest": "6856d935c734a2b984bcae78a0f6bdf8b5b109f55b982d4bbcc114a4a895dd4e"
-    },
-    "cinnamon-braid-color": {
-      "url": "/assets/audio/textures/cinnamon-braid-color.682eaa75ce9c.webp",
-      "previewUrl": "/assets/audio/textures/cinnamon-braid-color.de0f8845bd57.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "682eaa75ce9c64eab9863e0f69546ee7cf6c2ded519470cfe079209d3813f897",
-      "previewDigest": "de0f8845bd57be5a24168e1547f79cc60284d7fbcef8e48dc5ef02dd7192c8f1"
-    },
-    "cinnamon-braid-surface": {
-      "url": "/assets/audio/textures/cinnamon-braid-surface.8ce6b9e92ab6.webp",
-      "previewUrl": "/assets/audio/textures/cinnamon-braid-surface.5a86d0b5326c.webp",
-      "width": 512,
-      "height": 512,
-      "digest": "8ce6b9e92ab657371615b883a597e41d05eaafdaf5e680caf72c712f37c0ecb5",
-      "previewDigest": "5a86d0b5326c5c12480f4f681fb87f696ab4632d49f7a0f07e3751cd617b2c44"
-    }
+  "sourceHash": "5c9742e6329bb01c1367c8e34d98ebc0713c1e638120dc121da6a0d2351105a0",
+  "urls": {
+    "cinnamon-braid-color": "/assets/audio/textures/cinnamon-braid-color.de0f8845bd57.webp",
+    "cinnamon-braid-surface": "/assets/audio/textures/cinnamon-braid-surface.5a86d0b5326c.webp",
+    "ha-dial-anisotropy": "/assets/audio/textures/ha-dial-anisotropy.d6967db5382d.webp",
+    "ha-dial-bump": "/assets/audio/textures/ha-dial-bump.6856d935c734.webp",
+    "ha-wood": "/assets/audio/textures/ha-wood.9b3d9d8459fd.webp",
+    "hd-cloth": "/assets/audio/textures/hd-cloth.cc5807b215ac.webp",
+    "hd-fabric-color": "/assets/audio/textures/hd-fabric-color.2495f915ecfa.webp",
+    "hd-fabric-surface": "/assets/audio/textures/hd-fabric-surface.30741dea6894.webp",
+    "hd-grille-mask": "/assets/audio/textures/hd-grille-mask.49dbe3a0ac85.webp",
+    "hd-mesh-surface": "/assets/audio/textures/hd-mesh-surface.af4299a8aaca.webp",
+    "hd-metal-roughness": "/assets/audio/textures/hd-metal-roughness.afad3a8b2e37.webp",
+    "kantof-wood": "/assets/audio/textures/kantof-wood.577302827617.webp",
+    "wood-surface": "/assets/audio/textures/wood-surface.066fa2cc2c6e.webp"
   }
 }

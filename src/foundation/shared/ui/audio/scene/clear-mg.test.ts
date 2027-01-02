@@ -17,38 +17,9 @@ import {
   clearMgBandPerforations,
   clearMgPadPerforations,
 } from "./clear-mg-geometry";
+import { stubCanvas } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
-function stubCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    save: noop,
-    restore: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    ellipse: noop,
-    quadraticCurveTo: noop,
-    closePath: noop,
-    stroke: noop,
-    fill: noop,
-    fillRect: noop,
-    fillText: noop,
-    putImageData: noop,
-    createImageData: (width: number, height: number) => ({
-      data: new Uint8ClampedArray(width * height * 4),
-    }),
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-  vi.stubGlobal("Path2D", noop);
-}
 
 it("傾けた左右のカップでもスライダーを袖に接続し、3.5 mm端子の奥を筐体で塞がない", () => {
   stubCanvas();

@@ -1,10 +1,11 @@
-import { BufferGeometry, Float32BufferAttribute, Vector2 } from "three";
+import { BufferGeometry, Float32BufferAttribute, Vector3 } from "three";
+import { adaptiveGeometry, arcSegments, thinLines } from "./curve-detail";
 
 type ProfilePoint = readonly [radius: number, height: number];
 const creaseCosine = Math.cos(Math.PI / 3);
 const maxChordError = 0.006; // mm
 
-function joinNormal(before: Vector2, after: Vector2) {
+function joinNormal(before: Vector3, after: Vector3) {
   if (before.dot(after) < creaseCosine) {
     return;
   }
@@ -20,9 +21,42 @@ function joinNormal(before: Vector2, after: Vector2) {
 
 /** 旋削断面を回転する。段差で法線を分け、丸みと UV の継ぎ目を滑らかにつなぐ。 */
 export function turnedProfileGeometry(profile: readonly ProfilePoint[]) {
+  return adaptiveGeometry(() => buildTurnedProfile(profile));
+}
+
+/** 断面の点に法線を付け、形と法線を保つのに要る点だけを残す。 */
+function thinProfile(profile: readonly ProfilePoint[]) {
+  const edges = profile.slice(1).map(([r, y], i) => {
+    const [fromR, fromY] = profile[i] ?? [r, y];
+    return new Vector3(y - fromY, fromR - r, 0).normalize();
+  });
+  const [first] = profile;
+  const last = profile.at(-1);
+  const closed = first && last && first[0] === last[0] && first[1] === last[1];
+  const stations = profile.map(([r, y], i) => {
+    const before = edges[i - 1] ?? (closed ? edges.at(-1) : undefined);
+    const after = edges[i] ?? (closed ? edges[0] : undefined);
+    const join = before && after ? joinNormal(before, after) : undefined;
+    const facing = after ?? before ?? new Vector3();
+    return {
+      position: new Vector3(r, y, 0),
+      before: join ?? before ?? facing,
+      after: join ?? facing,
+      isSmooth: join !== undefined,
+      v: i / (profile.length - 1),
+    };
+  });
+  const landmarks = stations.flatMap(({ isSmooth }, i) =>
+    isSmooth && i > 0 && i < stations.length - 1 ? [] : [i]
+  );
+  return thinLines([stations], landmarks).flatMap((i) => stations[i] ?? []);
+}
+
+function buildTurnedProfile(profile: readonly ProfilePoint[]) {
   const radius = Math.max(...profile.map(([r]) => r), maxChordError);
   const halfAngle = Math.acos(1 - maxChordError / radius);
-  const segments = Math.max(32, 4 * Math.ceil(Math.PI / (4 * halfAngle)));
+  const finest = Math.max(32, 4 * Math.ceil(Math.PI / (4 * halfAngle)));
+  const segments = arcSegments(radius, finest);
   const circle = Array.from({ length: segments + 1 }, (_, i) => {
     const angle = ((i % segments) / segments) * Math.PI * 2;
     return [Math.sin(angle), Math.cos(angle)] as const;
@@ -31,46 +65,34 @@ export function turnedProfileGeometry(profile: readonly ProfilePoint[]) {
   const normals: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
-  const ring = ([r, y]: ProfilePoint, normal: Vector2, row: number) => {
+  const ring = ({ x: r, y }: Vector3, normal: Vector3, v: number) => {
     const start = positions.length / 3;
     for (const [column, [sin, cos]] of circle.entries()) {
       positions.push(r * sin, y, r * cos);
       normals.push(normal.x * sin, normal.y, normal.x * cos);
-      uvs.push(column / segments, row / (profile.length - 1));
+      uvs.push(column / segments, v);
     }
     return start;
   };
-  const edges = profile.slice(1).map(([r, y], i) => {
-    const previous = profile[i];
-    return previous
-      ? new Vector2(y - previous[1], previous[0] - r).normalize()
-      : new Vector2();
-  });
-  const [first] = profile;
-  const last = profile.at(-1);
-  const closed = first && last && first[0] === last[0] && first[1] === last[1];
-  const joins = profile.map((_, i) => {
-    const before = edges[i - 1] ?? (closed ? edges.at(-1) : undefined);
-    const after = edges[i] ?? (closed ? edges[0] : undefined);
-    return before && after ? joinNormal(before, after) : undefined;
-  });
+  const stations = thinProfile(profile);
   let previousRing = 0;
-  for (const [i, edge] of edges.entries()) {
-    const from = profile[i];
-    const to = profile[i + 1];
-    if (!from || !to) {
+  for (const [i, to] of stations.entries()) {
+    const from = stations[i - 1];
+    if (!from) {
       continue;
     }
     const start =
-      i > 0 && joins[i] ? previousRing : ring(from, joins[i] ?? edge, i);
-    const end = ring(to, joins[i + 1] ?? edge, i + 1);
+      i > 1 && from.isSmooth
+        ? previousRing
+        : ring(from.position, from.after, from.v);
+    const end = ring(to.position, to.before, to.v);
     for (let column = 0; column < segments; column += 1) {
       const a = start + column;
       const b = end + column;
-      if (from[0] > 0) {
+      if (from.position.x > 0) {
         indices.push(a, a + 1, b);
       }
-      if (to[0] > 0) {
+      if (to.position.x > 0) {
         indices.push(b + 1, b, a + 1);
       }
     }

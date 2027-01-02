@@ -1,14 +1,14 @@
 import {
   BufferGeometry,
-  ExtrudeGeometry,
   Float32BufferAttribute,
   Path,
   Shape,
-  ShapeGeometry,
   Vector2,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { roundedOutline } from "./node-parts";
+import { extrudeGeometry, shapeGeometry } from "./extrude-geometry";
+import { adaptiveGeometry, arcSegments, reshapeGeometry } from "./curve-detail";
 
 export const nodeDimensions = {
   width: 220,
@@ -33,8 +33,9 @@ type ShellSection = {
 
 function shellSections(bottom: number, top: number) {
   const sections: ShellSection[] = [];
-  for (let step = 0; step <= 8; step += 1) {
-    const angle = ((step / 8) * Math.PI) / 2;
+  const lower = arcSegments(0.6, 8, Math.PI / 2);
+  for (let step = 0; step <= lower; step += 1) {
+    const angle = ((step / lower) * Math.PI) / 2;
     sections.push({
       y: bottom + 0.6 * (1 - Math.cos(angle)),
       inset: 0.6 * (1 - Math.sin(angle)),
@@ -45,8 +46,9 @@ function shellSections(bottom: number, top: number) {
   if (top > 40.8) {
     sections.push({ y: 40.8, inset: 0, radialNormal: 1, verticalNormal: 0 });
   }
-  for (let step = 0; step <= 8; step += 1) {
-    const angle = ((step / 8) * Math.PI) / 2;
+  const upper = arcSegments(1, 8, Math.PI / 2);
+  for (let step = 0; step <= upper; step += 1) {
+    const angle = ((step / upper) * Math.PI) / 2;
     sections.push({
       y: top - 1 + Math.sin(angle),
       inset: 1 - Math.cos(angle),
@@ -58,27 +60,45 @@ function shellSections(bottom: number, top: number) {
 }
 
 function shellLoop(inset: number) {
+  const steps = arcSegments(18, 32, Math.PI / 2);
+  const even = Array.from({ length: steps + 1 }, (_, step) => step / steps);
+  // 背面の開口は四隅の丸みの途中から始まる。粗い分割でも同じ位置で切る。
   const corners = [
-    [92, 55],
-    [-92, 55],
-    [-92, -55],
-    [92, -55],
-  ] as const;
-  return corners.flatMap(([x, z], corner) =>
-    Array.from({ length: 33 }, (_, step) => {
-      const angle = ((corner + step / 32) * Math.PI) / 2;
-      return {
-        x: x + Math.cos(angle) * (18 - inset),
-        z: z + Math.sin(angle) * (18 - inset),
-        nx: Math.cos(angle),
-        nz: Math.sin(angle),
-      };
-    })
+    { x: 92, z: 55, ratios: even },
+    { x: -92, z: 55, ratios: even },
+    { x: -92, z: -55, ratios: [...even, 22 / 32] },
+    { x: 92, z: -55, ratios: [...even, 10 / 32] },
+  ];
+  return corners.flatMap(({ x, z, ratios }, corner) =>
+    [...new Set(ratios)]
+      .toSorted((a, b) => a - b)
+      .map((ratio) => {
+        const angle = ((corner + ratio) * Math.PI) / 2;
+        return {
+          x: x + Math.cos(angle) * (18 - inset),
+          z: z + Math.sin(angle) * (18 - inset),
+          nx: Math.cos(angle),
+          nz: Math.sin(angle),
+        };
+      })
+  );
+}
+
+/** 背面の接続パネルを収める開口の列。段ごとの内寄せで切り口がずれないよう、外側の輪で決める。 */
+function rearOpeningColumns() {
+  const loop = shellLoop(0);
+  const isOpen = loop.map(({ x, z }) => Math.abs(x) < 100.9 && z < -67);
+  return isOpen.map(
+    (open, column) => open && isOpen[(column + 1) % isOpen.length] === true
   );
 }
 
 /** 天面・側面・丸い稜線を一続きにし、平面へ三角形の陰影が出るのを避ける。 */
 export function nodeShellGeometry(upper: boolean) {
+  return adaptiveGeometry(() => buildShell(upper));
+}
+
+function buildShell(upper: boolean) {
   const sections = shellSections(
     upper ? nodeDimensions.upperBottom : nodeDimensions.base,
     upper ? nodeDimensions.height : nodeDimensions.lowerTop
@@ -101,7 +121,7 @@ export function nodeShellGeometry(upper: boolean) {
     shellLoop(1).map((point) => new Vector2(point.x, -point.z))
   );
   top.holes.push(roundedOutline(145.8, 77.8, 8.7));
-  const cap = new ShapeGeometry(top, 64);
+  const cap = shapeGeometry(top, 64);
   cap.rotateX(-Math.PI / 2);
   cap.translate(0, nodeDimensions.height, 0);
   const combined = mergeGeometries([wall, cap]);
@@ -122,6 +142,7 @@ function appendShellSections(
   upper: boolean,
   indices: number[]
 ) {
+  const rearOpening = rearOpeningColumns();
   for (const [row, section] of sections.entries()) {
     const loop = shellLoop(section.inset);
     for (const [column, point] of loop.entries()) {
@@ -140,11 +161,7 @@ function appendShellSections(
       if (!neighbor) {
         continue;
       }
-      const rearCutout =
-        section.y < 40.79 &&
-        Math.max(Math.abs(point.x), Math.abs(neighbor.x)) < 101 &&
-        point.z < -67 &&
-        neighbor.z < -67;
+      const rearCutout = section.y < 40.79 && rearOpening[column] === true;
       const frontCutout =
         !upper &&
         Math.abs(point.z - (73 - section.inset)) < 0.0001 &&
@@ -183,6 +200,10 @@ export function nodeBandOutline() {
 }
 
 export function nodeFrontGeometry() {
+  return adaptiveGeometry(buildFront);
+}
+
+function buildFront() {
   const face = new Shape();
   face.moveTo(-92, nodeDimensions.base + 0.6);
   face.lineTo(92, nodeDimensions.base + 0.6);
@@ -192,7 +213,7 @@ export function nodeFrontGeometry() {
   const hole = new Path();
   hole.absarc(0, nodeDimensions.headphoneY, 2.15, 0, Math.PI * 2, true);
   face.holes.push(hole);
-  const panel = new ExtrudeGeometry(face, {
+  const panel = extrudeGeometry(face, {
     depth: 1.1,
     bevelEnabled: false,
     curveSegments: 48,
@@ -201,10 +222,10 @@ export function nodeFrontGeometry() {
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
-  for (let row = 0; row < sections.length - 1; row += 1) {
-    const a = sections[row];
+  for (const [row, a] of sections.entries()) {
     const b = sections[row + 1];
-    if (!a || !b || row === 8) {
+    // 下と上の丸みの間は、穴のある前板が埋める。
+    if (!b || (a.radialNormal === 1 && b.radialNormal === 1)) {
       continue;
     }
     for (const [x, section] of [
@@ -224,6 +245,7 @@ export function nodeFrontGeometry() {
   fillet.setAttribute("position", new Float32BufferAttribute(positions, 3));
   fillet.setAttribute("normal", new Float32BufferAttribute(normals, 3));
   fillet.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+  fillet.setIndex(Array.from({ length: positions.length / 3 }, (_, i) => i));
   const combined = mergeGeometries([panel, fillet]);
   panel.dispose();
   fillet.dispose();
@@ -267,7 +289,7 @@ export function nodeRearPanelGeometry() {
     hole.absarc(x, 20.9, 2.2, 0, Math.PI * 2, true);
     outline.holes.push(hole);
   }
-  return new ExtrudeGeometry(outline, {
+  return extrudeGeometry(outline, {
     depth: 0.9,
     bevelEnabled: true,
     bevelSize: 0.1,
@@ -326,11 +348,10 @@ export function nodeVentGeometry({ detailed = true } = {}) {
   }
   if (!detailed) {
     // 遠景では穴のある表面だけを使い、見分けられない穴壁の押し出しを省く。
-    const geometry = new ShapeGeometry(outline, 8);
-    geometry.translate(0, 0, 0.28);
-    return geometry;
+    const face = shapeGeometry(outline, 8);
+    return reshapeGeometry(face, (target) => target.translate(0, 0, 0.28));
   }
-  return new ExtrudeGeometry(outline, {
+  return extrudeGeometry(outline, {
     depth: 0.28,
     bevelEnabled: true,
     bevelSize: 0.035,

@@ -7,7 +7,7 @@ import type { BufferGeometry, InterleavedBufferAttribute } from "three";
 
 type FloatAttribute = BufferAttribute & { array: Float32Array };
 
-function isStaticFloat(
+export function isStaticFloat(
   attribute: BufferAttribute | InterleavedBufferAttribute
 ): attribute is FloatAttribute {
   return (

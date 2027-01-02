@@ -18,34 +18,14 @@ import { createNodeParts } from "./node-parts";
 import { createNodeRear } from "./node-rear";
 import { createNodeN130 } from "./node-n130";
 import { createNodeTop } from "./node-top";
+import { stubCanvas } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
 
 function isMesh(
   part: Object3D | undefined
 ): part is Mesh<BufferGeometry, Material> {
   return part instanceof Mesh;
-}
-
-function stubLetteringCanvas() {
-  const context = {
-    scale: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    bezierCurveTo: noop,
-    quadraticCurveTo: noop,
-    closePath: noop,
-    stroke: noop,
-    fillRect: noop,
-    fillText: noop,
-    createRadialGradient: () => ({ addColorStop: noop }),
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
 }
 
 it("筐体の天面と側面を滑らかな稜線でつなぎ、背面パネルの後ろを開ける", () => {
@@ -169,7 +149,7 @@ it("USB・HDMI・電源・RCA の開口から奥の床まで見通せる", () =>
 });
 
 it("公表寸法を不自然な縮尺補正なしに再現し、筐体が端子の奥を塞がない", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createNodeN130();
   const bounds = new Box3().setFromObject(model.group);
   const size = bounds.getSize(new Vector3());

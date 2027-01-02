@@ -1,4 +1,5 @@
 import { Box3, Vector3 } from "three";
+import { showThroughGlass } from "./glass-visibility";
 import { createHa1aFront } from "./ha-1a-front";
 import { ha1aTopGeometry, ha1aWoodBoardGeometry } from "./ha-1a-geometry";
 import { createHa1aParts } from "./ha-1a-parts";
@@ -7,22 +8,24 @@ import { createHa1aRear } from "./ha-1a-rear";
 
 function woodSides(parts: Ha1aParts) {
   for (const x of [-59.8, 59.8]) {
-    parts.box(
+    const backing = parts.box(
       [4, 207, 280],
       [x - Math.sign(x) * 0.6, 111, -1],
       parts.turned,
       "Metal backing visible in the wood-panel seams",
       0.6
     );
+    showThroughGlass(backing);
     for (let board = 0; board < 5; board += 1) {
       const centerY = 28.1 + board * 41.3;
       const panel = parts.mesh(
-        ha1aWoodBoardGeometry(centerY),
+        ha1aWoodBoardGeometry(centerY, x < 0 ? -1 : 1),
         parts.wood,
         [x, centerY, -1],
         "Lacquered wood side panel"
       );
       panel.rotation.y = x < 0 ? Math.PI : 0;
+      showThroughGlass(panel);
     }
     for (const z of [-128, 127]) {
       parts.screw([Math.sign(x) * 55.8, 10, z], "bottom", true);
@@ -38,6 +41,7 @@ function topCover(parts: Ha1aParts) {
     "Top cover with open cooling slots"
   );
   top.rotation.x = -Math.PI / 2;
+  showThroughGlass(top);
   const markings = parts.print(
     90,
     76,

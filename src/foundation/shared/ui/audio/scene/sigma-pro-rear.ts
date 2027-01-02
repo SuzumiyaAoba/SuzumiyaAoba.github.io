@@ -1,5 +1,6 @@
-import { Group, Path, RingGeometry, Shape } from "three";
+import { Group, Path, Shape } from "three";
 import type { SigmaParts } from "./sigma-pro-parts";
+import { showThroughGlass } from "./glass-visibility";
 import { createSigmaSocket } from "./sigma-pro-sockets";
 import {
   SIGMA_REAR,
@@ -8,6 +9,7 @@ import {
   sigmaPlate,
   sigmaRearGeometry,
 } from "./sigma-pro-geometry";
+import { ringGeometry } from "./round-geometry";
 
 function usbPort(parts: SigmaParts, rear: Group, x: number, y: number) {
   const port = new Group();
@@ -125,7 +127,7 @@ function coaxialPort(parts: SigmaParts, rear: Group, x: number, y: number) {
   );
   port.add(
     parts.mesh(
-      new RingGeometry(2.75, 4.15, 96),
+      ringGeometry(2.75, 4.15, 96),
       parts.plated,
       [0, 0, 0.18],
       "RCA gold contact mouth"
@@ -155,7 +157,7 @@ function coaxialPort(parts: SigmaParts, rear: Group, x: number, y: number) {
   );
   port.add(
     parts.mesh(
-      new RingGeometry(1.72, 2.55, 96),
+      ringGeometry(1.72, 2.55, 96),
       parts.insulator,
       [0, 0, -0.15],
       "RCA insulating inner ring"
@@ -300,5 +302,7 @@ export function createSigmaRear(parts: SigmaParts) {
       0.07
     )
   );
+  // 端子の裏側は、天面のガラスを斜めにのぞくと見える。文字は外側にしかない。
+  showThroughGlass(rear);
   inputLabels(parts, rear);
 }

@@ -1,12 +1,7 @@
-import {
-  ExtrudeGeometry,
-  MeshStandardMaterial,
-  Path,
-  Shape,
-  Vector2,
-} from "three";
+import { MeshStandardMaterial, Path, Shape, Vector2 } from "three";
 import type { Ha1aParts } from "./ha-1a-parts";
 import { connectorShellGeometry } from "./connector-geometry";
+import { extrudeGeometry } from "./extrude-geometry";
 
 const OUTLINE = [
   [-14, -9],
@@ -52,7 +47,7 @@ export function createHa1aPowerInlet(parts: Ha1aParts) {
     flange.holes.push(bore);
   }
   parts.mesh(
-    new ExtrudeGeometry(flange, {
+    extrudeGeometry(flange, {
       depth: 2.2,
       bevelEnabled: true,
       bevelSize: 0.4,
@@ -71,7 +66,7 @@ export function createHa1aPowerInlet(parts: Ha1aParts) {
   );
   const floor = new Shape(OPENING.map(([x, y]) => new Vector2(x, y)));
   parts.mesh(
-    new ExtrudeGeometry(floor, { depth: 0.05, bevelEnabled: false }),
+    extrudeGeometry(floor, { depth: 0.05, bevelEnabled: false }),
     parts.black,
     [0, 123, -7.75],
     "HA-1A IEC socket cavity floor"

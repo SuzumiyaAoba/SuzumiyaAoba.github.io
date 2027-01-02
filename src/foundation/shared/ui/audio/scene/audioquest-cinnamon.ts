@@ -2,10 +2,8 @@ import {
   CatmullRomCurve3,
   Group,
   MeshPhysicalMaterial,
-  ExtrudeGeometry,
   Path,
   Shape,
-  TubeGeometry,
   Vector3,
 } from "three";
 import {
@@ -22,6 +20,8 @@ import { createModelParts } from "./parts";
 import type { ModelParts } from "./parts";
 import { applySurfaceFinish } from "./surface-finish";
 import type { CableEndpoint } from "./system-cables";
+import { extrudeGeometry } from "./extrude-geometry";
+import { tubeGeometry } from "./tube-geometry";
 
 const cableLength = 1500;
 
@@ -164,7 +164,7 @@ function cinnamonPlug(
     carrier.holes.push(cavity);
     connector.add(
       parts.mesh(
-        new ExtrudeGeometry(carrier, { depth: 10.7, bevelEnabled: false }),
+        extrudeGeometry(carrier, { depth: 10.7, bevelEnabled: false }),
         parts.black,
         [0, 0, 0.6],
         "USB-B hollow molded insulator"
@@ -194,27 +194,23 @@ function cinnamonPlug(
     }
   }
   const markWidth = type === "usb-a" ? 12 : 9;
-  const mark = parts.print(
-    markWidth,
-    12,
-    [0, 0, 0],
-    (context) => {
-      context.translate(markWidth / 2, 6);
-      context.scale(markWidth / 12, 1);
-      drawCinnamonMark(context);
-    },
-    "CINNAMON lettering and USB symbol",
-    512
-  );
-  const curvedMark = parts.mesh(
+  const mark = parts.mesh(
     cinnamonMarkGeometry(type),
-    mark.material,
+    parts.label(
+      markWidth,
+      12,
+      (context) => {
+        context.translate(markWidth / 2, 6);
+        context.scale(markWidth / 12, 1);
+        drawCinnamonMark(context);
+      },
+      512
+    ),
     [0, 0, 0],
-    mark.name
+    "CINNAMON lettering and USB symbol"
   );
-  curvedMark.userData["castShadow"] = false;
-  mark.removeFromParent();
-  connector.add(curvedMark);
+  mark.userData["castShadow"] = false;
+  connector.add(mark);
   parts.root.add(connector);
   return {
     position: connector.position
@@ -268,7 +264,7 @@ export function createAudioquestCinnamon(
     sheenRoughness: 0.8,
   });
   const cable = parts.mesh(
-    new TubeGeometry(curve, 600, cableRadius, 24, false),
+    tubeGeometry(curve, 600, cableRadius, 24, false),
     jacket,
     [0, 0, 0],
     "Cinnamon red/black braided cable, 1.5 m"

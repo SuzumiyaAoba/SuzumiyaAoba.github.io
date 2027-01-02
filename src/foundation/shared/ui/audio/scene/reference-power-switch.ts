@@ -3,9 +3,11 @@ import {
   Float32BufferAttribute,
   MeshPhysicalMaterial,
   Path,
-  SphereGeometry,
 } from "three";
 import type { ModelParts } from "./parts";
+import { sphereGeometry } from "./round-geometry";
+import { adaptiveGeometry } from "./curve-detail";
+import { thinGrid } from "./thin-grid";
 
 const SWITCH_X = -114;
 const SWITCH_Y = 39;
@@ -25,7 +27,11 @@ export function referencePowerSwitchCutout(): Path {
   return hole;
 }
 
-function bezelGeometry(): BufferGeometry {
+function bezelGeometry() {
+  return adaptiveGeometry(buildBezel);
+}
+
+function buildBezel() {
   // Loft capsule contours into the rounded, countersunk surround; the centre stays open.
   const contours = [
     [5.95, 4, -3.2],
@@ -69,7 +75,11 @@ function bezelGeometry(): BufferGeometry {
   geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return geometry;
+  return thinGrid(geometry, {
+    columns: contourSize,
+    rows: contours.length - 1,
+    vertexAt: (point, contour) => contour * contourSize + (point % contourSize),
+  });
 }
 
 export function createReferencePowerSwitch(
@@ -99,7 +109,7 @@ export function createReferencePowerSwitch(
   const pivotY = 42;
   const pivotZ = FRONT - 1.4;
   parts.mesh(
-    new SphereGeometry(2.65, 48, 24),
+    sphereGeometry(2.65, 48, 24),
     parts.steel,
     [SWITCH_X, pivotY, pivotZ],
     `${model} power-toggle ball pivot`

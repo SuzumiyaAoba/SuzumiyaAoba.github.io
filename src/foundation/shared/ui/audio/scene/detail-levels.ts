@@ -1,5 +1,6 @@
 import { Frustum, Matrix4, PerspectiveCamera, Sphere, Vector3 } from "three";
 import type { BufferGeometry, Camera, Material, Mesh } from "three";
+import { keepTolerance } from "./curve-detail";
 
 type DetailOptions = {
   radius: number;
@@ -27,6 +28,7 @@ export function createDetailLevels() {
   const viewCenter = new Vector3();
   const frustum = new Frustum();
   const viewProjection = new Matrix4();
+  const atModelTolerance = keepTolerance();
   let disposed = false;
   return {
     add(mesh: Mesh<BufferGeometry, Material>, options: DetailOptions) {
@@ -80,7 +82,7 @@ export function createDetailLevels() {
         }
         if (high) {
           if (part.build) {
-            part.highGeometry ??= part.build();
+            part.highGeometry ??= atModelTolerance(part.build);
             generated.add(part.highGeometry);
             part.mesh.geometry = part.highGeometry;
           }

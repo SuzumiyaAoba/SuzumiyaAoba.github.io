@@ -46,7 +46,14 @@ export function createViewerEnvironment(renderer: WebGLRenderer) {
   }
   const pmrem = new PMREMGenerator(renderer);
   try {
-    return pmrem.fromScene(studio, 0.035);
+    const rendered = pmrem.fromScene(studio, 0.035);
+    // 焼き込みにだけ使う深度バッファーを GPU に残さないよう、色だけを写し取る。
+    const environment = rendered.clone();
+    environment.depthBuffer = false;
+    renderer.initRenderTarget(environment);
+    renderer.copyTextureToTexture(rendered.texture, environment.texture);
+    rendered.dispose();
+    return environment;
   } finally {
     pmrem.dispose();
     geometry.dispose();

@@ -1,25 +1,51 @@
 import {
   Box3,
+  DepthTexture,
   DirectionalLight,
   HemisphereLight,
+  LessEqualCompare,
+  LinearFilter,
   Mesh,
+  PerspectiveCamera,
   PlaneGeometry,
+  RedFormat,
   Scene,
   ShadowMaterial,
   Sphere,
   Vector3,
+  WebGLRenderTarget,
 } from "three";
-import type { WebGLRenderer, Object3D, Texture, Camera } from "three";
+import type { WebGLRenderer, Object3D, Texture } from "three";
 import type {
   AudioModel,
   HeadphoneModel,
   AudioModelBuilder,
 } from "@/shared/ui/audio/definitions/viewer";
+import { withTolerance } from "./scene/curve-detail";
 import { createViewerMeshBatches } from "./viewer-mesh-batches";
 import { createViewerEnvironment } from "./viewer-environment";
+import { createViewerGlass } from "./viewer-glass";
+import { createViewerPrecision } from "./viewer-precision";
+
+const shadowMapSize = 1024; // 画素
+const nearestPlane = 0.5; // mm
+// 画面の端へ向かう視線では、奥行きが距離より短くなる。その分の余裕を残す。
+const nearPlaneShare = 0.7;
 
 function isMesh(part: Object3D): part is Mesh {
   return part instanceof Mesh;
+}
+
+/**
+ * three.js が PCFShadowMap 用に作るものと同じ、影の深度の描画面。
+ * 色は読まれないので、RGBA の代わりに 1 成分だけを付けて GPU メモリーを節約する。
+ */
+function createShadowTarget(size: number) {
+  const depthTexture = new DepthTexture(size, size);
+  depthTexture.compareFunction = LessEqualCompare;
+  depthTexture.minFilter = LinearFilter;
+  depthTexture.magFilter = LinearFilter;
+  return new WebGLRenderTarget(size, size, { format: RedFormat, depthTexture });
 }
 
 function configureModelShadows(group: Object3D) {
@@ -39,12 +65,24 @@ function configureModelShadows(group: Object3D) {
   });
 }
 
+/** 表示中の部品と照明。まとめ役のグループは除き、子を持つ部品は親だけを挙げる。 */
+function drawnParts(part: Object3D): Object3D[] {
+  if (!part.visible) {
+    return [];
+  }
+  return part.type === "Group" || part.type === "Object3D"
+    ? part.children.flatMap(drawnParts)
+    : [part];
+}
+
 export function createViewerScene(
   renderer: WebGLRenderer,
   modelId: AudioModel,
   createModel: AudioModelBuilder,
   onChange?: () => void,
-  sharedEnvironment?: Texture
+  sharedEnvironment?: Texture,
+  /** 概観で使う形の許容誤差(mm)。0 なら常に最も細かい形を使う。 */
+  tolerance = 0
 ) {
   const scene = new Scene();
   const environment = sharedEnvironment
@@ -54,9 +92,15 @@ export function createViewerScene(
   scene.environmentIntensity = 0.72;
 
   let initialized = false;
-  const model = createModel(refresh);
+  const model = withTolerance(tolerance, () => createModel(refresh));
   const batches = createViewerMeshBatches(model.group);
-  scene.add(model.group);
+  const precision = createViewerPrecision(
+    model.group,
+    batches,
+    tolerance,
+    redraw
+  );
+  const glass = createViewerGlass(scene, model.group);
 
   // 全製品を同じ撮影環境に置き、照明範囲だけを実寸に合わせる。
   const bounds = new Box3().setFromObject(model.group);
@@ -70,7 +114,8 @@ export function createViewerScene(
   key.castShadow = true;
   // 視点を動かしても光源と模型は動かないため、影は内容変更時だけ再計算する。
   key.shadow.autoUpdate = false;
-  key.shadow.mapSize.set(1024, 1024);
+  key.shadow.mapSize.setScalar(shadowMapSize);
+  key.shadow.map = createShadowTarget(shadowMapSize);
   const shadowExtent = bounds.getBoundingSphere(new Sphere()).radius * 1.08;
   key.shadow.camera.left = -shadowExtent;
   key.shadow.camera.right = shadowExtent;
@@ -78,6 +123,7 @@ export function createViewerScene(
   key.shadow.camera.bottom = -shadowExtent;
   key.shadow.camera.near = span * 0.2;
   key.shadow.camera.far = span * 4;
+  key.shadow.camera.updateProjectionMatrix();
   key.shadow.normalBias = Math.max(0.008, span * 0.00012);
   key.shadow.bias = -0.00005;
   key.shadow.radius = 12;
@@ -110,30 +156,87 @@ export function createViewerScene(
   floor.receiveShadow = true;
   scene.add(floor);
 
+  const fixtures = [...scene.children];
+  const drawnBounds = new Box3();
+  /** 模型と、その影が床に伸びる範囲。 */
+  function measureBounds() {
+    drawnBounds.setFromObject(model.group);
+    const shadow = key.target.position.clone().sub(key.position);
+    shadow.multiplyScalar((floor.position.y - drawnBounds.max.y) / shadow.y);
+    shadow.y = 0;
+    drawnBounds.union(drawnBounds.clone().translate(shadow));
+  }
+
+  /** 手前の面を模型へ寄せ、遠くから見ても接近した面の前後を描き分ける。 */
+  function fitNearPlane(camera: PerspectiveCamera) {
+    const distance = drawnBounds.distanceToPoint(camera.position);
+    const near = Math.max(nearestPlane, distance * nearPlaneShare);
+    if (near !== camera.near) {
+      camera.near = near;
+      camera.updateProjectionMatrix();
+    }
+  }
+
+  /** 部品の顔ぶれが変わらない、形や模様だけの変更を画面と影に反映する。 */
+  function redraw() {
+    key.shadow.needsUpdate = true;
+    onChange?.();
+  }
+
   function refresh() {
     if (!initialized) {
       return;
     }
     configureModelShadows(model.group);
     batches.refresh();
-    scene.updateMatrixWorld(true);
-    key.shadow.needsUpdate = true;
-    onChange?.();
+    precision.refresh();
+    // 結合済みの部品やグループを毎フレームたどらないよう、描く部品と照明だけを
+    // 場面の直下に並べる。部品の親は替えない。
+    scene.children = [...fixtures, ...drawnParts(model.group)];
+    glass.refresh();
+    measureBounds();
+    redraw();
   }
+  // 静的な模型・床・照明の行列を毎フレーム計算し直さない。
+  scene.updateMatrixWorld(true);
+  scene.matrixWorldAutoUpdate = false;
   initialized = true;
   refresh();
-  // 静的な模型・床・照明の行列を毎フレーム巡回し直さない。
-  scene.matrixWorldAutoUpdate = false;
+  // 影に含める部品はカメラのレイヤーで決まる。ガラス越しにしか見えない部品も
+  // 対象にしつつ、本体を 1 つも描かないよう、遠くの何もない方向を向けておく。
+  const shadowTrigger = new PerspectiveCamera(1, 1, 0.1, 1);
+  shadowTrigger.layers.enableAll();
+  shadowTrigger.position.setScalar(1e7);
 
   return {
     scene,
     refresh,
-    updateDetail(camera: Camera, viewportHeight: number) {
-      if (!model.updateDetail?.(camera, viewportHeight)) {
-        return false;
+    redraw,
+    prepareGlass: async (camera: PerspectiveCamera) => {
+      await glass.prepare(renderer, camera);
+    },
+    render(camera: PerspectiveCamera) {
+      if (key.shadow.needsUpdate) {
+        renderer.render(scene, shadowTrigger);
       }
-      refresh();
-      return true;
+      glass.render(renderer, camera);
+      renderer.render(scene, camera);
+    },
+    /** ほかの製品へ切り替えるときに、合間に進めている処理を止める。 */
+    suspend() {
+      precision.stop();
+    },
+    /** 視点に合う細かさの部品を選ぶ。材質も替わり、準備が要るときは true を返す。 */
+    updateDetail(camera: PerspectiveCamera, viewportHeight: number) {
+      fitNearPlane(camera);
+      const changed = model.updateDetail?.(camera, viewportHeight) ?? false;
+      if (changed) {
+        refresh();
+      }
+      if (precision.update(camera, viewportHeight)) {
+        key.shadow.needsUpdate = true;
+      }
+      return changed;
     },
     setHeadphones: async (selected: HeadphoneModel) => {
       if (model.setHeadphones) {
@@ -143,6 +246,8 @@ export function createViewerScene(
     },
     dispose() {
       initialized = false;
+      glass.dispose();
+      precision.dispose();
       batches.dispose();
       model.dispose();
       environment?.dispose();

@@ -3,13 +3,14 @@ import {
   LinearFilter,
   LinearMipmapLinearFilter,
   MeshPhysicalMaterial,
+  RedFormat,
 } from "three";
 
 /** 旋盤の同心円と接線方向。光の筋は照明・視点に追従する。 */
 export function createTurnedFace() {
   const size = 256;
   const directions = new Uint8Array(size * size * 4);
-  const heights = new Uint8Array(size * size * 4);
+  const heights = new Uint8Array(size * size);
   for (let y = 0; y < size; y += 1) {
     for (let x = 0; x < size; x += 1) {
       const dx = x + 0.5 - size / 2;
@@ -20,15 +21,11 @@ export function createTurnedFace() {
       directions[index + 1] = (0.5 + (dx / distance) * 0.5) * 255;
       directions[index + 2] = 255;
       directions[index + 3] = 255;
-      const groove = 127 + Math.sin(distance * 2.4) * 22;
-      heights[index] = groove;
-      heights[index + 1] = groove;
-      heights[index + 2] = groove;
-      heights[index + 3] = 255;
+      heights[y * size + x] = 127 + Math.sin(distance * 2.4) * 22;
     }
   }
   const direction = new DataTexture(directions, size, size);
-  const height = new DataTexture(heights, size, size);
+  const height = new DataTexture(heights, size, size, RedFormat);
   for (const texture of [direction, height]) {
     texture.magFilter = LinearFilter;
     texture.minFilter = LinearMipmapLinearFilter;

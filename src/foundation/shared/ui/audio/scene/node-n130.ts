@@ -10,6 +10,7 @@ import {
   nodeBandOutline,
   nodeShellGeometry,
 } from "./node-geometry";
+import { reshapeGeometry } from "./curve-detail";
 
 function headphoneJack(parts: NodeParts) {
   const { front, headphoneY } = nodeDimensions;
@@ -72,7 +73,7 @@ function enclosure(parts: NodeParts) {
     "Continuous recessed mid-body band",
     0.15
   );
-  belt.geometry.scale(0.994, 0.994, 1);
+  reshapeGeometry(belt.geometry, (band) => band.scale(0.994, 0.994, 1));
   parts.box(
     [201, 2.8, 2],
     [0, 7.5, -70.4],

@@ -9,6 +9,7 @@ import {
   cinnamonHousingGeometry,
   cinnamonMarkGeometry,
 } from "./cinnamon-geometry";
+import { stubCanvas } from "./test-fixtures";
 
 vi.mock(import("./prepared-textures"), async () => {
   const { Texture } = await import("three");
@@ -16,8 +17,6 @@ vi.mock(import("./prepared-textures"), async () => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
 
 it("1.5 m の余長を巻いても機器の接続位置と向きを保つ", () => {
   const start = {
@@ -125,22 +124,7 @@ it.each([
 );
 
 it("接点を金属シールドの内側へ収め、中空のB端子を奥まで見通せる", () => {
-  const context = {
-    scale: noop,
-    translate: noop,
-    fillText: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    stroke: noop,
-    closePath: noop,
-    fill: noop,
-    arc: noop,
-    fillRect: noop,
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
+  stubCanvas();
   const model = createStandaloneCinnamon();
   model.group.updateMatrixWorld(true);
   const plug = model.group.getObjectByName("AudioQuest Cinnamon USB-B plug");

@@ -1,13 +1,8 @@
-import {
-  ExtrudeGeometry,
-  Group,
-  MeshPhysicalMaterial,
-  Path,
-  Shape,
-} from "three";
+import { Group, MeshPhysicalMaterial, Path, Shape } from "three";
 import type { ModelParts } from "./parts";
 import { powerInlet, powerInletCutout } from "./reference-power-inlet";
 import { createBncSocket } from "./bnc-socket";
+import { extrudeGeometry } from "./extrude-geometry";
 
 function clockOutput(parts: ModelParts, x: number) {
   const y = 31.5;
@@ -151,7 +146,7 @@ function brightnessControl(parts: ModelParts) {
   slot.closePath();
   top.holes.push(slot);
   parts.mesh(
-    new ExtrudeGeometry(top, {
+    extrudeGeometry(top, {
       depth: 0.5,
       bevelEnabled: true,
       bevelSize: 0.06,
@@ -182,7 +177,7 @@ export function createCg10mRear(parts: ModelParts) {
   panel.closePath();
   panel.holes.push(powerInletCutout());
   parts.mesh(
-    new ExtrudeGeometry(panel, {
+    extrudeGeometry(panel, {
       depth: 1.1,
       bevelEnabled: true,
       bevelSize: 0.1,

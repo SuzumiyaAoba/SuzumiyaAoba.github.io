@@ -13,36 +13,9 @@ import { createCg10m } from "./cg-10m";
 import { bncContactGeometry } from "./bnc-socket";
 import { createReferenceFeet } from "./reference-feet";
 import { createReferenceParts } from "./reference-parts";
+import { stubCanvas } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
-
-function stubLetteringCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    save: noop,
-    restore: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    bezierCurveTo: noop,
-    quadraticCurveTo: noop,
-    closePath: noop,
-    stroke: noop,
-    fill: noop,
-    fillRect: noop,
-    strokeRect: noop,
-    fillText: noop,
-    createRadialGradient: () => ({ addColorStop: noop }),
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-}
 
 it("BNC の二分割ばね接点を中心穴と横のスリットで分離する", () => {
   const geometry = bncContactGeometry();
@@ -75,7 +48,7 @@ it("三点支持フットの底面工具穴を開け、旋盤仕上げの面と�
 });
 
 it("ガラスと針を文字盤から離し、内部の筐体で表示を遮らない", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createCg10m();
   model.group.updateMatrixWorld(true);
   const lens = model.group.getObjectByName(
@@ -101,6 +74,8 @@ it("ガラスと針を文字盤から離し、内部の筐体で表示を遮ら�
   expect(glassBounds.min.z - dialBounds.max.z).toBeGreaterThan(2);
   const origin = model.group.localToWorld(new Vector3(0, 53.5, 150));
   const ray = new Raycaster(origin, new Vector3(0, 0, -1));
+  // 文字盤と針は、ガラス越しに見える部品だけを描くレイヤーにある。
+  ray.layers.enableAll();
   const visible = ray
     .intersectObject(model.group)
     .find(
@@ -126,7 +101,7 @@ it("ガラスと針を文字盤から離し、内部の筐体で表示を遮ら�
 });
 
 it("天板と側板のねじを穴に収め、アルミの下へ埋没させない", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createCg10m();
   model.group.updateMatrixWorld(true);
   const ray = new Raycaster();

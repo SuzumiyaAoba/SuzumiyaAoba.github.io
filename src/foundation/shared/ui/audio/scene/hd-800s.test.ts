@@ -9,38 +9,12 @@ import {
 } from "three";
 import { afterEach, expect, it, vi } from "vitest";
 import { createHd800s } from "./hd-800s";
+import { stubCanvas } from "./test-fixtures";
 
 vi.mock(import("./prepared-textures"), () => ({
   createPreparedTexture: () => new Texture(),
 }));
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
-
-function stubCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    save: noop,
-    restore: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    closePath: noop,
-    stroke: noop,
-    fill: noop,
-    fillRect: noop,
-    strokeRect: noop,
-    fillText: noop,
-    measureText: (text: string) => ({ width: text.length }),
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-  vi.stubGlobal("Path2D", noop);
-}
 
 it("カップを内向きに傾けてもヨークの軸とバンドを分離させず、左右ケーブルを地面より上に保つ", () => {
   stubCanvas();

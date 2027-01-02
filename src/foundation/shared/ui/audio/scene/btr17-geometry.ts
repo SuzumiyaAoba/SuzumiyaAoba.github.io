@@ -1,12 +1,14 @@
 import {
   BufferGeometry,
-  ExtrudeGeometry,
   Float32BufferAttribute,
   Path,
   Shape,
   Vector2,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { extrudeGeometry } from "./extrude-geometry";
+import { adaptiveGeometry, reshapeGeometry } from "./curve-detail";
+import { projectUv } from "./surface-uv";
 
 export const btr17Dimensions = {
   width: 41.2,
@@ -49,6 +51,10 @@ function btr17RoundedRectangle(
 
 /** 端面を塞がず、前面の段差とノブの切り欠きを一体の金属フレームにする。 */
 export function btr17FrameGeometry() {
+  return adaptiveGeometry(buildFrame);
+}
+
+function buildFrame() {
   const sections: (readonly [number, number, number, number, number])[] = [
     [0, -17.8, 17.8, 5.6, 5.6],
     [2.8, -20.6, 20.6, 8.15, 8.15],
@@ -162,11 +168,11 @@ function btr17PerforatedPanels(
   side.holes.push(microphone);
   const panels = [front, rear, side].map((shape) => {
     shape.closePath();
-    const panel = new ExtrudeGeometry(shape, {
+    const panel = extrudeGeometry(shape, {
       depth: shape === rear ? 1.65 : 0.65,
       bevelEnabled: false,
       curveSegments: 24,
-    });
+    }).toNonIndexed();
     panel.deleteAttribute("uv");
     return panel;
   });
@@ -197,13 +203,12 @@ export function btr17EndPlateGeometry(top: boolean) {
       );
     }
   }
-  const geometry = new ExtrudeGeometry(outline, {
+  const geometry = extrudeGeometry(outline, {
     depth: 0.9,
     bevelEnabled: false,
     curveSegments: 48,
   });
-  geometry.rotateX(-Math.PI / 2);
-  return geometry;
+  return reshapeGeometry(geometry, (plate) => plate.rotateX(-Math.PI / 2));
 }
 
 export function btr17JackGeometry(bore: number, rim: number) {
@@ -212,14 +217,14 @@ export function btr17JackGeometry(bore: number, rim: number) {
   const hole = new Path();
   hole.absarc(0, 0, bore, 0, Math.PI * 2, true);
   shape.holes.push(hole);
-  const geometry = new ExtrudeGeometry(shape, {
+  const geometry = extrudeGeometry(shape, {
     depth: 10.8,
     bevelEnabled: false,
     curveSegments: 48,
   });
-  geometry.rotateX(-Math.PI / 2);
-  geometry.translate(0, -10.8, 0);
-  return geometry;
+  return reshapeGeometry(geometry, (jack) =>
+    jack.rotateX(-Math.PI / 2).translate(0, -10.8, 0)
+  );
 }
 
 export function btr17UsbRimGeometry() {
@@ -227,13 +232,12 @@ export function btr17UsbRimGeometry() {
   outline.holes.push(
     new Path(btr17RoundedRectangle(-4.3, -1.45, 8.6, 2.9, 1.4).getPoints(16))
   );
-  const geometry = new ExtrudeGeometry(outline, {
+  const geometry = extrudeGeometry(outline, {
     depth: 6.2,
     bevelEnabled: false,
     curveSegments: 24,
   });
-  geometry.rotateX(-Math.PI / 2);
-  return geometry;
+  return reshapeGeometry(geometry, (rim) => rim.rotateX(-Math.PI / 2));
 }
 
 export function btr17UsbLinerGeometry() {
@@ -241,13 +245,12 @@ export function btr17UsbLinerGeometry() {
   outline.holes.push(
     new Path(btr17RoundedRectangle(-4.15, -1.3, 8.3, 2.6, 1.25).getPoints(16))
   );
-  const geometry = new ExtrudeGeometry(outline, {
+  const geometry = extrudeGeometry(outline, {
     depth: 1.2,
     bevelEnabled: false,
     curveSegments: 24,
   });
-  geometry.rotateX(-Math.PI / 2);
-  return geometry;
+  return reshapeGeometry(geometry, (liner) => liner.rotateX(-Math.PI / 2));
 }
 
 export function btr17FrontOutline() {
@@ -264,7 +267,7 @@ export function btr17FrontOutline() {
 
 export function btr17FrontGlassGeometry() {
   const shape = btr17FrontOutline();
-  return new ExtrudeGeometry(shape, {
+  return extrudeGeometry(shape, {
     depth: 0.2,
     bevelEnabled: true,
     bevelThickness: 0.04,
@@ -321,21 +324,12 @@ export function btr17RearBevelGeometry() {
 
 export function btr17RearLeatherGeometry(section: "lower" | "upper") {
   const shape = btr17RearOutline(section);
-  const geometry = new ExtrudeGeometry(shape, {
+  const geometry = extrudeGeometry(shape, {
     depth: 0.3,
     bevelEnabled: true,
     bevelSize: 0.18,
     bevelThickness: 0.08,
     bevelSegments: 3,
   });
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    uvs.setXY(
-      index,
-      (positions.getX(index) + 20.6) / 41.2,
-      positions.getY(index) / 86.6
-    );
-  }
-  return geometry;
+  return projectUv(geometry, (x, y) => [(x + 20.6) / 41.2, y / 86.6]);
 }

@@ -701,3 +701,16 @@ const modelPoses: Partial<
 export function getCameraPose(model: AudioModel, view: AudioView): CameraPose {
   return modelPoses[model]?.[view] ?? poses[view];
 }
+
+// 模型の外側に残す余白。
+export const poseMargin = 1.1;
+
+/** 概観で 1 画素に写る長さ(mm)。いちばん手前の部品を基準にする。 */
+export function overviewPixelSize(
+  model: AudioModel,
+  width: number,
+  height: number
+) {
+  const pose = getCameraPose(model, "overview");
+  return Math.max(pose.width / width, pose.height / height) * poseMargin;
+}

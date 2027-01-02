@@ -5,6 +5,7 @@ import {
   MeshStandardMaterial,
 } from "three";
 import type { BufferGeometry, Material } from "three";
+import { sealedGlass } from "./glass-visibility";
 import { applySurfaceFinish } from "./surface-finish";
 import { createModelParts } from "./parts";
 import type { Position } from "./parts";
@@ -33,17 +34,21 @@ export function createSigmaParts() {
     roughness: 0.67,
     side: DoubleSide,
   });
-  const windowGlass = new MeshPhysicalMaterial({
-    color: 0xff_ff_ff,
-    transmission: 1,
-    thickness: 0.45,
-    ior: 1.5,
-    roughness: 0.007,
-    specularIntensity: 0.18,
-    envMapIntensity: 0.55,
-    attenuationColor: 0xbc_bc_ba,
-    attenuationDistance: 1.5,
-  });
+  // 黒い筐体に囲まれ、端子の穴の奥も暗い。画面のガラスも同じ色を使う。
+  const windowGlass = sealedGlass(
+    new MeshPhysicalMaterial({
+      color: 0xff_ff_ff,
+      transmission: 1,
+      thickness: 0.45,
+      ior: 1.5,
+      roughness: 0.007,
+      specularIntensity: 0.18,
+      envMapIntensity: 0.55,
+      attenuationColor: 0xbc_bc_ba,
+      attenuationDistance: 1.5,
+    }),
+    0x00_00_00
+  );
   const boardSurface = applySurfaceFinish(
     new MeshPhysicalMaterial({
       color: 0x0c_12_14,

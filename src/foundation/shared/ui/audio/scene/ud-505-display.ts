@@ -1,11 +1,24 @@
 import {
   BufferGeometry,
   Float32BufferAttribute,
+  MeshBasicMaterial,
   MeshPhysicalMaterial,
+  PlaneGeometry,
 } from "three";
 import type { ModelParts } from "./parts";
+import { adaptiveGeometry } from "./curve-detail";
+import {
+  sealedGlass,
+  showOnlyThroughGlass,
+  showThroughGlass,
+} from "./glass-visibility";
+import { thinGrid } from "./thin-grid";
 
 function displaySurroundGeometry() {
+  return adaptiveGeometry(buildDisplaySurround);
+}
+
+function buildDisplaySurround() {
   const profiles = [
     [70.9, 23.9, 3, -0.3],
     [70.6, 23.6, 2.9, 0],
@@ -46,7 +59,11 @@ function displaySurroundGeometry() {
   geometry.setAttribute("position", new Float32BufferAttribute(points, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return geometry;
+  return thinGrid(geometry, {
+    columns: count,
+    rows: profiles.length - 1,
+    vertexAt: (point, profile) => profile * count + (point % count),
+  });
 }
 
 export function createUd505Display(parts: ModelParts) {
@@ -55,26 +72,34 @@ export function createUd505Display(parts: ModelParts) {
     metalness: 0.65,
     roughness: 0.5,
   });
-  parts.mesh(
+  const window = parts.mesh(
     displaySurroundGeometry(),
     surround,
     [25.5, 56.5, 115],
     "Recessed rounded OLED window surround"
   );
-  parts.facePlate(
+  const backplane = parts.facePlate(
     [65.4, 18.4, 0.4],
     [25.5, 56.5, 112.65],
     parts.cavity,
     "Black OLED backplane",
     1.6
   );
-  const display = parts.print(
-    65.3,
-    18.3,
+  // 文字のない所は一様な黒なので、画像は文字のまわりだけに使う。
+  const pixels = parts.mesh(
+    new PlaneGeometry(65.3, 18.3),
+    new MeshBasicMaterial({ color: 0x02_04_05, toneMapped: false }),
     [25.5, 56.5, 112.9],
+    "Dark OLED pixels beneath the cover glass"
+  );
+  const display = parts.print(
+    17,
+    9,
+    [9.85, 56.65, 112.92],
     (context) => {
       context.fillStyle = "#020405";
-      context.fillRect(0, 0, 65.3, 18.3);
+      context.fillRect(0, 0, 17, 9);
+      context.translate(-8.5, -4.5);
       // USB の発光部分はガラス幅の約 1/5。細い丸文字の筆画をドットの下に描く。
       context.strokeStyle = "#96c7c9";
       context.lineWidth = 0.36;
@@ -105,21 +130,27 @@ export function createUd505Display(parts: ModelParts) {
       }
     },
     "OLED dot-matrix input indication beneath the cover glass",
-    2048,
+    533,
     true
   );
   display.material.transparent = false;
   display.material.depthWrite = true;
-  const glass = new MeshPhysicalMaterial({
-    color: 0xff_ff_ff,
-    metalness: 0,
-    roughness: 0.06,
-    transmission: 1,
-    thickness: 0.45,
-    ior: 1.5,
-    attenuationColor: 0xb0_b7_bd,
-    attenuationDistance: 15,
-  });
+  // 画素の板は、ガラスの縁と枠のすき間からじかにも見える。
+  showThroughGlass(window, backplane, pixels);
+  showOnlyThroughGlass(display);
+  const glass = sealedGlass(
+    new MeshPhysicalMaterial({
+      color: 0xff_ff_ff,
+      metalness: 0,
+      roughness: 0.06,
+      transmission: 1,
+      thickness: 0.45,
+      ior: 1.5,
+      attenuationColor: 0xb0_b7_bd,
+      attenuationDistance: 15,
+    }),
+    0x80_80_80
+  );
   const cover = parts.facePlate(
     [65.3, 18.3, 0.45],
     [25.5, 56.5, 113.45],

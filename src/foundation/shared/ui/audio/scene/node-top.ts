@@ -2,26 +2,35 @@ import { BufferGeometry, Float32BufferAttribute } from "three";
 import { horizontalPlate, roundedOutline } from "./node-parts";
 import type { NodeParts } from "./node-parts";
 import { nodeVentGeometry } from "./node-geometry";
+import { adaptiveGeometry } from "./curve-detail";
+import { thinGrid } from "./thin-grid";
 
 // 天板からガラスまでの落ち込み。黒い縁は斜めから見たときに特に目立つ。
 const glassY = 43.65;
 
 function pocketWall() {
+  return adaptiveGeometry(buildPocketWall);
+}
+
+function buildPocketWall() {
   const positions: number[] = [];
   const indices: number[] = [];
-  let previous = -1;
-  for (const [inset, y] of [
+  const sections = [
     [0, 46],
     [0.35, 45.85],
     [1.05, 45.05],
     [1.1, glassY - 0.6],
-  ] as const) {
+  ] as const;
+  let previous = -1;
+  let count = 0;
+  for (const [inset, y] of sections) {
     const loop = roundedOutline(
       145.8 - 2 * inset,
       77.8 - 2 * inset,
       8.7 - inset
     ).getPoints(16);
     const start = positions.length / 3;
+    count = loop.length;
     for (const [index, point] of loop.entries()) {
       positions.push(point.x, y, -point.y);
       if (previous >= 0 && index > 0) {
@@ -36,7 +45,11 @@ function pocketWall() {
   geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
   geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return geometry;
+  return thinGrid(geometry, {
+    columns: count - 1,
+    rows: sections.length - 1,
+    vertexAt: (column, row) => row * count + column,
+  });
 }
 
 function perforatedSurround(parts: NodeParts) {

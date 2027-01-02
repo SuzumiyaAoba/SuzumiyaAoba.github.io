@@ -2,39 +2,10 @@ import { Box3, Mesh, MeshPhysicalMaterial, Raycaster, Vector3 } from "three";
 import { afterEach, expect, it, vi } from "vitest";
 import { createBtr17 } from "./btr17";
 import { btr17Outputs, btr17UsbPositions } from "./btr17-geometry";
+import { stubCanvas } from "./test-fixtures";
 import type { Object3D } from "three";
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
-
-function stubCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    save: noop,
-    restore: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    quadraticCurveTo: noop,
-    closePath: noop,
-    stroke: noop,
-    fill: noop,
-    fillRect: noop,
-    strokeRect: noop,
-    fillText: noop,
-    putImageData: noop,
-    createImageData: (width: number, height: number) => ({
-      data: new Uint8ClampedArray(width * height * 4),
-    }),
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-}
 
 function surface(root: Object3D, origin: Vector3, direction: Vector3) {
   return new Raycaster(origin, direction)

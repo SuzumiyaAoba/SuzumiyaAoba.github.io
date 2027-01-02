@@ -86,13 +86,13 @@ export function ie600BalancedPlug(
   parent.add(plug);
   plug.add(
     parts.mesh(
-      ie600BalancedPlugBodyGeometry(),
+      parts.shared(ie600BalancedPlugBodyGeometry),
       parts.connectorRubber,
       [0, 0, 0],
       "Right angled balanced plug overmould and tapered strain relief"
     ),
     parts.mesh(
-      ie600BalancedPlugGeometry(),
+      parts.shared(ie600BalancedPlugGeometry),
       parts.connectorGold,
       [0, 0, ie600BalancedPlugDimensions.shaftStart],
       `${name} metal collar`
@@ -101,7 +101,7 @@ export function ie600BalancedPlug(
   for (const length of ie600BalancedPlugDimensions.insulators) {
     plug.add(
       parts.mesh(
-        ie600BoreGeometry(2.2, 2.1, 0.5),
+        parts.shared(ie600BoreGeometry, 2.2, 2.1, 0.5),
         parts.black,
         [0, 0, ie600BalancedPlugDimensions.shaftStart + length],
         "Balanced plug insulating ring"

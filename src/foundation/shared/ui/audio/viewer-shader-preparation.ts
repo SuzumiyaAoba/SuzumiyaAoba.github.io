@@ -11,10 +11,11 @@ export async function prepareViewerShaders(
   camera: Camera
 ) {
   const visible = new Group();
-  // compileAsync は非表示の部品も走査するため、表示対象だけを事前に準備する。
-  // 形状・材質は共有し、実際のシーンの親子関係には触れない。
+  // compileAsync は非表示の部品やカメラに写らないレイヤーの部品も走査するため、
+  // 表示対象だけを事前に準備する。形状・材質は共有し、実際のシーンの親子関係には
+  // 触れない。
   scene.traverseVisible((part) => {
-    if (isMesh(part)) {
+    if (isMesh(part) && part.layers.test(camera.layers)) {
       visible.add(part.clone(false));
     }
   });

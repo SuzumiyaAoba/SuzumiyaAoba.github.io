@@ -1,28 +1,68 @@
 import {
-  CanvasTexture,
-  CircleGeometry,
-  CylinderGeometry,
-  ExtrudeGeometry,
   Group,
   InstancedMesh,
   Mesh,
   MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
-  PlaneGeometry,
-  SRGBColorSpace,
   Shape,
-  TorusGeometry,
 } from "three";
 import type { BufferGeometry, Material, Texture } from "three";
 import { screwHeadGeometry } from "./hardware-geometry";
 import { applySurfaceFinish } from "./surface-finish";
 import { createTurnedFace } from "./turned-metal";
 import { turnedProfileGeometry } from "./turned-profile";
-import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
+import {
+  roundedBoxGeometry,
+  texturedBoxGeometry,
+} from "./rounded-box-geometry";
+import { projectUv, usesUv } from "./surface-uv";
+import { extrudeGeometry } from "./extrude-geometry";
+import { createSharedGeometries } from "./shared-geometry";
+import { createPrintSheet, createPrintTexture } from "./print-image";
+import type { Print } from "./print-image";
+import {
+  circleGeometry,
+  cylinderGeometry,
+  torusGeometry,
+} from "./round-geometry";
 
 export type Position = readonly [number, number, number];
+
+function faceBevel(depth: number) {
+  return Math.min(0.15, depth / 4);
+}
+
+/** 稜線を落とした、四隅の丸い板。UV は板の全体で 0 から 1 になる。 */
+function facePlateGeometry(
+  width: number,
+  height: number,
+  depth: number,
+  radius: number
+) {
+  const x = -width / 2;
+  const y = -height / 2;
+  const shape = new Shape();
+  shape.moveTo(x + radius, y);
+  shape.lineTo(x + width - radius, y);
+  shape.quadraticCurveTo(x + width, y, x + width, y + radius);
+  shape.lineTo(x + width, y + height - radius);
+  shape.quadraticCurveTo(x + width, y + height, x + width - radius, y + height);
+  shape.lineTo(x + radius, y + height);
+  shape.quadraticCurveTo(x, y + height, x, y + height - radius);
+  shape.lineTo(x, y + radius);
+  shape.quadraticCurveTo(x, y, x + radius, y);
+  const bevel = faceBevel(depth);
+  const geometry = extrudeGeometry(shape, {
+    depth: depth - bevel * 2,
+    bevelEnabled: true,
+    bevelThickness: bevel,
+    bevelSize: bevel,
+    bevelSegments: 3,
+    curveSegments: 16,
+  });
+  return projectUv(geometry, (px, py) => [(px - x) / width, (py - y) / height]);
+}
 
 export function createModelParts({
   brushed = true,
@@ -35,7 +75,7 @@ export function createModelParts({
   const textures = new Set<Texture>();
   const materials = new Set<Material>();
   const instances = new Set<InstancedMesh>();
-  let screwGeometry: BufferGeometry | undefined;
+  const shared = createSharedGeometries();
   let dialFace: ReturnType<typeof createTurnedFace> | undefined;
 
   const silver = new MeshPhysicalMaterial({
@@ -126,22 +166,6 @@ export function createModelParts({
     position: Position,
     name: string
   ) => {
-    // 押し出し形状の面取りを滑らかにつなぎ、端子穴などの直角は残す。
-    // 同じねじ形状を再利用するときは法線を再計算しない。
-    if (geometry instanceof ExtrudeGeometry && !geometries.has(geometry)) {
-      const originalNormals = geometry.getAttribute("normal").clone();
-      toCreasedNormals(geometry, Math.PI / 4);
-      const normals = geometry.getAttribute("normal");
-      for (let index = 0; index < normals.count; index += 1) {
-        const x = originalNormals.getX(index);
-        const y = originalNormals.getY(index);
-        const z = originalNormals.getZ(index);
-        // 平面へ面取りの法線を広げると、長い三角形の対角線が反射に現れる。
-        if (Math.abs(x) === 1 || Math.abs(y) === 1 || Math.abs(z) === 1) {
-          normals.setXYZ(index, x, y, z);
-        }
-      }
-    }
     geometries.add(geometry);
     materials.add(material);
     const part = new Mesh(geometry, material);
@@ -157,17 +181,13 @@ export function createModelParts({
     material: Material,
     name: string,
     radius = 0.5
-  ) =>
-    mesh(
-      new RoundedBoxGeometry(
-        ...size,
-        2,
-        Math.min(radius, ...size.map((side) => side / 2))
-      ),
-      material,
-      position,
-      name
-    );
+  ) => {
+    const rounding = Math.min(radius, ...size.map((side) => side / 2));
+    const geometry = usesUv(material)
+      ? shared(texturedBoxGeometry, ...size, rounding)
+      : shared(roundedBoxGeometry, ...size, rounding);
+    return mesh(geometry, material, position, name);
+  };
 
   const instanced = (
     geometry: BufferGeometry,
@@ -191,46 +211,12 @@ export function createModelParts({
     name: string,
     radius: number
   ) => {
+    const [x, y, z] = position;
     const [width, height, depth] = size;
-    const x = -width / 2;
-    const y = -height / 2;
-    const shape = new Shape();
-    shape.moveTo(x + radius, y);
-    shape.lineTo(x + width - radius, y);
-    shape.quadraticCurveTo(x + width, y, x + width, y + radius);
-    shape.lineTo(x + width, y + height - radius);
-    shape.quadraticCurveTo(
-      x + width,
-      y + height,
-      x + width - radius,
-      y + height
-    );
-    shape.lineTo(x + radius, y + height);
-    shape.quadraticCurveTo(x, y + height, x, y + height - radius);
-    shape.lineTo(x, y + radius);
-    shape.quadraticCurveTo(x, y, x + radius, y);
-    const bevel = Math.min(0.15, depth / 4);
-    const geometry = new ExtrudeGeometry(shape, {
-      depth: depth - bevel * 2,
-      bevelEnabled: true,
-      bevelThickness: bevel,
-      bevelSize: bevel,
-      bevelSegments: 3,
-      curveSegments: 16,
-    });
-    const positions = geometry.getAttribute("position");
-    const uvs = geometry.getAttribute("uv");
-    for (let index = 0; index < positions.count; index += 1) {
-      uvs.setXY(
-        index,
-        (positions.getX(index) - x) / width,
-        (positions.getY(index) - y) / height
-      );
-    }
     return mesh(
-      geometry,
+      shared(facePlateGeometry, width, height, depth, radius),
       material,
-      [position[0], position[1], position[2] - depth / 2 + bevel],
+      [x, y, z - depth / 2 + faceBevel(depth)],
       name
     );
   };
@@ -244,7 +230,7 @@ export function createModelParts({
     segments = 48
   ) => {
     const part = mesh(
-      new CylinderGeometry(radius, radius, depth, segments),
+      shared(cylinderGeometry, radius, radius, depth, segments),
       material,
       position,
       name
@@ -258,7 +244,7 @@ export function createModelParts({
     position: Position,
     material: Material,
     name: string
-  ) => mesh(new CircleGeometry(radius, 64), material, position, name);
+  ) => mesh(shared(circleGeometry, radius, 64), material, position, name);
 
   const ring = (
     radius: number,
@@ -268,7 +254,7 @@ export function createModelParts({
     name: string
   ) =>
     mesh(
-      new TorusGeometry(radius, thickness, 12, 64),
+      shared(torusGeometry, radius, thickness, 12, 64),
       material,
       position,
       name
@@ -280,36 +266,19 @@ export function createModelParts({
     material: Material,
     name: string
   ) => {
-    const part = mesh(turnedProfileGeometry(profile), material, position, name);
+    const part = mesh(
+      shared(turnedProfileGeometry, profile),
+      material,
+      position,
+      name
+    );
     part.rotation.x = Math.PI / 2;
     return part;
   };
 
-  const print = (
-    width: number,
-    height: number,
-    position: Position,
-    draw: (context: CanvasRenderingContext2D) => void,
-    name: string,
-    resolution = 2048,
-    illuminated = false
-  ) => {
-    const canvas = document.createElement("canvas");
-    // 縦長の印字も長辺を上限とし、画像とミップマップの過大な確保を避ける。
-    const pixelsPerMillimetre = resolution / Math.max(width, height);
-    canvas.width = Math.max(1, Math.round(width * pixelsPerMillimetre));
-    canvas.height = Math.max(1, Math.round(height * pixelsPerMillimetre));
-    const context = canvas.getContext("2d");
-    if (!context) {
-      throw new Error("Cannot create the product lettering texture.");
-    }
-    context.scale(canvas.width / width, canvas.height / height);
-    draw(context);
-    const texture = new CanvasTexture(canvas);
-    texture.colorSpace = SRGBColorSpace;
-    texture.anisotropy = 8;
+  const inkMaterial = (texture: Texture, illuminated = false) => {
     textures.add(texture);
-    const material = illuminated
+    return illuminated
       ? new MeshBasicMaterial({
           map: texture,
           transparent: true,
@@ -326,12 +295,28 @@ export function createModelParts({
           polygonOffsetFactor: -1,
           polygonOffsetUnits: -1,
         });
-    const lettering = mesh(
-      new PlaneGeometry(width, height),
-      material,
-      position,
-      name
-    );
+  };
+
+  /** 曲面に貼る印字の材質。UV が 0 から 1 までの面に、印字の全体が写る。 */
+  const label = (
+    width: number,
+    height: number,
+    draw: Print["draw"],
+    resolution: number
+  ) => inkMaterial(createPrintTexture({ width, height, draw, resolution }));
+
+  const print = (
+    width: number,
+    height: number,
+    position: Position,
+    draw: Print["draw"],
+    name: string,
+    resolution = 2048,
+    illuminated = false
+  ) => {
+    const sheet = createPrintSheet({ width, height, draw, resolution });
+    const material = inkMaterial(sheet.texture, illuminated);
+    const lettering = mesh(sheet.geometry, material, position, name);
     lettering.userData["castShadow"] = false;
     return lettering;
   };
@@ -359,9 +344,8 @@ export function createModelParts({
     if (face === "left") {
       group.rotation.y = -Math.PI / 2;
     }
-    screwGeometry ??= screwHeadGeometry();
     const head = mesh(
-      screwGeometry,
+      shared(screwHeadGeometry),
       finish ?? (dark ? black : steel),
       [0, 0, 0],
       "Beveled screw head with a recessed Phillips drive"
@@ -379,6 +363,7 @@ export function createModelParts({
 
   return {
     root,
+    shared,
     mesh,
     box,
     instanced,
@@ -387,6 +372,7 @@ export function createModelParts({
     disc,
     ring,
     lathe,
+    label,
     print,
     screw,
     silver,

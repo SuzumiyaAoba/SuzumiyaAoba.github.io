@@ -1,5 +1,4 @@
 import {
-  ExtrudeGeometry,
   Shape,
   CubicBezierCurve3,
   CurvePath,
@@ -8,7 +7,6 @@ import {
   Matrix4,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
-  TubeGeometry,
   Vector3,
 } from "three";
 import { bncBayonetGeometry, bncGroundContactGeometry } from "./bnc-geometry";
@@ -16,6 +14,8 @@ import { applySurfaceFinish } from "./surface-finish";
 import { createModelParts } from "./parts";
 import type { ModelParts } from "./parts";
 import type { CableEndpoint } from "./system-cables";
+import { extrudeGeometry } from "./extrude-geometry";
+import { tubeGeometry } from "./tube-geometry";
 
 const cableRadius = 2.1;
 const connectorLength = 40;
@@ -38,6 +38,22 @@ export function cybershaftCableCurve(start: CableEndpoint, end: CableEndpoint) {
   );
   curve.add(new LineCurve3(endLead, end.position.clone()));
   return curve;
+}
+
+function knurlToothGeometry() {
+  const tooth = new Shape();
+  tooth.moveTo(6.86, -0.14);
+  tooth.lineTo(7.04, 0);
+  tooth.lineTo(6.86, 0.14);
+  tooth.closePath();
+  return extrudeGeometry(tooth, {
+    depth: 3.85,
+    bevelEnabled: true,
+    bevelSize: 0.018,
+    bevelThickness: 0.05,
+    bevelSegments: 2,
+    flat: true,
+  });
 }
 
 function bncPlug(
@@ -76,25 +92,14 @@ function bncPlug(
     "Nickel-plated BNC bayonet sleeve seated over socket"
   );
   const collar = parts.mesh(
-    bncBayonetGeometry(),
+    parts.shared(bncBayonetGeometry),
     parts.turned,
     [0, 0, 0],
     "BNC rotating collar with two open L shaped bayonet slots"
   );
   const knurlCount = 96;
-  const tooth = new Shape();
-  tooth.moveTo(6.86, -0.14);
-  tooth.lineTo(7.04, 0);
-  tooth.lineTo(6.86, 0.14);
-  tooth.closePath();
   const knurl = parts.instanced(
-    new ExtrudeGeometry(tooth, {
-      depth: 3.85,
-      bevelEnabled: true,
-      bevelSize: 0.018,
-      bevelThickness: 0.05,
-      bevelSegments: 2,
-    }),
+    parts.shared(knurlToothGeometry),
     parts.turned,
     knurlCount,
     "Fine longitudinal knurl on BNC collar"
@@ -132,7 +137,7 @@ function bncPlug(
   connector.add(sleeve, collar, knurl, shrink);
   connector.add(
     parts.mesh(
-      bncGroundContactGeometry(),
+      parts.shared(bncGroundContactGeometry),
       parts.turned,
       [0, 0, 0.5],
       "Four slotted BNC ground spring contacts"
@@ -221,13 +226,7 @@ export function createCybershaftBnc(
     { scale: [8, 8, 8], relief: 0.002, roughness: 0.04 }
   );
   parts.mesh(
-    new TubeGeometry(
-      cybershaftCableCurve(start, end),
-      160,
-      cableRadius,
-      24,
-      false
-    ),
+    tubeGeometry(cybershaftCableCurve(start, end), 160, cableRadius, 24, false),
     jacket,
     [0, 0, 0],
     "Cybershaft blue semi-rigid coaxial cable"

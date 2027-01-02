@@ -13,16 +13,15 @@ import type {
   ViewerStatus,
 } from "@/shared/ui/audio/definitions/viewer";
 import { createViewerCamera } from "./viewer-camera";
+import { overviewPixelSize } from "./viewer-camera-presets";
 import { createViewerEnvironment } from "./viewer-environment";
 import { createViewerScene } from "./viewer-scene";
+import { overviewTolerance } from "./viewer-precision";
 import { createViewerRenderLoop } from "./viewer-render-loop";
 import { prepareViewerShaders } from "./viewer-shader-preparation";
 import { upgradeAudioTextures } from "./scene/texture-images";
 
 const sceneCacheLimit = 2;
-// 透過素材の裏側を描くバッファは、細い印字が読める解像度を保ちつつ
-// 大きな Retina 画面での GPU メモリー使用量を制限する。
-const transmissionPixelBudget = 2_000_000;
 type SceneResources = ReturnType<typeof createViewerScene>;
 type ViewerOptions = {
   model: AudioModel;
@@ -54,6 +53,8 @@ export function createAudioViewer({
   renderer.toneMappingExposure = 1.05;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
+  // エラーログの問い合わせは、シェーダーごとに GPU の処理を待つ。開発中だけ行う。
+  renderer.debug.checkShaderErrors = import.meta.env.DEV;
 
   const scenes = new Map<AudioModel, SceneResources>();
   const upgraded = new Set<AudioModel>();
@@ -64,8 +65,7 @@ export function createAudioViewer({
   let ready = false;
   let preparation = 0;
   let interactive = false;
-  let width = 0;
-  let height = 0;
+  let { width, height } = container.getBoundingClientRect();
   let headphones: HeadphoneModel = "hd-800s";
   let environment: ReturnType<typeof createViewerEnvironment> | undefined;
   let sceneResources: SceneResources | undefined;
@@ -112,12 +112,15 @@ export function createAudioViewer({
 
   async function upgradeTextures(model: AudioModel) {
     try {
-      await upgradeAudioTextures(model);
-      if (!disposed) {
-        scenes.get(model)?.refresh();
-      }
+      await upgradeAudioTextures(model, () => {
+        if (!disposed) {
+          scenes.get(model)?.redraw();
+        }
+      });
     } catch {
-      // 詳細画像を取得できなくても、生成済みの軽量画像で操作を続ける。
+      // 元の大きさの模様を用意できなくても、縮小した画像のまま操作を続ける。
+      // 製品を選び直したときに、もう一度試す。
+      upgraded.delete(model);
     }
   }
 
@@ -131,7 +134,10 @@ export function createAudioViewer({
     const { camera } = cameraController;
     try {
       resources.updateDetail(camera, height * pixelRatio);
-      await prepareViewerShaders(renderer, resources.scene, camera);
+      await Promise.all([
+        prepareViewerShaders(renderer, resources.scene, camera),
+        resources.prepareGlass(camera),
+      ]);
       if (disposed || contextLost || attempt !== preparation) {
         return;
       }
@@ -153,7 +159,10 @@ export function createAudioViewer({
         model,
         build,
         invalidate,
-        environment?.texture
+        environment?.texture,
+        overviewTolerance(
+          overviewPixelSize(model, width * pixelRatio, height * pixelRatio)
+        )
       );
       scenes.set(model, resources);
     }
@@ -165,6 +174,7 @@ export function createAudioViewer({
     });
     cameraController?.dispose();
     cameraController = camera;
+    sceneResources?.suspend();
     sceneResources = resources;
     modelId = model;
     headphones = "hd-800s";
@@ -236,11 +246,6 @@ export function createAudioViewer({
       resize(nextWidth, nextHeight) {
         width = nextWidth;
         height = nextHeight;
-        const pixels = width * height * pixelRatio ** 2;
-        renderer.transmissionResolutionScale = Math.min(
-          1,
-          Math.sqrt(transmissionPixelBudget / pixels)
-        );
         renderer.setSize(width, height, false);
         cameraController?.resize(width / height);
       },
@@ -264,7 +269,7 @@ export function createAudioViewer({
             void prepare();
             return;
           }
-          renderer.render(sceneResources.scene, cameraController.camera);
+          sceneResources.render(cameraController.camera);
           if (!ready) {
             ready = true;
             onStatus("ready");

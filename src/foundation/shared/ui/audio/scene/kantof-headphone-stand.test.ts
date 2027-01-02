@@ -7,14 +7,13 @@ import {
   kantofStandPosition,
 } from "./kantof-headphone-stand";
 import { createSystemHeadphones } from "./system-headphones";
+import { stubCanvas } from "./test-fixtures";
 
 vi.mock(import("./prepared-textures"), () => ({
   createPreparedTexture: () => new Texture(),
 }));
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
 
 function smallestContactGap(cradle: Object3D, cushion: Object3D) {
   const [standX, , standZ] = kantofStandPosition;
@@ -33,38 +32,6 @@ function smallestContactGap(cradle: Object3D, cushion: Object3D) {
     }
   }
   return gap;
-}
-
-function stubCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    save: noop,
-    restore: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    ellipse: noop,
-    quadraticCurveTo: noop,
-    closePath: noop,
-    stroke: noop,
-    fill: noop,
-    fillRect: noop,
-    strokeRect: noop,
-    strokeText: noop,
-    fillText: noop,
-    putImageData: noop,
-    measureText: (text: string) => ({ width: text.length }),
-    createImageData: (width: number, height: number) => ({
-      data: new Uint8ClampedArray(width * height * 4),
-    }),
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-  vi.stubGlobal("Path2D", noop);
 }
 
 it("公表寸法の台座と木製アーチを備え、床から高さ290 mmに収める", () => {

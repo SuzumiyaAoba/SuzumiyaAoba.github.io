@@ -1,4 +1,4 @@
-import { ExtrudeGeometry, Path, Shape } from "three";
+import { Path, Shape } from "three";
 import type { ModelParts } from "./parts";
 import {
   createReferencePowerSwitch,
@@ -6,6 +6,9 @@ import {
 } from "./reference-power-switch";
 import { createTeacWordmark } from "./teac-wordmark";
 import { cg10mMeter, createCg10mMeter } from "./cg-10m-meter";
+import { extrudeGeometry } from "./extrude-geometry";
+import { showThroughGlass } from "./glass-visibility";
+import { projectUv } from "./surface-uv";
 
 const FRONT = cg10mMeter.front;
 const METER_Y = cg10mMeter.y;
@@ -21,7 +24,7 @@ export function createCg10mFront(parts: ModelParts) {
   meterHole.absarc(0, METER_Y, 20.4, 0, Math.PI * 2, true);
   plate.holes.push(meterHole);
   plate.holes.push(referencePowerSwitchCutout());
-  const geometry = new ExtrudeGeometry(plate, {
+  const geometry = extrudeGeometry(plate, {
     depth: 3.2,
     bevelEnabled: true,
     bevelThickness: 0.3,
@@ -29,16 +32,8 @@ export function createCg10mFront(parts: ModelParts) {
     bevelSegments: 3,
     curveSegments: 32,
   });
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    uvs.setXY(
-      index,
-      (positions.getX(index) + 137) / 274,
-      (positions.getY(index) - 12.5) / 68
-    );
-  }
-  parts.mesh(
+  projectUv(geometry, (x, y) => [(x + 137) / 274, (y - 12.5) / 68]);
+  const frontPlate = parts.mesh(
     geometry,
     parts.silver,
     [0, 0, 111.5],
@@ -48,7 +43,7 @@ export function createCg10mFront(parts: ModelParts) {
   const meterBezel = parts.turned.clone();
   meterBezel.roughness = 0.36;
   meterBezel.envMapIntensity = 0.75;
-  parts.lathe(
+  const bezel = parts.lathe(
     [
       [20.4, -3.4],
       [20.5, -0.45],
@@ -64,13 +59,14 @@ export function createCg10mFront(parts: ModelParts) {
     meterBezel,
     "Flush machined meter bezel with a deep conical countersink"
   );
-  parts.ring(
+  const gasket = parts.ring(
     16.85,
     0.18,
     [0, METER_Y, FRONT - 2.55],
     parts.black,
     "Recessed meter-glass gasket"
   );
+  showThroughGlass(frontPlate, bezel, gasket);
   createCg10mMeter(parts);
 
   createReferencePowerSwitch(parts, "CG-10M");

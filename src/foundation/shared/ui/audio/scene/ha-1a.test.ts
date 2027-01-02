@@ -3,6 +3,7 @@ import type { Object3D } from "three";
 import { afterEach, expect, it, vi } from "vitest";
 import { createHa1aMk2 } from "./ha-1a-mk2";
 import { HA1A_FRONT } from "./ha-1a-geometry";
+import { stubCanvas } from "./test-fixtures";
 
 vi.mock(import("./prepared-textures"), async () => {
   const { Texture } = await import("three");
@@ -10,31 +11,6 @@ vi.mock(import("./prepared-textures"), async () => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-function noop() {}
-function stubLetteringCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    save: noop,
-    restore: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    ellipse: noop,
-    quadraticCurveTo: noop,
-    closePath: noop,
-    stroke: noop,
-    fill: noop,
-    fillRect: noop,
-    strokeRect: noop,
-    fillText: noop,
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-}
 function surface(root: Object3D, panel: Object3D, point: Vector3) {
   const ray = new Raycaster(
     panel.localToWorld(point),
@@ -46,7 +22,7 @@ function surface(root: Object3D, panel: Object3D, point: Vector3) {
 }
 
 it("正面ジャックと背面の RCA・IEC 入口を奥まで見通せる", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createHa1aMk2();
   model.group.updateMatrixWorld(true);
   for (const x of [-36, 36]) {
@@ -72,8 +48,8 @@ it("正面ジャックと背面の RCA・IEC 入口を奥まで見通せる", ()
   model.dispose();
 });
 
-it("天板を前板の後ろで止め、木製側板の端面を金属と重ねない", () => {
-  stubLetteringCanvas();
+it("天板と木製側板を前板の後ろで止め、側板の端面を金属と重ねない", () => {
+  stubCanvas();
   const model = createHa1aMk2();
   const top = model.group.getObjectByName("Top cover with open cooling slots");
   const front = model.group.getObjectByName(
@@ -86,19 +62,20 @@ it("天板を前板の後ろで止め、木製側板の端面を金属と重ね�
   if (!top || !front || !wood || !backing) {
     throw new Error("Missing enclosure layers.");
   }
-  const gap =
-    new Box3().setFromObject(front).min.z - new Box3().setFromObject(top).max.z;
-  expect(gap).toBeGreaterThan(0);
-  expect(gap).toBeLessThan(0.2);
+  const frontBounds = new Box3().setFromObject(front);
   const woodBounds = new Box3().setFromObject(wood);
   const metalBounds = new Box3().setFromObject(backing);
+  for (const end of [new Box3().setFromObject(top).max.z, woodBounds.max.z]) {
+    expect(frontBounds.min.z - end).toBeGreaterThan(0);
+    expect(frontBounds.min.z - end).toBeLessThan(0.2);
+  }
+  expect(metalBounds.max.z).toBeGreaterThan(frontBounds.min.z + 0.8);
   expect(woodBounds.min.z).toBeLessThan(metalBounds.min.z - 0.8);
-  expect(woodBounds.max.z).toBeGreaterThan(metalBounds.max.z + 0.8);
   model.dispose();
 });
 
 it("五本の真空管に独立したガラス・ゲッター・ヒーターを設ける", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createHa1aMk2();
   const envelopes: Object3D[] = [];
   model.group.traverse((part) => {
@@ -147,7 +124,7 @@ it("五本の真空管に独立したガラス・ゲッター・ヒーターを�
 });
 
 it("木目の色を凹凸へ流用せず、ダイヤル端面を一枚だけにする", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createHa1aMk2();
   model.group.updateMatrixWorld(true);
   const wood = model.group.getObjectByName("Lacquered wood side panel");

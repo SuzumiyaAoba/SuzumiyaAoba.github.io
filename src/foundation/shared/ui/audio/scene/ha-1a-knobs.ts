@@ -6,6 +6,8 @@ import {
 } from "three";
 import type { Ha1aParts } from "./ha-1a-parts";
 import { HA1A_FRONT } from "./ha-1a-geometry";
+import { adaptiveGeometry } from "./curve-detail";
+import { thinGrid } from "./thin-grid";
 
 const NECK_DEPTH = 5.4;
 const GRIP_START = 6.3;
@@ -13,6 +15,10 @@ const GRIP_LENGTH = 7.2;
 const FACE_DEPTH = 14.1;
 
 function taperedSkirtGeometry(radius: number) {
+  return adaptiveGeometry(() => buildSkirt(radius));
+}
+
+function buildSkirt(radius: number) {
   const outerRadius = radius * 1.34;
   const neckRadius = radius * 0.86;
   const profile = [
@@ -51,7 +57,11 @@ function taperedSkirtGeometry(radius: number) {
   }
   geometry.rotateX(Math.PI / 2);
   geometry.computeVertexNormals();
-  return geometry;
+  return thinGrid(geometry, {
+    columns: 256,
+    rows: profile.length - 1,
+    vertexAt: (column, row) => column * profile.length + row,
+  });
 }
 
 function diamondGripGeometry(radius: number) {
@@ -114,7 +124,7 @@ export function createHa1aKnob(
     `${name} thin mounting gasket`
   );
   const skirt = parts.mesh(
-    taperedSkirtGeometry(radius),
+    parts.shared(taperedSkirtGeometry, radius),
     parts.turned,
     [x, y, HA1A_FRONT + 0.7],
     `${name} tapered skirt with shallow index dimple`
@@ -136,7 +146,7 @@ export function createHa1aKnob(
     `${name} cylindrical grip and thin front chamfer`
   );
   parts.mesh(
-    diamondGripGeometry(radius),
+    parts.shared(diamondGripGeometry, radius),
     parts.turned,
     [x, y, HA1A_FRONT + GRIP_START],
     `${name} diamond-cut knurled grip`

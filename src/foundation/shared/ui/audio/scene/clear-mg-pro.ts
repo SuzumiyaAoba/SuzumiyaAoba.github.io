@@ -1,10 +1,10 @@
-import { Box3, CatmullRomCurve3, TubeGeometry } from "three";
+import { Box3, CatmullRomCurve3 } from "three";
 import type { Camera } from "three";
-import { createClearMgCup } from "./clear-mg-cups";
+import { createClearMgCup, createClearMgMedallion } from "./clear-mg-cups";
 import {
   createClearFabricBores,
-  createClearFoamCore,
   createClearMgParts,
+  foamCoreGeometry,
 } from "./clear-mg-parts";
 import type { ClearMgParts } from "./clear-mg-parts";
 import {
@@ -15,6 +15,16 @@ import {
   clearMgSleeveGeometry,
 } from "./clear-mg-geometry";
 import { drawFocalWordmark } from "./focal-wordmark";
+import { tubeGeometry } from "./tube-geometry";
+
+function bandLiningGeometry(columns?: number, rows?: number) {
+  return clearMgBandGeometry(
+    clearMgBandSeam,
+    Math.PI * 2 - clearMgBandSeam,
+    columns,
+    rows
+  );
+}
 
 function headband(parts: ClearMgParts) {
   parts.mesh(
@@ -23,19 +33,16 @@ function headband(parts: ClearMgParts) {
     [0, 0, 0],
     "Rounded leather headband with a continuous cross section"
   );
-  const lining = clearMgBandGeometry(
-    clearMgBandSeam,
-    Math.PI * 2 - clearMgBandSeam
-  );
   parts.mesh(
-    lining,
+    bandLiningGeometry(),
     parts.bandFabric,
     [0, 0, 0],
     "Perforated red microfiber headband lining"
   );
-  createClearFoamCore(
-    parts,
-    lining,
+  parts.mesh(
+    foamCoreGeometry(bandLiningGeometry(40, 12)),
+    parts.perforation,
+    [0, 0, 0],
     "Dark headband foam behind the perforated lining"
   );
   createClearFabricBores(
@@ -48,7 +55,7 @@ function headband(parts: ClearMgParts) {
       clearMgBandPoint(index / 128, angle)
     );
     parts.mesh(
-      new TubeGeometry(new CatmullRomCurve3(points), 192, 0.13, 6, false),
+      tubeGeometry(new CatmullRomCurve3(points), 192, 0.13, 6, false),
       parts.lining,
       [0, 0, 0],
       "Sewn binding joining leather and microfiber"
@@ -56,14 +63,14 @@ function headband(parts: ClearMgParts) {
   }
   for (const side of [-1, 1]) {
     const sleeve = parts.mesh(
-      clearMgSleeveGeometry(16.5),
+      parts.shared(clearMgSleeveGeometry, 16.5),
       parts.coated,
       [side * 86.5, 152.5, 0],
       "Rounded metal headband end cap and slider sleeve"
     );
     sleeve.rotation.z = side * 0.267;
     const lip = parts.mesh(
-      clearMgSleeveGeometry(0.25),
+      parts.shared(clearMgSleeveGeometry, 0.25),
       parts.polished,
       [side * 88.7, 144.5, 0],
       "Machined lower edge of the headband sleeve"
@@ -72,7 +79,8 @@ function headband(parts: ClearMgParts) {
     const branding = parts.print(
       18,
       3.7,
-      [side * 92.8, 154.2, 0],
+      // 金具の外面(中心から 6.62 mm)のすぐ外に置く。
+      [side * 92.91, 154.25, 0],
       drawFocalWordmark,
       "Focal wordmark on the outer headband sleeve",
       512
@@ -92,8 +100,10 @@ export function createClearMgPro() {
   parts.root.name =
     "Focal Clear Mg Professional Black / Red — estimated millimetres";
   headband(parts);
-  createClearMgCup(parts, -1);
-  createClearMgCup(parts, 1);
+  // 刻印は左右で同じなので、形状と画像を共有する。
+  const medallion = createClearMgMedallion(parts);
+  createClearMgCup(parts, -1, medallion);
+  createClearMgCup(parts, 1, medallion.clone());
   const bounds = new Box3().setFromObject(parts.root);
   parts.root.position.y = -bounds.min.y;
   return {

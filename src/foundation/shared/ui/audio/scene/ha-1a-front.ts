@@ -1,4 +1,4 @@
-import { PointLight, RingGeometry } from "three";
+import { PointLight } from "three";
 import { createHa1aTubes, ha1aSocketY } from "./ha-1a-tubes";
 import { createCayinWordmark } from "./cayin-wordmark";
 import {
@@ -8,9 +8,11 @@ import {
   ha1aFrontGeometry,
 } from "./ha-1a-geometry";
 import type { Ha1aParts } from "./ha-1a-parts";
+import { partsAddedBy, showThroughGlass } from "./glass-visibility";
 import { createHa1aKnob } from "./ha-1a-knobs";
+import { ringGeometry } from "./round-geometry";
 
-function window(parts: Ha1aParts) {
+function windowFrame(parts: Ha1aParts) {
   parts.lathe(
     [
       [HA1A_WINDOW_RADIUS, -5],
@@ -25,7 +27,7 @@ function window(parts: Ha1aParts) {
     "Machined circular tube-window bezel"
   );
   parts.mesh(
-    new RingGeometry(33, 37.5, 128),
+    ringGeometry(33, 37.5, 128),
     parts.knobFace,
     [0, HA1A_WINDOW_Y, HA1A_FRONT + 1.3],
     "Flat radially machined tube-window bezel face"
@@ -51,6 +53,9 @@ function window(parts: Ha1aParts) {
     parts.rubber,
     "Recessed tube-window lining"
   );
+}
+
+function windowGlass(parts: Ha1aParts) {
   const glass = parts.disc(
     32.3,
     [0, HA1A_WINDOW_Y, HA1A_FRONT - 0.8],
@@ -58,7 +63,10 @@ function window(parts: Ha1aParts) {
     "Protective tube-window glass"
   );
   glass.userData["castShadow"] = false;
-  createHa1aTubes(parts);
+}
+
+/** 真空管の置かれた空間を囲む、暗い内壁と台。 */
+function tubeCompartment(parts: Ha1aParts) {
   parts.box(
     [108, 2, 148],
     [0, ha1aSocketY - 3, 58],
@@ -128,13 +136,21 @@ function frontMarkings(parts: Ha1aParts) {
 }
 
 export function createHa1aFront(parts: Ha1aParts) {
-  parts.mesh(
+  const panel = parts.mesh(
     ha1aFrontGeometry(),
     parts.aluminium,
     [0, 111, HA1A_FRONT - 4.78],
     "Brushed front panel with open tube window and headphone sockets"
   );
-  window(parts);
+  showThroughGlass(panel);
+  showThroughGlass(
+    ...partsAddedBy(parts.root, () => {
+      windowFrame(parts);
+      tubeCompartment(parts);
+    })
+  );
+  windowGlass(parts);
+  createHa1aTubes(parts);
   createHa1aKnob(parts, 0, 99, 10, (-Math.PI * 2) / 3, "Volume control");
   createHa1aKnob(parts, -36, 69, 8, Math.PI / 2, "CD / AUX input selector");
   createHa1aKnob(

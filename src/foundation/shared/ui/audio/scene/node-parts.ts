@@ -1,6 +1,5 @@
 import {
   DoubleSide,
-  ExtrudeGeometry,
   MeshBasicMaterial,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
@@ -10,6 +9,8 @@ import type { Material } from "three";
 import { applySurfaceFinish } from "./surface-finish";
 import { createModelParts } from "./parts";
 import { createDetailLevels } from "./detail-levels";
+import { extrudeGeometry } from "./extrude-geometry";
+import { projectUv } from "./surface-uv";
 
 export function roundedOutline(width: number, height: number, radius: number) {
   const x = width / 2;
@@ -130,7 +131,7 @@ export function horizontalPlate(
   name: string,
   bevel = 0.15
 ) {
-  const geometry = new ExtrudeGeometry(outline, {
+  const geometry = extrudeGeometry(outline, {
     depth: height,
     bevelEnabled: bevel > 0,
     bevelSize: bevel,
@@ -138,11 +139,7 @@ export function horizontalPlate(
     bevelSegments: 4,
     curveSegments: 32,
   });
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    uvs.setXY(index, positions.getX(index) / 220, positions.getY(index) / 146);
-  }
+  projectUv(geometry, (px, py) => [px / 220, py / 146]);
   const part = parts.mesh(geometry, material, [0, y, 0], name);
   part.rotation.x = -Math.PI / 2;
   return part;

@@ -27,27 +27,34 @@ it("グリルの広い曲面を三角形ごとの法線で分断せず、内側�
   });
   const positions = geometry.getAttribute("position");
   const normals = geometry.getAttribute("normal");
+  const indices = [...(geometry.index?.array ?? [])];
+  const isOnFace = (vertex: number) => {
+    const x = positions.getX(vertex);
+    const y = positions.getY(vertex);
+    const rise = 1 - (x / 44) ** 2 - (y / 54) ** 2;
+    return (
+      rise > 0.05 &&
+      Math.abs(positions.getZ(vertex) - 8.255 - 2.7 * rise) < 0.00001
+    );
+  };
   let checked = 0;
-  const faceCount = geometry.groups[0]?.count ?? 0;
-  for (let index = 0; index < faceCount; index += 1) {
-    const x = positions.getX(index);
-    const y = positions.getY(index);
-    const height = 8.255 + 2.7 * Math.max(0, 1 - (x / 44) ** 2 - (y / 54) ** 2);
-    if (
-      Math.abs(positions.getZ(index) - height) > 0.00001 ||
-      (x / 44) ** 2 + (y / 54) ** 2 > 0.95
-    ) {
+  for (let first = 0; first < indices.length; first += 3) {
+    const triangle = indices.slice(first, first + 3);
+    // 穴の縁の面取りを除き、表の広い曲面だけを調べる。
+    if (!triangle.every(isOnFace)) {
       continue;
     }
-    const expected = new Vector3(
-      (5.4 * x) / 44 ** 2,
-      (5.4 * y) / 54 ** 2,
-      1
-    ).normalize();
-    expect(
-      expected.dot(new Vector3().fromBufferAttribute(normals, index))
-    ).toBeGreaterThan(0.9999);
-    checked += 1;
+    for (const vertex of triangle) {
+      const expected = new Vector3(
+        (5.4 * positions.getX(vertex)) / 44 ** 2,
+        (5.4 * positions.getY(vertex)) / 54 ** 2,
+        1
+      ).normalize();
+      expect(
+        expected.dot(new Vector3().fromBufferAttribute(normals, vertex))
+      ).toBeGreaterThan(0.9999);
+      checked += 1;
+    }
   }
   expect(checked).toBeGreaterThan(100);
   expect(clearMgDriverHeight(11)).toBeGreaterThan(clearMgDriverHeight(0));

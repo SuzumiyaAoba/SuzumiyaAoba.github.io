@@ -9,6 +9,9 @@ export function createHd800sTextures() {
     roughness: createPreparedTexture("hd-metal-roughness", false, true),
   };
   const cloth = createPreparedTexture("hd-cloth", false, true);
+  // どちらの画像も一巡分だけなので、512 画素四方に広げた大きさで貼る。
+  metal.roughness.repeat.set(512, 1);
+  cloth.repeat.set(16, 4);
   const mesh = createPreparedTexture("hd-mesh-surface", false, true);
   // 経糸・緯糸が一巡する2ピッチ分をバッフルの実寸に合わせて繰り返す。
   mesh.repeat.set(100 / (2 * 0.22), 126 / (2 * 0.22));

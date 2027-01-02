@@ -1,22 +1,14 @@
-import {
-  Box3,
-  ExtrudeGeometry,
-  MeshPhysicalMaterial,
-  Path,
-  Shape,
-  Vector3,
-} from "three";
+import { Box3, MeshPhysicalMaterial, Path, Shape, Vector3 } from "three";
 import type { ModelParts } from "./parts";
 import { createReferenceFeet } from "./reference-feet";
 import { applySurfaceFinish } from "./surface-finish";
 import { createReferenceBottom } from "./reference-bottom";
 import type { BottomMount } from "./reference-bottom";
+import { extrudeGeometry } from "./extrude-geometry";
+import { showThroughGlass } from "./glass-visibility";
+import { projectUv } from "./surface-uv";
 
-function sidePlate(
-  parts: ModelParts,
-  x: number,
-  material: MeshPhysicalMaterial
-) {
+function sidePlateGeometry() {
   const front = -128;
   const rear = 115.75;
   const bottom = 12.65;
@@ -61,7 +53,7 @@ function sidePlate(
       plate.holes.push(seat);
     }
   }
-  const geometry = new ExtrudeGeometry(plate, {
+  const geometry = extrudeGeometry(plate, {
     depth: 6.4,
     bevelEnabled: true,
     bevelSize: 0.65,
@@ -69,17 +61,16 @@ function sidePlate(
     bevelSegments: 5,
     curveSegments: 32,
   });
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    uvs.setXY(
-      index,
-      (positions.getX(index) + 128) / 243.75,
-      (positions.getY(index) - 12) / 72.5
-    );
-  }
+  return projectUv(geometry, (x, y) => [(x + 128) / 243.75, (y - 12) / 72.5]);
+}
+
+function sidePlate(
+  parts: ModelParts,
+  x: number,
+  material: MeshPhysicalMaterial
+) {
   const side = parts.mesh(
-    geometry,
+    parts.shared(sidePlateGeometry),
     material,
     [x > 0 ? 137.8 : -144.2, 0, 2.75],
     "Aluminium side cheek with carrying slot"
@@ -114,7 +105,7 @@ function topCover(parts: ModelParts) {
     cover.holes.push(hole);
   }
   const lid = parts.mesh(
-    new ExtrudeGeometry(cover, {
+    extrudeGeometry(cover, {
       depth: 1.2,
       bevelEnabled: true,
       bevelSize: 0.15,
@@ -127,6 +118,7 @@ function topCover(parts: ModelParts) {
     "Brushed aluminium lid with countersunk fastener bores"
   );
   lid.rotation.x = -Math.PI / 2;
+  showThroughGlass(lid);
   for (const [x, z] of fasteners) {
     parts.screw([x, 81.66, z], "top");
   }

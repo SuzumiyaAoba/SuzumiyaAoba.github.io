@@ -1,4 +1,9 @@
 import { MeshStandardMaterial, Path } from "three";
+import {
+  partsAddedBy,
+  showOnlyThroughGlass,
+  showThroughGlass,
+} from "./glass-visibility";
 import { SIGMA_WINDOW, sigmaOutline, sigmaPlate } from "./sigma-pro-geometry";
 import type { SigmaParts } from "./sigma-pro-parts";
 import {
@@ -80,6 +85,7 @@ function substrate(parts: SigmaParts) {
   );
   board.rotation.x = -Math.PI / 2;
   board.userData["castShadow"] = false;
+  return board;
 }
 
 function transistor(
@@ -626,8 +632,7 @@ function operatingIndicators(board: SigmaBoardParts, parts: SigmaParts) {
   }
 }
 
-export function createSigmaBoard(parts: SigmaParts) {
-  substrate(parts);
+function mountComponents(parts: SigmaParts) {
   const board = createSigmaBoardParts(parts);
   for (const [x, y] of viaPositions) {
     board.via(x, y);
@@ -642,4 +647,14 @@ export function createSigmaBoard(parts: SigmaParts) {
   operatingIndicators(board, parts);
   glassFrit(board);
   board.finish();
+}
+
+export function createSigmaBoard(parts: SigmaParts) {
+  // 基板の板は、筐体の隙間から奥が抜けて見えないよう、じかにも描く。
+  showThroughGlass(substrate(parts));
+  showOnlyThroughGlass(
+    ...partsAddedBy(parts.root, () => {
+      mountComponents(parts);
+    })
+  );
 }

@@ -1,12 +1,4 @@
-import {
-  Box3,
-  CatmullRomCurve3,
-  Group,
-  Object3D,
-  SphereGeometry,
-  ShapeGeometry,
-  Vector3,
-} from "three";
+import { Box3, CatmullRomCurve3, Group, Object3D, Vector3 } from "three";
 import {
   ie600BoreGeometry,
   ie600ConnectorGripGeometry,
@@ -29,6 +21,8 @@ import type { Ie600Parts } from "./ie-600-parts";
 
 import { ie600BalancedPlug, ie600Splitter } from "./ie-600-hardware";
 import { ie600Vent, ie600VentOutline } from "./ie-600-vent";
+import { shapeGeometry } from "./extrude-geometry";
+import { sphereGeometry } from "./round-geometry";
 
 const socketPosition = new Vector3(4.1, 10.8, 0);
 const connectorDirection = new Vector3(-0.4, 1, 0).normalize();
@@ -62,20 +56,20 @@ function nozzle(parts: Ie600Parts, shell: Group) {
       "Rounded zirconium shoulder beneath the sound nozzle"
     ),
     parts.mesh(
-      ie600BoreGeometry(2.6, 1.3, 4.5),
+      parts.shared(ie600BoreGeometry, 2.6, 1.3, 4.5),
       parts.zirconium,
       [0, 0, 0],
       "Open metal sound nozzle"
     ),
     parts.mesh(
-      ie600EarTipGeometry(),
+      parts.shared(ie600EarTipGeometry),
       parts.silicone,
       [0, 0, 3],
       "Hollow black silicone ear tip"
     ),
     parts.ring(2.7, 0.15, [0, 0, 2.6], parts.silicone, "Ear tip retaining lip"),
     parts.mesh(
-      ie600TipGuardGeometry(),
+      parts.shared(ie600TipGuardGeometry),
       parts.connectorRubber,
       [0, 0, 10.75],
       "Two concentric hexagonal sound channel guards"
@@ -114,31 +108,31 @@ function connector(
   shell.add(group);
   group.add(
     parts.mesh(
-      ie600SocketRimGeometry(),
+      parts.shared(ie600SocketRimGeometry),
       parts.black,
       [0, 0, 0],
       "Recessed MMCX socket rim"
     ),
     parts.mesh(
-      ie600BoreGeometry(1.96, 1.84, 1.85),
+      parts.shared(ie600BoreGeometry, 1.96, 1.84, 1.85),
       parts.cavity,
       [0, 0, -1.35],
       "Dark MMCX socket inner wall"
     ),
     parts.mesh(
-      ie600BoreGeometry(1.8, 1.3, 1.6),
+      parts.shared(ie600BoreGeometry, 1.8, 1.3, 1.6),
       parts.connectorGold,
       [0, 0, -1.15],
       "Recessed gold plated MMCX socket contact"
     ),
     parts.mesh(
-      ie600ConnectorGripGeometry(),
+      parts.shared(ie600ConnectorGripGeometry),
       parts.connectorRubber,
       [0, 0, offset],
       "Tapered moulded Fidelity MMCX cable grip"
     ),
     parts.mesh(
-      ie600BoreGeometry(2.835, 2.72, 0.32),
+      parts.shared(ie600BoreGeometry, 2.835, 2.72, 0.32),
       side === 1 ? parts.rightMarker : parts.black,
       [0, 0, 2.2 + offset],
       side === 1
@@ -154,31 +148,31 @@ function connector(
       "Dark recessed MMCX socket floor"
     ),
     parts.mesh(
-      ie600BoreGeometry(0.4, 0.22, 0.65),
+      parts.shared(ie600BoreGeometry, 0.4, 0.22, 0.65),
       parts.connectorGold,
       [0, 0, -0.95],
       "Recessed MMCX centre signal contact"
     ),
     parts.mesh(
-      ie600BoreGeometry(1.24, 0.4, 0.65),
+      parts.shared(ie600BoreGeometry, 1.24, 0.4, 0.65),
       parts.contactInsulator,
       [0, 0, -1],
       "Recessed MMCX socket dielectric"
     ),
     parts.mesh(
-      ie600ContactSleeveGeometry(),
+      parts.shared(ie600ContactSleeveGeometry),
       parts.connectorGold,
       [0, 0, offset - 0.3],
       "Hollow MMCX male contact sleeve"
     ),
     parts.mesh(
-      ie600MmcxPinGeometry(),
+      parts.shared(ie600MmcxPinGeometry),
       parts.connectorGold,
       [0, 0, offset - 0.05],
       "Rounded MMCX centre signal pin"
     ),
     parts.mesh(
-      ie600BoreGeometry(0.78, 0.24, 0.7),
+      parts.shared(ie600BoreGeometry, 0.78, 0.24, 0.7),
       parts.contactInsulator,
       [0, 0, offset + 0.8],
       "MMCX male pin dielectric bushing"
@@ -206,10 +200,9 @@ function connector(
       "Fine connector mould parting seam"
     )
   );
-  const lettering = parts.print(
+  const lettering = parts.label(
     1.4,
     1.8,
-    [0, 0, 0],
     (context) => {
       if (side === -1) {
         context.translate(1.4, 0);
@@ -221,14 +214,12 @@ function connector(
       context.textBaseline = "middle";
       context.fillText(side === -1 ? "L" : "R", 0.7, 0.9);
     },
-    "MMCX channel mark texture",
     256
   );
-  parts.root.remove(lettering);
   group.add(
     parts.mesh(
-      ie600GripMarkGeometry(),
-      lettering.material,
+      parts.shared(ie600GripMarkGeometry),
+      lettering,
       [0, 0, offset],
       "Moulded channel letter on the curved cable grip"
     )
@@ -236,7 +227,7 @@ function connector(
   if (side === -1) {
     group.add(
       parts.mesh(
-        new SphereGeometry(0.22, 16, 12),
+        sphereGeometry(0.22, 16, 12),
         parts.black,
         [0, -2.75, 4.25 + offset],
         "Left channel tactile identification dot"
@@ -276,7 +267,7 @@ function earHook(
   const end = curve.getPoint(1);
   const direction = curve.getTangent(1);
   const relief = parts.mesh(
-    ie600EarHookReliefGeometry(),
+    parts.shared(ie600EarHookReliefGeometry),
     parts.connectorRubber,
     [0, 0, 0],
     "Tapered ear hook strain relief"
@@ -354,13 +345,13 @@ export function createIe600({ standaloneCable = true } = {}) {
     parts.root.add(shell);
     shell.add(
       parts.mesh(
-        ie600ShellGeometry(),
+        parts.shared(ie600ShellGeometry),
         side === -1 ? parts.leftHousing : parts.rightHousing,
         [0, 0, 0],
         "Amorphous zirconium ergonomic housing"
       ),
       parts.mesh(
-        new ShapeGeometry(ie600VentOutline()),
+        shapeGeometry(ie600VentOutline()),
         parts.cavity,
         [0, 0, ie600Vent.floor],
         "Dark floor inside the shell pressure vent"

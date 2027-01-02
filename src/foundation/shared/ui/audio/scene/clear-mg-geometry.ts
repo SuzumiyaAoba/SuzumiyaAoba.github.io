@@ -1,12 +1,9 @@
-import {
-  BufferGeometry,
-  ExtrudeGeometry,
-  Float32BufferAttribute,
-  Path,
-  Shape,
-  Vector3,
-} from "three";
-import { toCreasedNormals } from "three/addons/utils/BufferGeometryUtils.js";
+import { Path, Shape, Vector3 } from "three";
+import { extrudeGeometry } from "./extrude-geometry";
+import { bendGeometry } from "./bend-geometry";
+import { reshapeGeometry } from "./curve-detail";
+import { projectUv } from "./surface-uv";
+import { gridGeometry } from "./grid-geometry";
 
 type GrilleOptions = {
   radiusX: number;
@@ -65,7 +62,7 @@ export function clearMgGrilleGeometry(options: GrilleOptions) {
     opening,
     outline
   );
-  const geometry = new ExtrudeGeometry(outline, {
+  const geometry = extrudeGeometry(outline, {
     depth,
     bevelEnabled: true,
     bevelSize: 0.055,
@@ -73,36 +70,22 @@ export function clearMgGrilleGeometry(options: GrilleOptions) {
     bevelSegments: 2,
     curveSegments: 64,
   });
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  const faceNormals = geometry.getAttribute("normal").clone();
-  toCreasedNormals(geometry, Math.PI / 4);
-  const normals = geometry.getAttribute("normal");
   const heightAt = (x: number, y: number) =>
     options.mProfile
       ? clearMgDriverHeight(Math.hypot(x, y))
       : dome * Math.max(0, 1 - (x / radiusX) ** 2 - (y / radiusY) ** 2);
-  for (let index = 0; index < positions.count; index += 1) {
-    const x = positions.getX(index);
-    const y = positions.getY(index);
-    const bulge = heightAt(x, y);
-    positions.setZ(index, positions.getZ(index) - depth + bulge + z);
-    uvs.setXY(index, x / (radiusX * 2) + 0.5, y / (radiusY * 2) + 0.5);
-    const normal = new Vector3().fromBufferAttribute(normals, index);
-    if (Math.abs(faceNormals.getZ(index)) === 1) {
-      normal.set(0, 0, faceNormals.getZ(index));
-    }
+  projectUv(geometry, (x, y) => [
+    x / (radiusX * 2) + 0.5,
+    y / (radiusY * 2) + 0.5,
+  ]);
+  return bendGeometry(geometry, (position, normal) => {
+    const { x, y } = position;
     const dx = (heightAt(x + 0.005, y) - heightAt(x - 0.005, y)) / 0.01;
     const dy = (heightAt(x, y + 0.005) - heightAt(x, y - 0.005)) / 0.01;
-    normal
-      .set(normal.x - dx * normal.z, normal.y - dy * normal.z, normal.z)
-      .normalize();
-    normals.setXYZ(index, normal.x, normal.y, normal.z);
-  }
-  // 変形後の解析法線を汎用の押し出し処理で上書きしない。
-  const curved = new BufferGeometry().copy(geometry);
-  geometry.dispose();
-  return curved;
+    position.z += heightAt(x, y) - depth + z;
+    normal.x -= dx * normal.z;
+    normal.y -= dy * normal.z;
+  });
 }
 
 const clearMgBandStart = 0.085 * Math.PI;
@@ -214,7 +197,7 @@ export function clearMgSleeveGeometry(depth: number) {
   shape.holes.push(
     new Path(sleeveOutline(28, 11, 1).getPoints(16).toReversed())
   );
-  const geometry = new ExtrudeGeometry(shape, {
+  const geometry = extrudeGeometry(shape, {
     depth,
     bevelEnabled: true,
     bevelSize: 0.12,
@@ -222,38 +205,24 @@ export function clearMgSleeveGeometry(depth: number) {
     bevelSegments: 3,
     curveSegments: 24,
   });
-  geometry.rotateX(Math.PI / 2);
-  geometry.rotateY(Math.PI / 2);
-  geometry.translate(0, depth / 2, 0);
-  return geometry;
+  return reshapeGeometry(geometry, (sleeve) =>
+    sleeve
+      .rotateX(Math.PI / 2)
+      .rotateY(Math.PI / 2)
+      .translate(0, depth / 2, 0)
+  );
 }
 
-export function clearMgBandGeometry(start: number, end: number) {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  const segments = 160;
-  const sections = 48;
-  for (let column = 0; column <= segments; column += 1) {
-    for (let row = 0; row <= sections; row += 1) {
-      const u = column / segments;
-      const v = row / sections;
-      const point = clearMgBandPoint(u, start + v * (end - start));
-      positions.push(point.x, point.y, point.z);
-      uvs.push(u, v);
-      if (column < segments && row < sections) {
-        const current = column * (sections + 1) + row;
-        const next = current + sections + 1;
-        indices.push(current, next, current + 1, next, next + 1, current + 1);
-      }
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
+export function clearMgBandGeometry(
+  start: number,
+  end: number,
+  columns = 160,
+  rows = 48
+) {
+  return gridGeometry(
+    (u, v) => clearMgBandPoint(u, start + v * (end - start)),
+    { columns, rows, uv: (u, v) => [u, v] }
+  );
 }
 
 export function clearMgBandPerforations() {

@@ -1,5 +1,6 @@
-import { CylinderGeometry, Group, RingGeometry } from "three";
+import { Group } from "three";
 import type { SigmaParts } from "./sigma-pro-parts";
+import { cylinderGeometry, ringGeometry } from "./round-geometry";
 
 export function createSigmaSocket(
   parts: SigmaParts,
@@ -42,7 +43,7 @@ export function createSigmaSocket(
     )
   );
   const barrel = parts.mesh(
-    new CylinderGeometry(radius, radius, 10.3, 64, 1, true),
+    cylinderGeometry(radius, radius, 10.3, 64, 1, true),
     parts.insulator,
     [0, 0, -6],
     `${name} hollow socket barrel`
@@ -59,7 +60,7 @@ export function createSigmaSocket(
   );
   group.add(
     parts.mesh(
-      new RingGeometry(radius + 0.05, radius + 0.52, 96),
+      ringGeometry(radius + 0.05, radius + 0.52, 96),
       gold ? parts.plated : parts.insulator,
       [0, 0, -0.28],
       `${name} flat recessed contact lip`

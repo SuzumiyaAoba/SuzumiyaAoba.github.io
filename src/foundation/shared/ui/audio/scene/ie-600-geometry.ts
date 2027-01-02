@@ -1,18 +1,20 @@
 import {
   BufferGeometry,
-  ExtrudeGeometry,
   Float32BufferAttribute,
-  LatheGeometry,
   MathUtils,
   Path,
   Shape,
-  ShapeGeometry,
   ShapeUtils,
   Vector2,
 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 
 import { openIe600Vent } from "./ie-600-vent";
+import { extrudeGeometry, shapeGeometry } from "./extrude-geometry";
+import { latheGeometry } from "./round-geometry";
+import { adaptiveGeometry, reshapeGeometry } from "./curve-detail";
+import { flipWinding } from "./geometry-builder";
+import { thinGrid } from "./thin-grid";
 
 const socketCenter = new Vector2(4.1, 10.8);
 const socketDirection = new Vector2(-0.4, 1).normalize();
@@ -68,12 +70,15 @@ function rearFacetWeight(x: number, y: number) {
   return 1 - MathUtils.smoothstep(distance, -0.2, 0.85);
 }
 
+const shellSegments = 256;
+const shellRings = 48;
+
 /** 押し出し板ではなく、表裏が連続した丸いシェル。ロゴ面の肩も一体で造形する。 */
-export function ie600ShellGeometry() {
-  const segments = 256;
-  const rings = 48;
+function buildShell() {
   const center = new Vector2(1, -1.5);
-  const outline = shellOutline().getSpacedPoints(segments).slice(0, segments);
+  const outline = shellOutline()
+    .getSpacedPoints(shellSegments)
+    .slice(0, shellSegments);
   if (ShapeUtils.isClockWise(outline)) {
     outline.reverse();
   }
@@ -84,18 +89,16 @@ export function ie600ShellGeometry() {
   const back: number[][] = [];
   for (const side of [1, -1]) {
     const rows = side === 1 ? front : back;
-    for (let ring = 0; ring <= rings; ring += 1) {
+    for (let ring = 0; ring <= shellRings; ring += 1) {
       const row: number[] = [];
-      const ratio = ring / rings;
-      const count = ring === 0 ? 1 : segments;
       appendShellRingVertices(
-        count,
+        ring === 0 ? 1 : shellSegments,
         outline,
         center,
-        ratio,
+        ring / shellRings,
         side,
         ring,
-        rings,
+        shellRings,
         front,
         row,
         positions,
@@ -103,48 +106,38 @@ export function ie600ShellGeometry() {
       );
       rows.push(row);
     }
-    connectShellRings(rings, rows, segments, side, indices);
+    connectShellRings(shellRings, rows, shellSegments, side, indices);
   }
   const geometry = new BufferGeometry();
-  const solidIndices: number[] = [];
-  for (let index = 0; index < indices.length; index += 3) {
-    const a = indices[index];
-    const b = indices[index + 1];
-    const c = indices[index + 2];
-    if (a === undefined || b === undefined || c === undefined) {
-      continue;
-    }
-    const x =
-      ((positions[a * 3] ?? 0) +
-        (positions[b * 3] ?? 0) +
-        (positions[c * 3] ?? 0)) /
-      3;
-    const y =
-      ((positions[a * 3 + 1] ?? 0) +
-        (positions[b * 3 + 1] ?? 0) +
-        (positions[c * 3 + 1] ?? 0)) /
-      3;
-    const z =
-      ((positions[a * 3 + 2] ?? 0) +
-        (positions[b * 3 + 2] ?? 0) +
-        (positions[c * 3 + 2] ?? 0)) /
-      3;
-    const axis =
-      socketDirection.x * (x - socketCenter.x) +
-      socketDirection.y * (y - socketCenter.y);
-    const across =
-      socketAcross.x * (x - socketCenter.x) +
-      socketAcross.y * (y - socketCenter.y);
-    const socketOpening = axis > -2.5 && Math.hypot(across, z) < 1.9;
-    if (!socketOpening) {
-      solidIndices.push(a, b, c);
-    }
-  }
   geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
   geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(solidIndices);
+  geometry.setIndex(indices);
   geometry.computeVertexNormals();
-  return openIe600Vent(geometry);
+  return { geometry, front, back };
+}
+
+export function ie600ShellGeometry() {
+  return adaptiveGeometry(() => {
+    const { geometry, front, back } = buildShell();
+    // 前面の中心から縁を回り、背面の中心まで続く 1 枚の格子とみなす。
+    const lastRow = shellRings * 2 + 1;
+    const thinned = thinGrid(geometry, {
+      columns: shellSegments,
+      rows: lastRow,
+      vertexAt: (column, row) => {
+        const isFront = row <= shellRings;
+        const ring = isFront ? row : lastRow - row;
+        const vertices = (isFront ? front : back)[ring] ?? [];
+        return vertices[ring === 0 ? 0 : column % shellSegments] ?? 0;
+      },
+      // 表と裏は縁の頂点で接する。端子の口元では離れているので、間に面を張らない。
+      opening: {
+        columns: [0, shellSegments],
+        rows: [shellRings, shellRings + 1],
+      },
+    });
+    return openIe600Vent(thinned);
+  });
 }
 
 function connectShellRings(
@@ -263,7 +256,7 @@ export function ie600BoreGeometry(outer: number, inner: number, depth: number) {
   const bore = new Path();
   bore.absarc(0, 0, inner, 0, Math.PI * 2, true);
   outline.holes.push(bore);
-  return new ExtrudeGeometry(outline, {
+  return extrudeGeometry(outline, {
     depth,
     bevelEnabled: false,
     curveSegments: 48,
@@ -271,6 +264,12 @@ export function ie600BoreGeometry(outer: number, inner: number, depth: number) {
 }
 
 export const ie600EarTipRim = { radius: 6.3, depth: 1 } as const;
+
+/** 断面を回転させ、回転軸を z 方向へ向ける。 */
+function turnedForward(profile: readonly Vector2[], segments: number) {
+  const geometry = latheGeometry(profile, segments);
+  return reshapeGeometry(geometry, (part) => part.rotateX(Math.PI / 2));
+}
 
 /** ノズルを覆う軸と薄い傘をつなぎ、傘の根元側に空洞を残す。 */
 function ie600EarTipProfile() {
@@ -296,9 +295,7 @@ function ie600EarTipProfile() {
 }
 
 export function ie600EarTipGeometry() {
-  const geometry = new LatheGeometry(ie600EarTipProfile().getPoints(48), 128);
-  geometry.rotateX(Math.PI / 2);
-  return geometry;
+  return turnedForward(ie600EarTipProfile().getPoints(48), 128);
 }
 
 /** 純正イヤーチップの奥に見える放射状の保護格子。開口は実際の穴。 */
@@ -337,7 +334,7 @@ export function ie600TipGuardGeometry() {
       outline.holes.push(hole);
     }
   }
-  return new ExtrudeGeometry(outline, {
+  return extrudeGeometry(outline, {
     depth: 0.17,
     bevelEnabled: true,
     bevelSize: 0.02,
@@ -362,9 +359,7 @@ function connectorGripProfile() {
 }
 
 export function ie600ConnectorGripGeometry() {
-  const geometry = new LatheGeometry(connectorGripProfile().getPoints(40), 96);
-  geometry.rotateX(Math.PI / 2);
-  return geometry;
+  return turnedForward(connectorGripProfile().getPoints(40), 96);
 }
 
 export function ie600GripMarkGeometry() {
@@ -422,9 +417,7 @@ export function ie600EarHookReliefGeometry() {
   profile.lineTo(0.5, ie600EarHookRelief.length);
   profile.lineTo(0.5, 0);
   profile.closePath();
-  const geometry = new LatheGeometry(profile.getPoints(32), 64);
-  geometry.rotateX(Math.PI / 2);
-  return geometry;
+  return turnedForward(profile.getPoints(32), 64);
 }
 
 export function ie600SocketRimGeometry() {
@@ -437,9 +430,7 @@ export function ie600SocketRimGeometry() {
   profile.lineTo(2.15, 1.3);
   profile.quadraticCurveTo(1.9, 1.3, 1.9, 1.05);
   profile.lineTo(1.9, 0.3);
-  const geometry = new LatheGeometry(profile.getPoints(24), 96);
-  geometry.rotateX(Math.PI / 2);
-  return geometry;
+  return turnedForward(profile.getPoints(24), 96);
 }
 
 export const ie600BalancedPlugDimensions = {
@@ -451,6 +442,10 @@ export const ie600BalancedPlugDimensions = {
 
 /** 純正4.4 mmケーブルのL字形オーバーモールド。根元は細いケーブルへ絞る。 */
 export function ie600BalancedPlugBodyGeometry() {
+  return adaptiveGeometry(buildPlugBody);
+}
+
+function buildPlugBody() {
   const outline = new Shape();
   outline.moveTo(3.4, -9.5);
   outline.lineTo(3.4, 5.5);
@@ -463,7 +458,7 @@ export function ie600BalancedPlugBodyGeometry() {
   outline.lineTo(-13.4, -8.9);
   outline.bezierCurveTo(-8, -9, -1, -9.5, 3.4, -9.5);
   outline.closePath();
-  const geometry = new ExtrudeGeometry(outline, {
+  const geometry = extrudeGeometry(outline, {
     depth: 5.4,
     bevelEnabled: true,
     bevelSize: 0.3,
@@ -495,9 +490,7 @@ export function ie600BalancedPlugBodyGeometry() {
     new Vector2(0.85, 10.7),
     new Vector2(0.85, 0),
   ];
-  const lathe = new LatheGeometry(reliefProfile, 64);
-  const relief = lathe.toNonIndexed();
-  lathe.dispose();
+  const relief = latheGeometry(reliefProfile, 64);
   relief.rotateZ(-Math.PI / 2);
   relief.translate(
     ie600BalancedPlugDimensions.cableEntry,
@@ -541,9 +534,7 @@ export function ie600BalancedPlugGeometry() {
       )
     );
   }
-  const geometry = new LatheGeometry(profile, 96);
-  geometry.rotateX(Math.PI / 2);
-  return geometry;
+  return turnedForward(profile, 96);
 }
 
 export function ie600MmcxPinGeometry() {
@@ -553,32 +544,27 @@ export function ie600MmcxPinGeometry() {
   profile.lineTo(0.23, 1.8);
   profile.lineTo(0, 1.8);
   profile.lineTo(0, 0);
-  const geometry = new LatheGeometry(profile.getPoints(16), 32);
-  geometry.rotateX(Math.PI / 2);
-  return geometry;
+  return turnedForward(profile.getPoints(16), 32);
 }
 
 /** 回転体の切り口を閉じ、薄い接点の側面にも厚みと法線を持たせる。 */
 function contactCutFace(profile: Vector2[], angle: number, reverse: boolean) {
-  const geometry = new ShapeGeometry(new Shape(profile));
-  const indices = geometry.getIndex();
-  if (reverse && indices) {
-    for (let index = 0; index < indices.count; index += 3) {
-      const first = indices.getX(index);
-      indices.setX(index, indices.getX(index + 2));
-      indices.setX(index + 2, first);
-    }
+  const face = shapeGeometry(new Shape(profile));
+  if (reverse) {
+    flipWinding(face);
   }
-  geometry.rotateX(Math.PI / 2);
-  geometry.rotateZ(angle - Math.PI / 2);
-  geometry.computeVertexNormals();
-  const face = geometry.toNonIndexed();
-  geometry.dispose();
+  face.rotateX(Math.PI / 2);
+  face.rotateZ(angle - Math.PI / 2);
+  face.computeVertexNormals();
   return face;
 }
 
 /** MMCXの分割接点。先端の面取り、固定溝、六つの切れ目を実際の形状にする。 */
 export function ie600ContactSleeveGeometry() {
+  return adaptiveGeometry(buildContactSleeve);
+}
+
+function buildContactSleeve() {
   const profile = [
     new Vector2(0.78, 0),
     new Vector2(1.22, 0),
@@ -598,9 +584,7 @@ export function ie600ContactSleeveGeometry() {
   for (let segment = 0; segment < 6; segment += 1) {
     const start = (segment * Math.PI) / 3 + 0.028;
     const end = ((segment + 1) * Math.PI) / 3 - 0.028;
-    const lathe = new LatheGeometry(profile, 20, start, end - start);
-    const sleeve = lathe.toNonIndexed();
-    lathe.dispose();
+    const sleeve = latheGeometry(profile, 20, start, end - start);
     sleeve.rotateX(Math.PI / 2);
     pieces.push(
       sleeve,

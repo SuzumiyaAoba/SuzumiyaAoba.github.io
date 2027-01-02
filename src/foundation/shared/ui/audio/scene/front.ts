@@ -1,10 +1,4 @@
-import {
-  ExtrudeGeometry,
-  MeshPhysicalMaterial,
-  Path,
-  Shape,
-  SphereGeometry,
-} from "three";
+import { MeshPhysicalMaterial, Path, Shape } from "three";
 import { createUd505Controls, ud505CircularCutouts } from "./ud-505-controls";
 import { createUd505Display } from "./ud-505-display";
 import type { ModelParts } from "./parts";
@@ -13,6 +7,10 @@ import {
   createReferencePowerSwitch,
   referencePowerSwitchCutout,
 } from "./reference-power-switch";
+import { extrudeGeometry } from "./extrude-geometry";
+import { showThroughGlass } from "./glass-visibility";
+import { sphereGeometry } from "./round-geometry";
+import { projectUv } from "./surface-uv";
 
 const FRONT = 115;
 
@@ -81,7 +79,7 @@ export function createFront(parts: ModelParts) {
   }
   panel.holes.push(roundedPath(-10, 44.5, 71, 24, 3));
   panel.holes.push(referencePowerSwitchCutout());
-  const plateGeometry = new ExtrudeGeometry(panel, {
+  const plateGeometry = extrudeGeometry(panel, {
     depth: 3.2,
     bevelEnabled: true,
     bevelThickness: 0.3,
@@ -90,21 +88,14 @@ export function createFront(parts: ModelParts) {
     steps: 1,
     curveSegments: 16,
   });
-  const positions = plateGeometry.getAttribute("position");
-  const uvs = plateGeometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    uvs.setXY(
-      index,
-      (positions.getX(index) + 137) / 274,
-      (positions.getY(index) - 12.5) / 68
-    );
-  }
-  parts.mesh(
+  projectUv(plateGeometry, (x, y) => [(x + 137) / 274, (y - 12.5) / 68]);
+  const plate = parts.mesh(
     plateGeometry,
     parts.silver,
     [0, 0, 111.5],
     "Machined aluminium front plate with through-holes"
   );
+  showThroughGlass(plate);
 
   createUd505Display(parts);
   createUd505Controls(parts);
@@ -119,7 +110,7 @@ export function createFront(parts: ModelParts) {
     "Clock LED bezel"
   );
   const lamp = parts.mesh(
-    new SphereGeometry(1.1, 32, 16),
+    sphereGeometry(1.1, 32, 16),
     new MeshPhysicalMaterial({
       color: 0x50_a9_f6,
       emissive: 0x28_6b_e8,

@@ -1,10 +1,7 @@
-import {
-  ExtrudeGeometry,
-  MeshStandardMaterial,
-  RingGeometry,
-  Shape,
-} from "three";
+import { MeshStandardMaterial, Shape } from "three";
 import type { ModelParts, Position } from "./parts";
+import { extrudeGeometry } from "./extrude-geometry";
+import { ringGeometry } from "./round-geometry";
 
 export function bncContactGeometry() {
   const leaves = [0, Math.PI].map((rotation) => {
@@ -16,7 +13,7 @@ export function bncContactGeometry() {
     leaf.closePath();
     return leaf;
   });
-  return new ExtrudeGeometry(leaves, {
+  return extrudeGeometry(leaves, {
     depth: 1,
     bevelEnabled: true,
     bevelSize: 0.018,
@@ -77,7 +74,7 @@ export function createBncSocket(
     "Inner wall of the BNC dielectric bore"
   );
   parts.mesh(
-    new RingGeometry(1.05, 2.35, 64),
+    parts.shared(ringGeometry, 1.05, 2.35, 64),
     dielectric,
     [x, y, z + 6.98],
     "Flat PTFE face inside the BNC barrel"
@@ -94,7 +91,7 @@ export function createBncSocket(
     "Deep gold BNC centre-contact sleeve"
   );
   parts.mesh(
-    bncContactGeometry(),
+    parts.shared(bncContactGeometry),
     parts.gold,
     [x, y, z + 5.8],
     "Two separated BNC female spring-contact leaves"

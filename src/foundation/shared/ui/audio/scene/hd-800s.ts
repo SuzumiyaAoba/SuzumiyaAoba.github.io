@@ -1,4 +1,4 @@
-import { Box3, CylinderGeometry, Group, Matrix4, Shape, Vector3 } from "three";
+import { Box3, Group, Shape, Vector3 } from "three";
 import type { Mesh } from "three";
 import { drawSennheiserWordmark } from "./sennheiser-wordmark";
 import { createHd800sParts } from "./hd-800s-parts";
@@ -8,7 +8,6 @@ import {
   acousticBaffleGeometry,
   baffleBraceGeometry,
   cableLabelGeometry,
-  cupContour,
   cupContourPoints,
   hd800sDriver,
   headbandCushionGeometry,
@@ -235,7 +234,14 @@ function createDriver(parts: Hd800sParts, cup: Group, side: number) {
     parts.grille()
   );
   const specification = parts.surfacePrint(
-    arcLabelGeometry(32.25, 2.4, Math.PI * 1.12, Math.PI * 1.86, -0.4 / 2.6),
+    parts.shared(
+      arcLabelGeometry,
+      32.25,
+      2.4,
+      Math.PI * 1.12,
+      Math.PI * 1.86,
+      -0.4 / 2.6
+    ),
     75,
     2.4,
     [0, 0, 15.93],
@@ -323,7 +329,7 @@ function createCupFrame(parts: Hd800sParts, cup: Group) {
     ),
     parts.housingRing(1, 3.2, 1.5, 3.8, parts.trim, "Outer ear-cup bevel", 0.5),
     parts.mesh(
-      acousticBaffleGeometry(),
+      parts.shared(acousticBaffleGeometry),
       parts.silver,
       [0, 0, 0],
       "Sloping stainless-steel acoustic mesh baffle"
@@ -332,7 +338,7 @@ function createCupFrame(parts: Hd800sParts, cup: Group) {
   for (const angle of [0.3, 0.68, 1.18, 1.68]) {
     cup.add(
       parts.mesh(
-        baffleBraceGeometry(angle * Math.PI),
+        parts.shared(baffleBraceGeometry, angle * Math.PI),
         parts.matte,
         [0, 0, 0],
         "Radial brace joining the bezel to the housing"
@@ -385,12 +391,6 @@ function createCupFrame(parts: Hd800sParts, cup: Group) {
       parts.thread,
       "Ear-pad outer seam piping"
     ),
-    parts.piping(
-      cupContourPoints(16.7, -11.5),
-      0.28,
-      parts.black,
-      "Ear-pad inner edge binding"
-    ),
     parts.housingRing(
       16,
       18.5,
@@ -401,34 +401,7 @@ function createCupFrame(parts: Hd800sParts, cup: Group) {
       0.7
     )
   );
-  const stitchCount = 128;
-  const stitches = parts.instanced(
-    new CylinderGeometry(0.105, 0.105, 1.1, 6),
-    parts.thread,
-    stitchCount,
-    "Individual ear-pad seam stitches"
-  );
-  const transform = new Matrix4();
-  for (let index = 0; index < stitchCount; index += 1) {
-    const angle = (index / stitchCount) * Math.PI * 2;
-    const point = cupContour(angle, 1.2, -11.8);
-    const tangent = cupContour(angle + 0.01, 1.2).sub(point.clone().setZ(0));
-    transform.makeRotationZ(Math.atan2(tangent.y, tangent.x) - Math.PI / 2);
-    transform.setPosition(point);
-    stitches.setMatrixAt(index, transform);
-  }
-  cup.add(stitches);
-  createFrameDetails(parts, cup);
-}
-
-function createFrameDetails(parts: Hd800sParts, cup: Group) {
   cup.add(
-    parts.piping(
-      cupContourPoints(0.9, -0.4),
-      0.32,
-      parts.black,
-      "Housing parting line"
-    ),
     parts.piping(
       cupContourPoints(4.4, 4.9),
       0.26,
@@ -436,24 +409,6 @@ function createFrameDetails(parts: Hd800sParts, cup: Group) {
       "Inset perimeter highlight"
     )
   );
-  cup.add(
-    parts.cylinder(
-      2.1,
-      0.5,
-      [-9, 71, 7],
-      parts.turned,
-      "Inner headband-yoke pivot pin"
-    )
-  );
-  const pin = parts.cylinder(
-    2.1,
-    0.65,
-    [-9, 78.6, 11.5],
-    parts.turned,
-    "Polished headband hinge pin cap"
-  );
-  pin.rotation.set(0, 0, 0);
-  cup.add(pin);
   if (cup.name === "Left ear cup") {
     for (let index = 0; index < 3; index += 1) {
       cup.add(
@@ -480,15 +435,6 @@ function createCupCable(parts: Hd800sParts, cup: Group) {
   cable.position.set(34, -43, 14);
   cable.rotation.z = -0.28;
   cup.add(cable);
-  const socket = parts.ring(
-    3.25,
-    0.5,
-    [0, 0, 0],
-    parts.black,
-    "Recessed cable socket rim"
-  );
-  socket.rotation.x = Math.PI / 2;
-  cable.add(socket);
   const connector = parts.lathe(
     [
       [0, -12],
@@ -534,7 +480,7 @@ function createCupCable(parts: Hd800sParts, cup: Group) {
     )
   );
   const channel = parts.surfacePrint(
-    cableLabelGeometry(),
+    parts.shared(cableLabelGeometry),
     3,
     4,
     [0, 0, 0],
@@ -544,7 +490,8 @@ function createCupCable(parts: Hd800sParts, cup: Group) {
       context.font = "2.8px Arial";
       context.fillText(cup.name.startsWith("Right") ? "R" : "L", 1.5, 3.2);
     },
-    "Recessed channel marking on the ODU strain relief"
+    "Recessed channel marking on the ODU strain relief",
+    512
   );
   channel.scale.x = cup.scale.x;
   cable.add(channel);

@@ -9,27 +9,9 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import { createIe600 } from "./ie-600";
 import { ie600Vent } from "./ie-600-vent";
+import { stubCanvas } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
-function stubCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    fill: noop,
-    fillRect: noop,
-    strokeText: noop,
-    fillText: noop,
-    save: noop,
-    restore: noop,
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-  vi.stubGlobal("Path2D", noop);
-}
 
 it("左右の通気孔とイヤーチップの格子から奥の暗い床まで見通せる", () => {
   stubCanvas();

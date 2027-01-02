@@ -1,4 +1,5 @@
-import { ExtrudeGeometry, Path, Shape, Vector2 } from "three";
+import { Path, Shape, Vector2 } from "three";
+import { extrudeGeometry } from "./extrude-geometry";
 
 type Outline = readonly (readonly [number, number])[];
 
@@ -13,7 +14,7 @@ export function connectorShellGeometry(
   const opening = new Path(inner.map(([x, y]) => new Vector2(x, y)));
   opening.closePath();
   outline.holes.push(opening);
-  return new ExtrudeGeometry(outline, {
+  return extrudeGeometry(outline, {
     depth,
     bevelEnabled: bevel > 0,
     bevelSize: bevel,

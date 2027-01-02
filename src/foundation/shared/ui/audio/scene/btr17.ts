@@ -1,8 +1,4 @@
-import {
-  MeshPhysicalMaterial,
-  MeshStandardMaterial,
-  ShapeGeometry,
-} from "three";
+import { MeshPhysicalMaterial, MeshStandardMaterial } from "three";
 import {
   btr17EndPlateGeometry,
   btr17FrameGeometry,
@@ -26,6 +22,12 @@ import { btr17KnobGeometry } from "./btr17-knob";
 import { applySurfaceFinish } from "./surface-finish";
 import { createModelParts } from "./parts";
 import type { ModelParts } from "./parts";
+import { shapeGeometry } from "./extrude-geometry";
+import {
+  sealedGlass,
+  showOnlyThroughGlass,
+  showThroughGlass,
+} from "./glass-visibility";
 
 function createHeadphoneOutputs(parts: ModelParts) {
   parts.mesh(
@@ -100,13 +102,13 @@ function createUsbConnections(parts: ModelParts) {
     const charging = x > 0;
     const label = charging ? "POWER IN" : "USB";
     parts.mesh(
-      btr17UsbRimGeometry(),
+      parts.shared(btr17UsbRimGeometry),
       shield,
       [x, -0.03, 0],
       `${label} USB C metal shell`
     );
     parts.mesh(
-      btr17UsbLinerGeometry(),
+      parts.shared(btr17UsbLinerGeometry),
       charging ? power : parts.black,
       [x, 0.03, 0],
       `${label} recessed moulded USB-C collar`
@@ -250,15 +252,18 @@ export function createBtr17() {
     }),
     { scale: [24, 24, 24], relief: 0.0035, roughness: 0.055 }
   );
-  const glass = new MeshPhysicalMaterial({
-    color: 0xff_ff_ff,
-    metalness: 0,
-    roughness: 0.009,
-    transmission: 1,
-    thickness: 0.28,
-    ior: 1.5,
-    envMapIntensity: 0.6,
-  });
+  const glass = sealedGlass(
+    new MeshPhysicalMaterial({
+      color: 0xff_ff_ff,
+      metalness: 0,
+      roughness: 0.009,
+      transmission: 1,
+      thickness: 0.28,
+      ior: 1.5,
+      envMapIntensity: 0.6,
+    }),
+    0x20_20_20
+  );
   const leatherTexture = btr17LeatherTexture();
   const leather = new MeshPhysicalMaterial({
     color: 0x59_58_55,
@@ -268,14 +273,14 @@ export function createBtr17() {
     bumpMap: leatherTexture.height,
     bumpScale: 0.1,
   });
-  parts.mesh(
+  const chassis = parts.mesh(
     btr17FrameGeometry(),
     metal,
     [0, 0, 0],
     "Chamfered aluminium chassis with recessed upper front"
   );
-  parts.mesh(
-    new ShapeGeometry(btr17FrontOutline()),
+  const backing = parts.mesh(
+    shapeGeometry(btr17FrontOutline()),
     parts.cavity,
     [0, 0, 6.92],
     "Black IPS display backing beneath glass"
@@ -298,6 +303,8 @@ export function createBtr17() {
   );
   display.material.transparent = false;
   display.material.depthWrite = true;
+  showThroughGlass(chassis, backing);
+  showOnlyThroughGlass(display);
   parts.mesh(
     btr17RearLeatherGeometry("lower"),
     leather,

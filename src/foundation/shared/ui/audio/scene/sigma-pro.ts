@@ -1,3 +1,4 @@
+import { showThroughGlass } from "./glass-visibility";
 import { createSigmaBoard } from "./sigma-pro-board";
 import { createSigmaFront } from "./sigma-pro-front";
 import { createSigmaControls } from "./sigma-pro-controls";
@@ -22,14 +23,16 @@ function chassis(parts: SigmaParts) {
     "Bevelled aluminium bottom cover"
   );
   bottom.rotation.x = -Math.PI / 2;
+  showThroughGlass(bottom);
   for (const x of [-41.25, 41.25]) {
     const side = parts.mesh(
-      sigmaSideGeometry(),
+      parts.shared(sigmaSideGeometry),
       parts.aluminium,
       [x, SIGMA_HEIGHT / 2, 0],
       "Machined side wall with open protective front slot"
     );
     side.rotation.y = Math.PI / 2;
+    showThroughGlass(side);
     for (const y of [5.7, 14.3]) {
       const screw = parts.screw(
         [x < 0 ? -42.14 : 42.14, y, 59.5],
@@ -67,6 +70,7 @@ function chassis(parts: SigmaParts) {
     "Fine black glass perimeter seal"
   );
   gasket.rotation.x = -Math.PI / 2;
+  showThroughGlass(top, gasket);
   const glass = parts.mesh(
     sigmaPlate(
       sigmaOutline(SIGMA_WINDOW.width - 0.5, SIGMA_WINDOW.depth - 0.5, 1.85),

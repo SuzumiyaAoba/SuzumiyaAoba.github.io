@@ -2,18 +2,16 @@ import {
   BufferGeometry,
   CanvasTexture,
   CatmullRomCurve3,
-  TubeGeometry,
   DoubleSide,
-  ExtrudeGeometry,
-  Float32BufferAttribute,
   MeshPhysicalMaterial,
   MeshStandardMaterial,
   MeshBasicMaterial,
   Object3D,
-  LatheGeometry,
   Vector2,
   Path,
   RepeatWrapping,
+  RGBAFormat,
+  RGFormat,
   Shape,
   SRGBColorSpace,
   Vector3,
@@ -33,6 +31,14 @@ import { createDetailLevels } from "./detail-levels";
 import { applySurfaceFinish } from "./surface-finish";
 import { createModelParts } from "./parts";
 import type { Position } from "./parts";
+import { bendGeometry } from "./bend-geometry";
+import type { Bend } from "./bend-geometry";
+import { extrudeGeometry } from "./extrude-geometry";
+import { latheGeometry } from "./round-geometry";
+import { tubeGeometry } from "./tube-geometry";
+import { fitUv } from "./surface-uv";
+import { adaptiveGeometry, isResolved, reshapeGeometry } from "./curve-detail";
+import { gridGeometry } from "./grid-geometry";
 
 export function clearOval(width: number, height: number) {
   const shape = new Shape();
@@ -40,26 +46,52 @@ export function clearOval(width: number, height: number) {
   return shape;
 }
 
+function plateGeometry(
+  outline: Shape,
+  depth: number,
+  bevel: number,
+  bend?: Bend
+) {
+  return fitUv(
+    extrudeGeometry(outline, {
+      depth,
+      bevelEnabled: bevel > 0,
+      bevelSize: bevel,
+      bevelThickness: bevel,
+      bevelSegments: 5,
+      curveSegments: 64,
+      ...(bend && { bend }),
+    })
+  );
+}
+
+function flatPlateGeometry(outline: Shape, depth: number, bevel: number) {
+  return plateGeometry(outline, depth, bevel);
+}
+
+/** 縦横に走る糸の 1 目分。 */
 function acousticMeshTexture() {
+  const pitch = 4;
   const canvas = document.createElement("canvas");
-  canvas.width = 256;
-  canvas.height = 256;
+  canvas.width = pitch;
+  canvas.height = pitch;
   const context = canvas.getContext("2d");
   if (!context) {
     throw new Error("Cannot create the Clear Mg Professional acoustic mesh.");
   }
   context.fillStyle = "#000000";
-  context.fillRect(0, 0, 256, 256);
+  context.fillRect(0, 0, pitch, pitch);
   context.fillStyle = "#ffffff";
-  for (let offset = 0; offset < 256; offset += 4) {
-    context.fillRect(offset, 0, 2.15, 256);
-    context.fillRect(0, offset, 256, 2.15);
-  }
+  context.fillRect(0, 0, 2.15, pitch);
+  context.fillRect(0, 0, pitch, 2.15);
   const texture = new CanvasTexture(canvas);
+  // 透過の強さは G だけを読む。
+  texture.format = RGFormat;
   texture.wrapS = RepeatWrapping;
   texture.wrapT = RepeatWrapping;
-  texture.repeat.set(6, 6);
+  texture.repeat.set(384, 384);
   texture.center.set(0.5, 0.5);
+  texture.offset.set(0.5, 0.5);
   texture.rotation = Math.PI / 4;
   texture.anisotropy = 8;
   return texture;
@@ -94,6 +126,7 @@ function createPerforationMask(
     }
   }
   const texture = new CanvasTexture(canvas);
+  texture.format = RGFormat;
   texture.anisotropy = 8;
   return texture;
 }
@@ -102,11 +135,13 @@ export function createClearMgParts() {
   const parts = createModelParts();
   const detail = createDetailLevels();
   const fabric = createClearMgFabricTextures();
-  const perforationMask = createPerforationMask(clearMgPadPerforations());
+  const padPerforations = clearMgPadPerforations();
+  const perforationMask = createPerforationMask(padPerforations);
   const bandMask = createPerforationMask(clearMgBandPerforations());
   const grain = createLeatherGrain(512, 512, 8);
   grain.repeat.set(8, 2);
   const leatherColor = grain.clone();
+  leatherColor.format = RGBAFormat;
   leatherColor.colorSpace = SRGBColorSpace;
   const meshTexture = acousticMeshTexture();
   const coated = applySurfaceFinish(
@@ -215,32 +250,17 @@ export function createClearMgParts() {
     position: Position,
     material: Material,
     name: string,
-    bevel = 0.4
-  ) => {
-    const geometry = new ExtrudeGeometry(outline, {
-      depth,
-      bevelEnabled: bevel > 0,
-      bevelSize: bevel,
-      bevelThickness: bevel,
-      bevelSegments: 5,
-      curveSegments: 64,
-    });
-    geometry.computeBoundingBox();
-    const bounds = geometry.boundingBox;
-    if (bounds) {
-      const positions = geometry.getAttribute("position");
-      const uvs = geometry.getAttribute("uv");
-      for (let index = 0; index < positions.count; index += 1) {
-        uvs.setXY(
-          index,
-          (positions.getX(index) - bounds.min.x) /
-            (bounds.max.x - bounds.min.x),
-          (positions.getY(index) - bounds.min.y) / (bounds.max.y - bounds.min.y)
-        );
-      }
-    }
-    return parts.mesh(geometry, material, position, name);
-  };
+    bevel = 0.4,
+    bend?: Bend
+  ) =>
+    parts.mesh(
+      bend
+        ? bendGeometry(plateGeometry(outline, depth, bevel, bend), bend.deform)
+        : parts.shared(flatPlateGeometry, outline, depth, bevel),
+      material,
+      position,
+      name
+    );
   const ovalRing = (
     outer: readonly [number, number],
     inner: readonly [number, number],
@@ -264,6 +284,7 @@ export function createClearMgParts() {
     leather,
     microfiber,
     perforatedFabric,
+    padPerforations,
     bandFabric,
     pile: () =>
       detail.add(
@@ -278,7 +299,8 @@ export function createClearMgParts() {
           center: new Vector3(0, 0, -18),
           pixels: 320,
           hideLow: true,
-          build: () => (pileGeometry ??= createClearMgPile(padPoint)),
+          build: () =>
+            (pileGeometry ??= createClearMgPile(padPoint, padPerforations)),
         }
       ),
     lining,
@@ -309,23 +331,42 @@ export function createClearMgParts() {
 
 export type ClearMgParts = ReturnType<typeof createClearMgParts>;
 
-export function createClearFoamCore(
-  parts: ClearMgParts,
-  surface: BufferGeometry,
-  name: string
-) {
-  const geometry = surface.clone();
-  const positions = geometry.getAttribute("position");
-  const normals = geometry.getAttribute("normal");
-  for (let index = 0; index < positions.count; index += 1) {
-    positions.setXYZ(
-      index,
-      positions.getX(index) - normals.getX(index) * 1.2,
-      positions.getY(index) - normals.getY(index) * 1.2,
-      positions.getZ(index) - normals.getZ(index) * 1.2
-    );
-  }
-  return parts.mesh(geometry, parts.perforation, [0, 0, 0], name);
+/** 布と同じ曲面を 1.2 mm 内側へずらし、布の穴の奥に見えるフォームにする。 */
+export function foamCoreGeometry(surface: BufferGeometry) {
+  return reshapeGeometry(surface, (geometry) => {
+    const positions = geometry.getAttribute("position");
+    const normals = geometry.getAttribute("normal");
+    for (let index = 0; index < positions.count; index += 1) {
+      positions.setXYZ(
+        index,
+        positions.getX(index) - normals.getX(index) * 1.2,
+        positions.getY(index) - normals.getY(index) * 1.2,
+        positions.getZ(index) - normals.getZ(index) * 1.2
+      );
+    }
+  });
+}
+
+function fabricBoreGeometry() {
+  return adaptiveGeometry(() =>
+    latheGeometry(
+      // 壁のわずかな折れは、見える精度でだけ作る。
+      isResolved(0.04)
+        ? [
+            new Vector2(0.57, -0.035),
+            new Vector2(0.43, -0.08),
+            new Vector2(0.33, -0.55),
+            new Vector2(0.27, -1.1),
+            new Vector2(0, -1.1),
+          ]
+        : [
+            new Vector2(0.46, -0.05),
+            new Vector2(0.27, -1.1),
+            new Vector2(0, -1.1),
+          ],
+      16
+    ).rotateX(Math.PI / 2)
+  );
 }
 
 export function createClearFabricBores(
@@ -333,19 +374,8 @@ export function createClearFabricBores(
   perforations: ReturnType<typeof clearMgPadPerforations>,
   name: string
 ) {
-  const bore = new LatheGeometry(
-    [
-      new Vector2(0.57, -0.035),
-      new Vector2(0.43, -0.08),
-      new Vector2(0.33, -0.55),
-      new Vector2(0.27, -1.1),
-      new Vector2(0, -1.1),
-    ],
-    16
-  );
-  bore.rotateX(Math.PI / 2);
   const holes = parts.instanced(
-    bore,
+    parts.shared(fabricBoreGeometry),
     parts.perforationWall,
     perforations.length,
     name
@@ -372,41 +402,29 @@ export function createClearFabricBores(
   return holes;
 }
 
+function clearPadGeometry(columns: number, rows: number) {
+  return gridGeometry((u, v) => padPoint(u * Math.PI * 2, v * Math.PI * 2), {
+    columns,
+    rows,
+    uv: (u, v) => [u, v],
+  });
+}
+
+// 布の穴の奥に暗い色だけが見える面なので、布より粗い格子で足りる。
+function padFoamGeometry() {
+  return foamCoreGeometry(clearPadGeometry(48, 20));
+}
+
+function padBindingGeometry() {
+  const points = Array.from({ length: 129 }, (_, segment) =>
+    padPoint((segment / 128) * Math.PI * 2, 0.44)
+  );
+  return tubeGeometry(new CatmullRomCurve3(points, true), 192, 0.12, 6, true);
+}
+
 export function createClearPad(parts: ClearMgParts) {
-  const segments = 256;
-  const sections = 96;
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  for (let segment = 0; segment <= segments; segment += 1) {
-    for (let section = 0; section <= sections; section += 1) {
-      const point = padPoint(
-        (segment / segments) * Math.PI * 2,
-        (section / sections) * Math.PI * 2
-      );
-      const u = (segment / segments) * Math.PI * 2;
-      const v = (section / sections) * Math.PI * 2;
-      const along = padPoint(u + 0.0001, v).sub(padPoint(u - 0.0001, v));
-      const across = padPoint(u, v + 0.0001).sub(padPoint(u, v - 0.0001));
-      const normal = new Vector3().crossVectors(along, across).normalize();
-      positions.push(point.x, point.y, point.z);
-      normals.push(normal.x, normal.y, normal.z);
-      uvs.push(segment / segments, section / sections);
-      if (segment < segments && section < sections) {
-        const current = segment * (sections + 1) + section;
-        const next = current + sections + 1;
-        indices.push(current, next, current + 1, next, next + 1, current + 1);
-      }
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("normal", new Float32BufferAttribute(normals, 3));
-  geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
   const cushion = parts.mesh(
-    geometry,
+    parts.shared(clearPadGeometry, 256, 96),
     parts.perforatedFabric,
     [0, 0, 0],
     "20 mm perforated red microfiber cushion"
@@ -414,27 +432,19 @@ export function createClearPad(parts: ClearMgParts) {
 
   const holes = createClearFabricBores(
     parts,
-    clearMgPadPerforations(),
+    parts.padPerforations,
     "Recessed perforation walls and floors beneath the fabric openings"
   );
-  const seamPoints = Array.from({ length: 129 }, (_, segment) =>
-    padPoint((segment / 128) * Math.PI * 2, 0.44)
-  );
   const seam = parts.mesh(
-    new TubeGeometry(
-      new CatmullRomCurve3(seamPoints, true),
-      192,
-      0.12,
-      6,
-      true
-    ),
+    parts.shared(padBindingGeometry),
     parts.lining,
     [0, 0, 0],
     "Fine sewn binding around the removable cushion"
   );
-  const core = createClearFoamCore(
-    parts,
-    geometry,
+  const core = parts.mesh(
+    parts.shared(padFoamGeometry),
+    parts.perforation,
+    [0, 0, 0],
     "Dark memory foam inside the removable ear cushion"
   );
   return { cushion, holes, seam, core };

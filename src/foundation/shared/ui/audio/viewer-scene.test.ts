@@ -3,8 +3,10 @@ import {
   Box3,
   DirectionalLight,
   Group,
+  Layers,
   Mesh,
   MeshStandardMaterial,
+  PerspectiveCamera,
   ShadowMaterial,
   Texture,
   WebGLRenderer,
@@ -14,8 +16,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vite-plus/test";
 import type { AudioModelBuilder } from "@/shared/ui/audio/definitions/viewer";
 import { createViewerScene } from "./viewer-scene";
 
-const { disposeEnvironment } = vi.hoisted(() => ({
+const { disposeEnvironment, disposeRendered, draw } = vi.hoisted(() => ({
   disposeEnvironment: vi.fn<() => void>(),
+  disposeRendered: vi.fn<() => void>(),
+  draw: vi.fn<Three.WebGLRenderer["render"]>(),
 }));
 // oxlint-disable-next-line vitest/prefer-import-in-mock -- GPUを使わない部分モックとして必要なメソッドだけを実装する。
 vi.mock("three", async (importOriginal) => {
@@ -26,7 +30,9 @@ vi.mock("three", async (importOriginal) => {
     PMREMGenerator: function PMREMGenerator(this: unknown) {
       return {
         fromScene() {
-          return { texture: new actual.Texture(), dispose: disposeEnvironment };
+          const rendered = new actual.WebGLRenderTarget(1, 1);
+          rendered.addEventListener("dispose", disposeRendered);
+          return rendered;
         },
         dispose() {},
       };
@@ -35,7 +41,14 @@ vi.mock("three", async (importOriginal) => {
 });
 
 function RendererStub(this: unknown) {
-  return {};
+  return {
+    initRenderTarget(target: Three.WebGLRenderTarget) {
+      target.addEventListener("dispose", disposeEnvironment);
+    },
+    copyTextureToTexture() {},
+    getDrawingBufferSize: (size: Three.Vector2) => size.set(800, 600),
+    render: draw,
+  };
 }
 
 let resources: ReturnType<typeof createViewerScene> | undefined;
@@ -147,8 +160,61 @@ it("透過印刷は影を落とさず、アルファテストを使うメッシ�
   expect(mesh.castShadow).toBe(false);
 });
 
+it("描く部品を場面の直下に並べ、部品の親は替えない", () => {
+  const { scene } = createScene();
+  expect(scene.children).not.toContain(group);
+  const drawn = scene.children.filter(
+    (part) => part instanceof Mesh && part.parent === group
+  );
+  expect(drawn).toHaveLength(1);
+  expect(mesh.parent).toBe(group);
+});
+
+it("形や模様だけの変更では部品を調べ直さず、影と画面だけを描き直す", () => {
+  const { scene, redraw, light } = createScene();
+  const { children } = scene;
+  light.shadow.needsUpdate = false;
+  onChange.mockClear();
+  redraw();
+  expect(scene.children).toBe(children);
+  expect(light.shadow.needsUpdate).toBe(true);
+  expect(onChange).toHaveBeenCalledTimes(1);
+});
+
+it("影は中身が変わったときだけ描き、ガラス越しにしか見えない部品も影に含める", () => {
+  const viewer = createScene();
+  const camera = new PerspectiveCamera();
+  viewer.render(camera);
+  const cameras = draw.mock.calls.map(([, used]) => used);
+  expect(cameras).toHaveLength(2);
+  expect(cameras[1]).toBe(camera);
+  const behindGlass = new Layers();
+  behindGlass.set(1);
+  expect(cameras[0]?.layers.test(behindGlass)).toBe(true);
+  expect(camera.layers.test(behindGlass)).toBe(false);
+  // three.js は、影を描き終えると印を下ろす。
+  viewer.light.shadow.needsUpdate = false;
+  viewer.render(camera);
+  expect(draw).toHaveBeenCalledTimes(3);
+});
+
+it("離れて見るときは手前の面を模型へ寄せ、近づくと元へ戻す", () => {
+  const viewer = createScene();
+  const camera = new PerspectiveCamera(35, 1, 0.5, 5000);
+  camera.position.set(0, 0, 1010);
+  viewer.updateDetail(camera, 600);
+  // 箱の正面から 1000 mm。画面の端で模型が欠けない余裕を残す。
+  expect(camera.near).toBeCloseTo(700);
+  camera.position.z = 10.2;
+  viewer.updateDetail(camera, 600);
+  expect(camera.near).toBe(0.5);
+});
+
 it("破棄後のモデル通知では描画を要求しない", () => {
   const scene = createScene();
+  // 焼き込みに使った描画面は、色を写し取ったらすぐに手放す。
+  expect(disposeRendered).toHaveBeenCalledTimes(1);
+  expect(disposeEnvironment).not.toHaveBeenCalled();
   scene.dispose();
   resources = undefined;
   onChange.mockClear();

@@ -3,36 +3,9 @@ import type { Object3D } from "three";
 import { afterEach, expect, it, vi } from "vitest";
 import { createUd505 } from "./ud-505";
 import { createCg10m } from "./cg-10m";
+import { stubCanvas } from "./test-fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
-
-function noop() {}
-
-function stubLetteringCanvas() {
-  const context = {
-    scale: noop,
-    translate: noop,
-    rotate: noop,
-    save: noop,
-    restore: noop,
-    beginPath: noop,
-    moveTo: noop,
-    lineTo: noop,
-    arc: noop,
-    bezierCurveTo: noop,
-    quadraticCurveTo: noop,
-    closePath: noop,
-    stroke: noop,
-    fill: noop,
-    fillRect: noop,
-    strokeRect: noop,
-    fillText: noop,
-    createRadialGradient: () => ({ addColorStop: noop }),
-  };
-  vi.stubGlobal("document", {
-    createElement: () => ({ width: 0, height: 0, getContext: () => context }),
-  });
-}
 
 function visibleSurface(root: Object3D, origin: Vector3, direction: Vector3) {
   const ray = new Raycaster(
@@ -45,7 +18,7 @@ function visibleSurface(root: Object3D, origin: Vector3, direction: Vector3) {
 }
 
 it("ヘッドホン穴を筐体内部まで開け、操作部の周囲を前板より奥へ削り込む", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createUd505();
   model.group.updateMatrixWorld(true);
   for (const [x, y] of [
@@ -82,7 +55,7 @@ it("ヘッドホン穴を筐体内部まで開け、操作部の周囲を前板�
 });
 
 it("XLR、USB-B、サービス端子の奥を背面板や内部シールドで塞がない", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createUd505();
   model.group.updateMatrixWorld(true);
   const rear = model.group.getObjectByName("Rear connections");
@@ -109,7 +82,7 @@ it("XLR、USB-B、サービス端子の奥を背面板や内部シールドで�
 });
 
 it("共有電源入口に深い空洞と埋没しない刃状接点を保つ", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   for (const create of [createUd505, createCg10m]) {
     const model = create();
     model.group.updateMatrixWorld(true);
@@ -138,7 +111,7 @@ it("共有電源入口に深い空洞と埋没しない刃状接点を保つ", (
 });
 
 it("表示をガラスより奥に置き、LED と公称寸法を保つ", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createUd505();
   model.group.updateMatrixWorld(true);
   const glass = model.group.getObjectByName(
@@ -172,7 +145,7 @@ it("表示をガラスより奥に置き、LED と公称寸法を保つ", () => 
 });
 
 it("旋盤面と絶縁体の平面を重ねず、斜めから見たちらつきを防ぐ", () => {
-  stubLetteringCanvas();
+  stubCanvas();
   const model = createUd505();
   model.group.updateMatrixWorld(true);
   const rear = model.group.getObjectByName("Rear connections");

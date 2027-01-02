@@ -1,13 +1,9 @@
-import {
-  CatmullRomCurve3,
-  CubicBezierCurve3,
-  TubeGeometry,
-  Vector3,
-} from "three";
+import { CatmullRomCurve3, CubicBezierCurve3, Vector3 } from "three";
 import type { Curve, Group } from "three";
 import { ie600CableTexture } from "./ie-600-textures";
 import type { Ie600Parts } from "./ie-600-parts";
 import type { CableEndpoint } from "./system-cables";
+import { tubeGeometry } from "./tube-geometry";
 
 /** 耳掛けの出口の向きを保ち、分岐部へは軸に沿って滑らかに合流する。 */
 export function ie600CableBranchCurve(exit: CableEndpoint, junction: Vector3) {
@@ -32,7 +28,7 @@ export function ie600Cable(
   const segments = Math.max(192, Math.ceil(turns) * 8);
   parent.add(
     parts.mesh(
-      new TubeGeometry(curve, segments, radius * 0.33, 12, false),
+      tubeGeometry(curve, segments, radius * 0.33, 12, false),
       parts.cableCore,
       [0, 0, 0],
       `${name} reinforced dark core`
@@ -57,7 +53,7 @@ export function ie600Cable(
     }
     parent.add(
       parts.mesh(
-        new TubeGeometry(
+        tubeGeometry(
           new CatmullRomCurve3(points),
           segments * 2,
           radius * 0.04,
@@ -83,7 +79,7 @@ export function ie600Cable(
     jacket.addEventListener("dispose", () => texture.dispose());
   }
   const sheath = parts.mesh(
-    new TubeGeometry(curve, segments, radius, 16, false),
+    tubeGeometry(curve, segments, radius, 16, false),
     jacket,
     [0, 0, 0],
     `${name} translucent jacket`

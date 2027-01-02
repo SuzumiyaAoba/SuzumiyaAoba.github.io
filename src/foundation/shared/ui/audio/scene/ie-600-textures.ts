@@ -3,59 +3,34 @@ import {
   DataTexture,
   LinearFilter,
   LinearMipmapLinearFilter,
-  MathUtils,
+  RedFormat,
   RepeatWrapping,
   RGBAFormat,
 } from "three";
+import { createNoiseRows, createRandom } from "./value-noise";
 
 // Sennheiser のシンボル形状。Simple Icons の sennheiser と同じ輪郭。
 export const ie600SymbolPath =
   "M0 3v18h24V3zm13.209 1.659c-1.428.548-2.799 1.757-3.905 4.182c-.321.703-.925 2.062-1.2 2.67c-2.224 4.882-3.364 5.932-6.72 5.932V4.35H13.15c.184-.011.235.25.06.309zm9.428 1.894V19.65H10.851c-.181.005-.227-.25-.055-.309c1.427-.548 2.798-1.757 3.904-4.182c.321-.703.926-2.062 1.2-2.67c2.22-4.882 3.36-5.932 6.716-5.932z";
 
-function sampleGrain(grid: Float32Array, size: number, x: number, y: number) {
-  const column = Math.floor(x);
-  const row = Math.floor(y);
-  const sx = MathUtils.smoothstep(x - column, 0, 1);
-  const sy = MathUtils.smoothstep(y - row, 0, 1);
-  const top = MathUtils.lerp(
-    grid[(row % size) * size + (column % size)] ?? 0,
-    grid[(row % size) * size + ((column + 1) % size)] ?? 0,
-    sx
-  );
-  const bottom = MathUtils.lerp(
-    grid[((row + 1) % size) * size + (column % size)] ?? 0,
-    grid[((row + 1) % size) * size + ((column + 1) % size)] ?? 0,
-    sx
-  );
-  return MathUtils.lerp(top, bottom, sy);
-}
-
 /** R: ショットブラストの凹凸、G: 粗さ、B: 金属の微細な色むら。 */
 export function ie600GrainTexture() {
   const size = 512;
-  let seed = 600;
-  const random = () => {
-    seed = (seed * 48_271) % 2_147_483_647;
-    return seed / 2_147_483_647;
-  };
+  const random = createRandom(600);
   const coarse = Float32Array.from({ length: 48 * 48 }, random);
   const fine = Float32Array.from({ length: 128 * 128 }, random);
+  const readPebbles = createNoiseRows(coarse, 48, size);
+  const readPores = createNoiseRows(fine, 128, size);
+  const pebbles = new Float64Array(size);
+  const poreRow = new Float64Array(size);
   const pixels = new Uint8Array(size * size * 4);
   for (let row = 0; row < size; row += 1) {
+    readPebbles(row, pebbles);
+    readPores(row, poreRow);
     for (let column = 0; column < size; column += 1) {
       const index = (row * size + column) * 4;
-      const pebble = sampleGrain(
-        coarse,
-        48,
-        (column * 48) / size,
-        (row * 48) / size
-      );
-      const pores = sampleGrain(
-        fine,
-        128,
-        (column * 128) / size,
-        (row * 128) / size
-      );
+      const pebble = pebbles[column] ?? 0;
+      const pores = poreRow[column] ?? 0;
       const micro = random();
       pixels[index] = 60 + Math.round(pebble * 112 + pores * 52 + micro * 12);
       pixels[index + 1] = 180 + Math.round(pebble * 42 + pores * 17);
@@ -78,22 +53,21 @@ export function ie600GrainTexture() {
 export function ie600CableTexture() {
   const width = 512;
   const height = 256;
-  const pixels = new Uint8Array(width * height * 4);
+  // 撚り目は斜めに同じ形が続くので、横 1 行分だけを計算して、行ごとにずらす。
+  const strand = Uint8Array.from({ length: width }, (_, shift) => {
+    const turn = (shift / width) * 24;
+    const ridge = 0.5 + 0.5 * Math.sin(turn * Math.PI * 2);
+    return Math.round(70 + 140 * ridge ** 0.65);
+  });
+  const pixels = new Uint8Array(width * height);
   for (let row = 0; row < height; row += 1) {
+    const offset = (row * width) / height;
     for (let column = 0; column < width; column += 1) {
-      const ridge =
-        0.5 +
-        0.5 *
-          Math.sin(((row / height) * 24 - (column / width) * 24) * Math.PI * 2);
-      const level = Math.round(70 + 140 * ridge ** 0.65);
-      const index = (row * width + column) * 4;
-      pixels[index] = level;
-      pixels[index + 1] = level;
-      pixels[index + 2] = level;
-      pixels[index + 3] = 255;
+      pixels[row * width + column] =
+        strand[(offset - column + width) % width] ?? 0;
     }
   }
-  const texture = new DataTexture(pixels, width, height, RGBAFormat);
+  const texture = new DataTexture(pixels, width, height, RedFormat);
   texture.wrapS = RepeatWrapping;
   texture.wrapT = RepeatWrapping;
   texture.generateMipmaps = true;
@@ -135,6 +109,7 @@ export function ie600EngravingTexture(side: number, rear: boolean) {
     context.fill(new Path2D(ie600SymbolPath));
   }
   const texture = new CanvasTexture(canvas);
+  texture.format = RedFormat;
   texture.anisotropy = 8;
   return texture;
 }

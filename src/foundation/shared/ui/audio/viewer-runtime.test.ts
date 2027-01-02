@@ -22,14 +22,14 @@ import { createViewerRenderLoop } from "./viewer-render-loop";
 import { createAudioViewer } from "./viewer-runtime";
 import { createViewerScene } from "./viewer-scene";
 import { createViewerEnvironment } from "./viewer-environment";
+import { showOnlyThroughGlass } from "./scene/glass-visibility";
 import { upgradeAudioTextures } from "./scene/texture-images";
 
 const renderer = vi.hoisted(() => ({
   shadowMap: { enabled: false, type: 0 },
-  transmissionResolutionScale: 1,
+  debug: { checkShaderErrors: true },
   setPixelRatio: vi.fn<Three.WebGLRenderer["setPixelRatio"]>(),
   setSize: vi.fn<Three.WebGLRenderer["setSize"]>(),
-  render: vi.fn<Three.WebGLRenderer["render"]>(),
   compileAsync: vi.fn<Three.WebGLRenderer["compileAsync"]>(),
   dispose: vi.fn<Three.WebGLRenderer["dispose"]>(),
   forceContextLoss: vi.fn<Three.WebGLRenderer["forceContextLoss"]>(),
@@ -57,15 +57,21 @@ vi.mock(import("./scene/texture-images"), () => ({
   upgradeAudioTextures: vi.fn<typeof upgradeAudioTextures>(),
 }));
 
+type SceneResources = ReturnType<typeof createViewerScene>;
+
 let viewer: ViewerHandle | undefined;
 let canvas: HTMLCanvasElement;
 const scene = {
   scene: new Scene(),
   refresh: vi.fn<() => void>(),
+  redraw: vi.fn<() => void>(),
+  prepareGlass: vi.fn<SceneResources["prepareGlass"]>(),
+  suspend: vi.fn<() => void>(),
+  render: vi.fn<SceneResources["render"]>(),
   setHeadphones: vi.fn<(selected: HeadphoneModel) => Promise<void>>(),
-  updateDetail: vi.fn<ReturnType<typeof createViewerScene>["updateDetail"]>(),
+  updateDetail: vi.fn<SceneResources["updateDetail"]>(),
   dispose: vi.fn<() => void>(),
-} satisfies ReturnType<typeof createViewerScene>;
+} satisfies SceneResources;
 const camera = {
   camera: new PerspectiveCamera(),
   setView: vi.fn<ViewerHandle["setView"]>(),
@@ -83,14 +89,15 @@ const onStatus = vi.fn<(status: ViewerStatus) => void>();
 
 beforeEach(() => {
   vi.clearAllMocks();
-  renderer.render.mockReset();
+  scene.render.mockReset();
+  scene.prepareGlass.mockReset().mockResolvedValue(undefined);
   renderer.compileAsync.mockReset().mockResolvedValue(scene.scene);
   scene.setHeadphones.mockReset().mockResolvedValue(undefined);
   scene.updateDetail.mockReset().mockReturnValue(false);
   vi.mocked(createViewerEnvironment)
     .mockReset()
     .mockReturnValue(new WebGLRenderTarget(1, 1));
-  vi.mocked(upgradeAudioTextures).mockReset().mockResolvedValue(false);
+  vi.mocked(upgradeAudioTextures).mockReset().mockResolvedValue(undefined);
   scene.scene.clear();
   canvas = document.createElement("canvas");
   vi.mocked(createViewerScene)
@@ -128,25 +135,83 @@ it("視点変更は再描画だけを要求し、静的な模型と影を更新�
   expect(loop.invalidate).toHaveBeenCalledTimes(1);
   expect(scene.refresh).not.toHaveBeenCalled();
   vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].render();
-  expect(renderer.render).toHaveBeenCalledWith(scene.scene, camera.camera);
+  expect(scene.render).toHaveBeenCalledWith(camera.camera);
   expect(onStatus).toHaveBeenLastCalledWith("ready");
 });
 
-it("ガラス越しの表示は画面が小さいとき原寸で描き、大きな画面では画素数を制限する", () => {
+it("最初の描画の後に模様を一度だけ描き直し、替えるたびに再描画だけを求める", async () => {
+  expect.hasAssertions();
   viewer = create();
-  const resize = vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].resize;
-  if (!resize) {
-    throw new Error("Missing viewer resize handler.");
-  }
-  resize(400, 300);
-  expect(renderer.transmissionResolutionScale).toBe(1);
-  resize(2400, 1600);
-  const pixelRatio = Math.min(window.devicePixelRatio, 2);
-  expect(renderer.transmissionResolutionScale).toBeCloseTo(
-    Math.sqrt(2_000_000 / (2400 * 1600 * pixelRatio ** 2))
+  await vi.waitFor(() => expect(loop.setActive).toHaveBeenLastCalledWith(true));
+  expect(upgradeAudioTextures).not.toHaveBeenCalled();
+  const render = vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].render;
+  render?.();
+  render?.();
+  expect(upgradeAudioTextures).toHaveBeenCalledTimes(1);
+  const [model, onUpdate] = vi.mocked(upgradeAudioTextures).mock.calls[0] ?? [];
+  expect(model).toBe("system");
+  scene.refresh.mockClear();
+  onUpdate?.();
+  expect(scene.redraw).toHaveBeenCalledTimes(1);
+  expect(scene.refresh).not.toHaveBeenCalled();
+  viewer.dispose();
+  onUpdate?.();
+  expect(scene.redraw).toHaveBeenCalledTimes(1);
+});
+
+it("模様を描き直せなくても、読み込んだ画像のまま表示を続ける", async () => {
+  expect.hasAssertions();
+  const upgrade = Promise.withResolvers<undefined>();
+  vi.mocked(upgradeAudioTextures).mockReturnValueOnce(upgrade.promise);
+  viewer = create();
+  await vi.waitFor(() => expect(loop.setActive).toHaveBeenLastCalledWith(true));
+  vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].render();
+  upgrade.reject(new Error("Out of memory"));
+  await expect(upgrade.promise).rejects.toThrow("Out of memory");
+  await Promise.resolve();
+  expect(loop.setActive).toHaveBeenLastCalledWith(true);
+  expect(onStatus).toHaveBeenLastCalledWith("ready");
+});
+
+it("描き直せなかった模様は、製品を選び直したときにもう一度試す", async () => {
+  expect.hasAssertions();
+  vi.mocked(upgradeAudioTextures).mockRejectedValueOnce(
+    new Error("Out of memory")
   );
-  resize(400, 300);
-  expect(renderer.transmissionResolutionScale).toBe(1);
+  viewer = create();
+  const draw = async () => {
+    await vi.waitFor(() =>
+      expect(loop.setActive).toHaveBeenLastCalledWith(true)
+    );
+    vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].render();
+  };
+  await draw();
+  for (const model of ["ud-505", "system", "ud-505"] as const) {
+    viewer.setModel(model, buildModel);
+    // oxlint-disable-next-line no-await-in-loop -- 製品は 1 つずつ切り替える。
+    await draw();
+  }
+  // 描き直せた模様は、選び直しても描き直さない。
+  expect(
+    vi.mocked(upgradeAudioTextures).mock.calls.map(([model]) => model)
+  ).toStrictEqual(["system", "ud-505", "system"]);
+});
+
+it("ガラスの背後に使うシェーダーの準備が終わるまで描画しない", async () => {
+  expect.hasAssertions();
+  const pending = Promise.withResolvers<undefined>();
+  scene.prepareGlass.mockReturnValueOnce(pending.promise);
+  viewer = create();
+  await vi.waitFor(() =>
+    expect(scene.prepareGlass).toHaveBeenCalledWith(camera.camera)
+  );
+  const render = vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].render;
+  render?.();
+  expect(scene.render).not.toHaveBeenCalled();
+  pending.resolve(undefined);
+  await vi.waitFor(() => expect(loop.setActive).toHaveBeenLastCalledWith(true));
+  render?.();
+  expect(scene.render).toHaveBeenCalledTimes(1);
 });
 
 it("コンテキストの復元で影とシェーダーを再生成し、破棄後はイベントを無視する", async () => {
@@ -181,7 +246,7 @@ it("描画時に失敗した場合も再読み込みできる状態にする", a
   expect.hasAssertions();
   viewer = create();
   await vi.waitFor(() => expect(loop.setActive).toHaveBeenLastCalledWith(true));
-  renderer.render.mockImplementationOnce(() => {
+  scene.render.mockImplementationOnce(() => {
     throw new Error("Rendering failed");
   });
   vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].render();
@@ -217,7 +282,7 @@ it("シェーダーの準備中は描画せず、最初に描画できたとき�
   viewer = create();
   const render = vi.mocked(createViewerRenderLoop).mock.calls[0]?.[0].render;
   render?.();
-  expect(renderer.render).not.toHaveBeenCalled();
+  expect(scene.render).not.toHaveBeenCalled();
   expect(loop.setActive).toHaveBeenLastCalledWith(false);
   expect(onStatus).toHaveBeenLastCalledWith("loading");
   pending.resolve(scene.scene);
@@ -225,7 +290,7 @@ it("シェーダーの準備中は描画せず、最初に描画できたとき�
   expect(onStatus).toHaveBeenLastCalledWith("loading");
   render?.();
   render?.();
-  expect(renderer.render).toHaveBeenCalledTimes(2);
+  expect(scene.render).toHaveBeenCalledTimes(2);
   expect(
     onStatus.mock.calls.filter(([status]) => status === "ready")
   ).toHaveLength(1);
@@ -243,7 +308,7 @@ it.each(["in", "out"] as const)(
     render?.();
     expect(onStatus).toHaveBeenLastCalledWith("ready");
     onStatus.mockClear();
-    renderer.render.mockClear();
+    scene.render.mockClear();
 
     const pending = Promise.withResolvers<Three.Object3D>();
     renderer.compileAsync.mockReturnValueOnce(pending.promise);
@@ -252,7 +317,7 @@ it.each(["in", "out"] as const)(
     render?.();
     expect(onStatus).not.toHaveBeenCalled();
     render?.();
-    expect(renderer.render).not.toHaveBeenCalled();
+    expect(scene.render).not.toHaveBeenCalled();
     viewer.zoom(direction);
     expect(camera.zoom).toHaveBeenCalledTimes(2);
     expect(camera.zoom).toHaveBeenLastCalledWith(direction);
@@ -262,7 +327,7 @@ it.each(["in", "out"] as const)(
       expect(loop.setActive).toHaveBeenLastCalledWith(true)
     );
     render?.();
-    expect(renderer.render).toHaveBeenCalledWith(scene.scene, camera.camera);
+    expect(scene.render).toHaveBeenCalledWith(camera.camera);
     expect(onStatus).not.toHaveBeenCalled();
   }
 );
@@ -376,7 +441,10 @@ it("表示中の形状とインスタンスのシェーダーだけを、親子�
   hidden.visible = false;
   hidden.add(new Mesh(geometry, material));
   const instanced = new InstancedMesh(geometry, material, 4);
-  scene.scene.add(visible, hidden, instanced);
+  // ガラスの背後にだけ描く部品は、画面用のシェーダーを使わない。
+  const backdrop = new Mesh(geometry, material);
+  showOnlyThroughGlass(backdrop);
+  scene.scene.add(visible, hidden, instanced, backdrop);
   viewer = create();
   const [prepared, preparedCamera, target] =
     renderer.compileAsync.mock.calls[0] ?? [];
@@ -391,6 +459,18 @@ it("表示中の形状とインスタンスのシェーダーだけを、親子�
   geometry.dispose();
   material.dispose();
   instanced.dispose();
+});
+
+it("ほかの製品へ切り替えると、前の製品で進めている処理を止める", () => {
+  const next = { ...scene, suspend: vi.fn<() => void>() };
+  vi.mocked(createViewerScene)
+    .mockReturnValueOnce(scene)
+    .mockReturnValueOnce(next);
+  viewer = create();
+  expect(scene.suspend).not.toHaveBeenCalled();
+  viewer.setModel("ud-505", buildModel);
+  expect(scene.suspend).toHaveBeenCalledTimes(1);
+  expect(next.suspend).not.toHaveBeenCalled();
 });
 
 it("製品を戻るとシーンと描画環境を再利用し、上限を超えた資源だけを解放する", () => {

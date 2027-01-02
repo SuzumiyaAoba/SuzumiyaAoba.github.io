@@ -1,15 +1,10 @@
-import {
-  ExtrudeGeometry,
-  Group,
-  MeshStandardMaterial,
-  Shape,
-  Vector2,
-} from "three";
+import { Group, MeshStandardMaterial, Shape, Vector2 } from "three";
 import type { Material } from "three";
 import { roundedOutline } from "./node-parts";
 import type { NodeParts } from "./node-parts";
 import { nodeDimensions, nodeRearPanelGeometry } from "./node-geometry";
 import { connectorShellGeometry } from "./connector-geometry";
+import { extrudeGeometry } from "./extrude-geometry";
 
 function polygon(
   parts: NodeParts,
@@ -21,7 +16,7 @@ function polygon(
 ) {
   const outline = new Shape(points.map(([x, y]) => new Vector2(x, y)));
   return parts.mesh(
-    new ExtrudeGeometry(outline, { depth, bevelEnabled: false }),
+    extrudeGeometry(outline, { depth, bevelEnabled: false }),
     material,
     position,
     name
@@ -164,7 +159,7 @@ function lanAndUsb(parts: NodeParts) {
   );
   shield.holes.push(usbHole);
   parts.mesh(
-    new ExtrudeGeometry(shield, {
+    extrudeGeometry(shield, {
       depth: 11.8,
       bevelEnabled: true,
       bevelSize: 0.07,
@@ -299,7 +294,7 @@ function mainsInlet(parts: NodeParts) {
   const surround = roundedOutline(24, 14.5, 7);
   surround.holes.push(opening);
   parts.mesh(
-    new ExtrudeGeometry(surround, {
+    extrudeGeometry(surround, {
       depth: 6.4,
       bevelEnabled: true,
       bevelSize: 0.15,
@@ -380,7 +375,7 @@ export function createNodeRear(parts: NodeParts) {
   const returnFrame = roundedOutline(205.6, 34.8, 4.2);
   returnFrame.holes.push(roundedOutline(201.8, 31.2, 2.3));
   parts.mesh(
-    new ExtrudeGeometry(returnFrame, {
+    extrudeGeometry(returnFrame, {
       depth: 3.5,
       bevelEnabled: true,
       bevelSize: 0.15,
@@ -408,7 +403,7 @@ export function createNodeRear(parts: NodeParts) {
   const rcaPocket = roundedOutline(64, 17.2, 8.2);
   rcaPocket.holes.push(roundedOutline(63, 16.2, 7.8));
   parts.mesh(
-    new ExtrudeGeometry(rcaPocket, {
+    extrudeGeometry(rcaPocket, {
       depth: 3.5,
       bevelEnabled: true,
       bevelSize: 0.1,

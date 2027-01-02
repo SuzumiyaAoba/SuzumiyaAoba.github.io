@@ -1,10 +1,20 @@
-import { BoxGeometry, CircleGeometry, Object3D, RingGeometry } from "three";
+import { BoxGeometry, Object3D, PlaneGeometry, Vector3 } from "three";
 import type { BufferGeometry, Material, Matrix4 } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
-import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import { sigmaLetteringGeometry } from "./sigma-pro-lettering";
 import type { SigmaParts } from "./sigma-pro-parts";
 import { SIGMA_WINDOW } from "./sigma-pro-geometry";
+import { circleGeometry, ringGeometry } from "./round-geometry";
+import {
+  adaptiveGeometry,
+  currentTolerance,
+  equalAreaScale,
+  fewestSegments,
+  isResolved,
+  withScale,
+  withTolerance,
+} from "./curve-detail";
+import { roundedBoxGeometry } from "./rounded-box-geometry";
 
 export const SIGMA_BOARD = {
   width: SIGMA_WINDOW.width - 0.4,
@@ -25,8 +35,69 @@ export function sigmaBoardPoint(x: number, y: number) {
   ] as const;
 }
 
+/** 稜線の丸みの大きさは、2 番目に長い辺でほぼ決まる。 */
+function typicalSize(matrix: Matrix4) {
+  const { x, y, z } = new Vector3().setFromMatrixScale(matrix);
+  const [, middle = 1] = [x, y, z].toSorted((a, b) => a - b);
+  return middle;
+}
+
+// 箱の寸法に対する、稜線の丸みの割合。
+const edgeRounding = 0.09;
+const finestDotSegments = 16;
+
+/** 稜線の丸い箱から、基板の側の面を省く。側面は、省いた丸みの分だけ下へ延ばす。 */
+function withoutBottom(box: BufferGeometry) {
+  const positions = box.getAttribute("position");
+  const indices = [...(box.getIndex()?.array ?? [])];
+  const isBottom = (vertex: number) =>
+    positions.getY(vertex) < edgeRounding - 0.499;
+  const faces: number[] = [];
+  for (let first = 0; first < indices.length; first += 3) {
+    const face = indices.slice(first, first + 3);
+    if (!face.every(isBottom)) {
+      faces.push(...face);
+    }
+  }
+  for (let vertex = 0; vertex < positions.count; vertex += 1) {
+    if (isBottom(vertex)) {
+      positions.setY(vertex, -0.5);
+    }
+  }
+  box.setIndex(faces);
+  return box;
+}
+
+/** 基板に載る、稜線の丸い部品。size は仕上がりの寸法。 */
+function packageGeometry(size: number) {
+  const tolerance = currentTolerance() / size;
+  const build = () => roundedBoxGeometry(1, 1, 1, edgeRounding, 2);
+  if (edgeRounding > tolerance) {
+    return withTolerance(tolerance, build);
+  }
+  // 足の列は 1 画素より細かく、上面の広さが遠くから見た明るさを決める。
+  // 見えない大きさの丸みも、上の縁には面取りとして残す。
+  return withoutBottom(withTolerance(edgeRounding * 0.99, build));
+}
+
+/** ガラスの縁の網点。size は仕上がりの半径。 */
+function dotGeometry(size: number) {
+  return withScale(size, () => {
+    const segments = fewestSegments(1, finestDotSegments);
+    const radius = equalAreaScale(segments, finestDotSegments);
+    return circleGeometry(radius, segments, () => segments);
+  });
+}
+
+/** 印刷や配線の薄い箱。厚みが見えない精度では、上面だけにする。 */
+function slabGeometry(height: number) {
+  return isResolved(height)
+    ? new BoxGeometry(1, 1, 1)
+    : new PlaneGeometry(1, 1).rotateX(-Math.PI / 2).translate(0, 0.5, 0);
+}
+
 type Batch = {
-  geometry: BufferGeometry;
+  geometry: (size: number) => BufferGeometry;
   material: Material;
   matrices: Matrix4[];
   name: string;
@@ -34,16 +105,16 @@ type Batch = {
 
 export function createSigmaBoardParts(parts: SigmaParts) {
   const batches = new Map<string, Batch>();
-  const lettering = new Map<Material, BufferGeometry[]>();
+  const lettering = new Map<Material, (() => BufferGeometry)[]>();
   const transform = new Object3D();
   const batch = (
     key: string,
     material: Material,
-    geometry: () => BufferGeometry
+    geometry: Batch["geometry"]
   ) => {
     let value = batches.get(key);
     if (!value) {
-      value = { geometry: geometry(), material, matrices: [], name: key };
+      value = { geometry, material, matrices: [], name: key };
       batches.set(key, value);
     }
     return value;
@@ -69,10 +140,8 @@ export function createSigmaBoardParts(parts: SigmaParts) {
       (depth / SIGMA_BOARD.referenceHeight) * SIGMA_BOARD.depth
     );
     transform.updateMatrix();
-    batch(`${name}:${material.uuid}`, material, () =>
-      rounded
-        ? new RoundedBoxGeometry(1, 1, 1, 1, 0.09)
-        : new BoxGeometry(1, 1, 1)
+    batch(`${name}:${material.uuid}`, material, (size) =>
+      rounded ? packageGeometry(size) : slabGeometry(height)
     ).matrices.push(transform.matrix.clone());
   };
   const trace = (
@@ -235,13 +304,14 @@ export function createSigmaBoardParts(parts: SigmaParts) {
     material: Material = parts.packageInk
   ) => {
     const [px, pz] = sigmaBoardPoint(x, y);
-    const geometry = sigmaLetteringGeometry(value, height);
-    geometry.rotateX(-Math.PI / 2);
-    geometry.rotateY(angle);
-    geometry.translate(px, SIGMA_BOARD.top + lift, pz);
-    const outlines = lettering.get(material) ?? [];
-    outlines.push(geometry);
-    lettering.set(material, outlines);
+    const words = lettering.get(material) ?? [];
+    words.push(() =>
+      sigmaLetteringGeometry(value, height)
+        .rotateX(-Math.PI / 2)
+        .rotateY(angle)
+        .translate(px, SIGMA_BOARD.top + lift, pz)
+    );
+    lettering.set(material, words);
   };
   const via = (x: number, y: number) => {
     const [px, pz] = sigmaBoardPoint(x, y);
@@ -249,10 +319,8 @@ export function createSigmaBoardParts(parts: SigmaParts) {
     transform.rotation.set(-Math.PI / 2, 0, 0);
     transform.scale.setScalar(1);
     transform.updateMatrix();
-    batch(
-      "Plated through-hole annuli",
-      parts.solder,
-      () => new RingGeometry(0.12, 0.24, 12)
+    batch("Plated through-hole annuli", parts.solder, () =>
+      ringGeometry(0.12, 0.24, 12)
     ).matrices.push(transform.matrix.clone());
   };
   const glassDot = (x: number, y: number, radius: number) => {
@@ -264,7 +332,7 @@ export function createSigmaBoardParts(parts: SigmaParts) {
     batch(
       "Individual ceramic frit dots beneath glass",
       parts.fritInk,
-      () => new CircleGeometry(1, 16)
+      dotGeometry
     ).matrices.push(transform.matrix.clone());
   };
   return {
@@ -278,7 +346,13 @@ export function createSigmaBoardParts(parts: SigmaParts) {
     glassDot,
     finish() {
       for (const { geometry, material, matrices, name } of batches.values()) {
-        const mesh = parts.instanced(geometry, material, matrices.length, name);
+        const size = Math.max(...matrices.map(typicalSize));
+        const mesh = parts.instanced(
+          adaptiveGeometry(() => geometry(size)),
+          material,
+          matrices.length,
+          name
+        );
         for (const [index, matrix] of matrices.entries()) {
           mesh.setMatrixAt(index, matrix);
         }
@@ -292,13 +366,9 @@ export function createSigmaBoardParts(parts: SigmaParts) {
           mesh.userData["castShadow"] = false;
         }
       }
-      for (const [material, sources] of lettering) {
-        const geometry = mergeGeometries(sources);
-        for (const source of sources) {
-          source.dispose();
-        }
+      for (const [material, words] of lettering) {
         const mesh = parts.mesh(
-          geometry,
+          adaptiveGeometry(() => mergeGeometries(words.map((word) => word()))),
           material,
           [0, 0, 0],
           "Solid IC and PCB lettering outlines"

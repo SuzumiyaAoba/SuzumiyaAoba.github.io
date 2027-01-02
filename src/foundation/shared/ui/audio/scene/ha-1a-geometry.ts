@@ -1,11 +1,17 @@
-import { ExtrudeGeometry, Path, Shape } from "three";
+import { Path, Shape } from "three";
+import { extrudeGeometry } from "./extrude-geometry";
+import { reshapeGeometry } from "./curve-detail";
+import { projectUv } from "./surface-uv";
 
 export const HA1A_FRONT = 141.5;
 export const HA1A_WINDOW_Y = 159;
 export const HA1A_WINDOW_RADIUS = 34.5;
 
-/** 漆塗りの各側板は断面がわずかに膨らみ、上下の縁で金属の下地へ戻る。 */
-export function ha1aWoodBoardGeometry(centerY: number) {
+/**
+ * 漆塗りの各側板は断面がわずかに膨らみ、上下の縁で金属の下地へ戻る。
+ * 前側は前板の背面で止める。中まで差し込むと、膨らみが前板の側面からはみ出す。
+ */
+export function ha1aWoodBoardGeometry(centerY: number, front: 1 | -1) {
   const profile = new Shape();
   profile.moveTo(-3.1, -20.1);
   profile.lineTo(1.45, -20.1);
@@ -14,25 +20,21 @@ export function ha1aWoodBoardGeometry(centerY: number) {
   profile.quadraticCurveTo(2.6, 19.9, 1.45, 20.1);
   profile.lineTo(-3.1, 20.1);
   profile.closePath();
-  const geometry = new ExtrudeGeometry(profile, {
-    depth: 281.5,
+  const geometry = extrudeGeometry(profile, {
+    depth: 278,
     bevelEnabled: true,
     bevelSize: 0.25,
     bevelThickness: 0.25,
     bevelSegments: 3,
     curveSegments: 10,
   });
-  geometry.translate(0, 0, -140.75);
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let i = 0; i < positions.count; i += 1) {
-    uvs.setXY(
-      i,
-      positions.getZ(i) / 282 + 0.5,
-      (positions.getY(i) + centerY - 7) / 208
-    );
-  }
-  return geometry;
+  reshapeGeometry(geometry, (target) =>
+    target.translate(0, 0, -139 - front * 1.75)
+  );
+  return projectUv(geometry, (_, y, z) => [
+    z / 282 + 0.5,
+    (y + centerY - 7) / 208,
+  ]);
 }
 
 function outline(width: number, height: number, radius: number, offsetY = 0) {
@@ -62,7 +64,7 @@ function rectangularHole(x: number, y: number, width: number, height: number) {
 }
 
 function plate(shape: Shape, depth: number, width: number, height: number) {
-  const geometry = new ExtrudeGeometry(shape, {
+  const geometry = extrudeGeometry(shape, {
     depth,
     bevelEnabled: true,
     bevelSize: 0.18,
@@ -70,16 +72,7 @@ function plate(shape: Shape, depth: number, width: number, height: number) {
     bevelSegments: 3,
     curveSegments: 64,
   });
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    uvs.setXY(
-      index,
-      positions.getX(index) / width + 0.5,
-      positions.getY(index) / height + 0.5
-    );
-  }
-  return geometry;
+  return projectUv(geometry, (x, y) => [x / width + 0.5, y / height + 0.5]);
 }
 
 export function ha1aFrontGeometry() {

@@ -1,4 +1,5 @@
-import { Group, Path, Shape, Vector3 } from "three";
+import { Group, Path, PlaneGeometry, Shape, Vector3 } from "three";
+import { bendGeometry } from "./bend-geometry";
 import { clearOval, createClearPad } from "./clear-mg-parts";
 import type { ClearMgParts } from "./clear-mg-parts";
 import {
@@ -7,6 +8,8 @@ import {
 } from "./clear-mg-geometry";
 import { focalEmblemGeometry } from "./focal-emblem";
 import { clearMgShellGeometry } from "./clear-mg-shell";
+import { circleGeometry } from "./round-geometry";
+import { projectUv } from "./surface-uv";
 
 // 正面に近い写真でメダリオンの直径はグリル高の約46%。刻字とねじ穴も同じ縮尺にそろえる。
 const medallionScale = 50 / 38.8;
@@ -39,7 +42,7 @@ function arcText(
   }
 }
 
-function medallion(parts: ClearMgParts) {
+export function createClearMgMedallion(parts: ClearMgParts) {
   const group = new Group();
   group.name = "Clear Mg Professional medallion";
   group.scale.set(medallionScale, medallionScale, 1);
@@ -68,16 +71,15 @@ function medallion(parts: ClearMgParts) {
     screw.rotation.z = angle;
     group.add(screw);
   }
-  const mesh = parts.disc(
-    13.7,
-    [0, 0, 11.1],
+  const mesh = parts.mesh(
+    projectUv(circleGeometry(13.7, 64), (x, y) => [
+      (x / 13.7 + 1) / 6,
+      (y / 13.7 + 1) / 6,
+    ]),
     parts.woven,
+    [0, 0, 11.1],
     "Fine woven mesh beneath the Focal emblem"
   );
-  const uv = mesh.geometry.getAttribute("uv");
-  for (let index = 0; index < uv.count; index += 1) {
-    uv.setXY(index, uv.getX(index) / 3, uv.getY(index) / 3);
-  }
   group.add(
     parts.ovalRing(
       [40.5, 40.5],
@@ -142,7 +144,7 @@ function medallion(parts: ClearMgParts) {
 function outerGrille(parts: ClearMgParts, cup: Group) {
   cup.add(
     parts.mesh(
-      clearMgShellGeometry(),
+      parts.shared(clearMgShellGeometry),
       parts.coated,
       [0, 0, 0],
       "Rounded aluminum ear-cup shell with a true bottom socket opening"
@@ -174,7 +176,7 @@ function outerGrille(parts: ClearMgParts, cup: Group) {
       0
     ),
     parts.mesh(
-      clearMgGrilleGeometry({
+      parts.shared(clearMgGrilleGeometry, {
         radiusX: 44,
         radiusY: 54,
         cellRadius: 3.05,
@@ -189,7 +191,6 @@ function outerGrille(parts: ClearMgParts, cup: Group) {
       "Convex graduated external honeycomb grille"
     )
   );
-  cup.add(medallion(parts));
 }
 
 function innerDriver(parts: ClearMgParts, cup: Group) {
@@ -257,7 +258,7 @@ function innerDriver(parts: ClearMgParts, cup: Group) {
     "40 mm M-profile magnesium diaphragm"
   );
   const innerMesh = parts.mesh(
-    clearMgGrilleGeometry({
+    parts.shared(clearMgGrilleGeometry, {
       radiusX: 21.5,
       radiusY: 21.5,
       cellRadius: 2.9,
@@ -312,14 +313,6 @@ function createYoke(parts: ClearMgParts, cup: Group, side: number) {
   shape.bezierCurveTo(40, 32, 17, 52, 0, 61);
   shape.bezierCurveTo(-17, 52, -40, 32, -39.5, 4);
   shape.closePath();
-  const yoke = parts.plate(
-    shape,
-    4.2,
-    [0, 0, 3],
-    parts.coated,
-    "Solid aluminum arch yoke and adjustment stem",
-    0.8
-  );
   // ヨークの上端をヘッドバンド内の回転軸へ曲げる。平板のままだと袖を突き抜ける。
   const capAxis = new Vector3(1, 0, 0).applyAxisAngle(
     new Vector3(0, 0, 1),
@@ -332,36 +325,59 @@ function createYoke(parts: ClearMgParts, cup: Group, side: number) {
     .clone()
     .sub(new Vector3(side * 86.5, 152.5, 0))
     .dot(capAxis);
-  const positions = yoke.geometry.getAttribute("position");
-  const normals = yoke.geometry.getAttribute("normal");
-  for (let index = 0; index < positions.count; index += 1) {
-    const x = positions.getX(index);
-    const y = positions.getY(index);
-    const z = positions.getZ(index) + 3;
-    const t = Math.max(0, Math.min(1, (y - 72) / 11));
+  const [from, to] = [72, 83];
+  const deform = (position: Vector3, normal: Vector3) => {
+    const { x, y } = position;
+    const z = position.z + 3;
+    const t = Math.max(0, Math.min(1, (y - from) / (to - from)));
     const blend = t * t * (3 - 2 * t);
-    const derivative = (6 * t * (1 - t)) / 11;
+    const derivative = (6 * t * (1 - t)) / (to - from);
     const corrected = (side * 0.8 * (z - 5.1) - a * x - b * y - d) / c;
-    positions.setZ(index, z + blend * (corrected - z) - 3);
+    position.z = z + blend * (corrected - z) - 3;
     const dx = (-blend * a) / c;
     const dy = (-blend * b) / c + derivative * (corrected - z);
-    const dz = 1 + blend * ((side * 0.8) / c - 1);
-    const normal = new Vector3(
-      normals.getX(index) - (dx * normals.getZ(index)) / dz,
-      normals.getY(index) - (dy * normals.getZ(index)) / dz,
-      normals.getZ(index) / dz
-    ).normalize();
-    normals.setXYZ(index, normal.x, normal.y, normal.z);
-  }
-  yoke.geometry.computeBoundingBox();
-  yoke.geometry.computeBoundingSphere();
-  cup.add(yoke);
+    normal.z /= 1 + blend * ((side * 0.8) / c - 1);
+    normal.x -= dx * normal.z;
+    normal.y -= dy * normal.z;
+  };
+  const yoke = parts.plate(
+    shape,
+    4.2,
+    [0, 0, 3],
+    parts.coated,
+    "Solid aluminum arch yoke and adjustment stem",
+    0.8,
+    { from, to, deform }
+  );
+  // ヨークの内側の面(z = -0.8)のすぐ外へ置き、面と同じように曲げる。
+  const channel = parts.mesh(
+    bendGeometry(
+      new PlaneGeometry(5, 5, 1, 16).rotateY(Math.PI).translate(0, 73, -0.85),
+      deform
+    ),
+    parts.label(
+      5,
+      5,
+      (context) => {
+        context.fillStyle = "#b3b5b9";
+        context.textAlign = "center";
+        context.font = "bold 3.5px Arial";
+        context.fillText(side === 1 ? "R" : "L", 2.5, 3.8);
+      },
+      256
+    ),
+    [0, 0, 3],
+    "Inner yoke channel marking"
+  );
+  channel.userData["castShadow"] = false;
+  cup.add(yoke, channel);
   for (const pivotSide of [-1, 1]) {
     cup.add(
+      // 磨いた面の側面と同じ半径なので、重ならないよう手前で止める。
       parts.cylinder(
         3.65,
-        2.2,
-        [pivotSide * 44, 5, 7.7],
+        1.75,
+        [pivotSide * 44, 5, 7.475],
         parts.coated,
         "Ear-cup pivot axle"
       ),
@@ -413,7 +429,11 @@ function socket(parts: ClearMgParts, cup: Group) {
   cup.add(jack);
 }
 
-export function createClearMgCup(parts: ClearMgParts, side: number) {
+export function createClearMgCup(
+  parts: ClearMgParts,
+  side: number,
+  medallion: Group
+) {
   const cup = new Group();
   cup.name =
     side === 1
@@ -423,23 +443,9 @@ export function createClearMgCup(parts: ClearMgParts, side: number) {
   const stem = new Vector3(0, 85.5, 5.1).applyEuler(cup.rotation);
   cup.position.copy(new Vector3(side * 86.5, 149, 0).sub(stem));
   outerGrille(parts, cup);
+  cup.add(medallion);
   innerDriver(parts, cup);
   createYoke(parts, cup, side);
   socket(parts, cup);
-  const channel = parts.print(
-    5,
-    5,
-    [0, 73, 2.15],
-    (context) => {
-      context.fillStyle = "#b3b5b9";
-      context.textAlign = "center";
-      context.font = "bold 3.5px Arial";
-      context.fillText(side === 1 ? "R" : "L", 2.5, 3.8);
-    },
-    "Inner yoke channel marking",
-    256
-  );
-  channel.rotation.y = Math.PI;
-  cup.add(channel);
   parts.root.add(cup);
 }

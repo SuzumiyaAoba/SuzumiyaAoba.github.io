@@ -2,6 +2,8 @@ import { Mesh, MeshBasicMaterial, Raycaster, Vector3 } from "three";
 import { expect, it } from "vitest";
 import { screwHeadGeometry } from "./hardware-geometry";
 import { bncBayonetGeometry } from "./bnc-geometry";
+import { withTolerance } from "./curve-detail";
+import { deviationOf, openEdgesOf, trianglesOf } from "./test-fixtures";
 import { turnedProfileGeometry } from "./turned-profile";
 
 it("旋削面では平面と内外の壁の法線を分け、段差と中心の開口を保つ", () => {
@@ -25,6 +27,28 @@ it("旋削面では平面と内外の壁の法線を分け、段差と中心の�
   expect(ray.intersectObject(part)[0]?.normal?.x).toBeCloseTo(1);
   geometry.dispose();
   material.dispose();
+});
+
+it("丸みのある断面を粗く回転させても、段差と外形を保つ", () => {
+  // 半径 10 の肩に、半径 3 の丸みを付けた蓋。
+  const shoulder = Array.from({ length: 33 }, (_, index) => {
+    const angle = (index / 32) * (Math.PI / 2);
+    return [7 + 3 * Math.cos(angle), 5 + 3 * Math.sin(angle)] as const;
+  });
+  const profile = [[0, 0], [10, 0], ...shoulder, [0, 8]] as const;
+  const fine = turnedProfileGeometry(profile);
+  for (const tolerance of [0.03, 0.2]) {
+    const coarse = withTolerance(tolerance, () =>
+      turnedProfileGeometry(profile)
+    );
+    expect(openEdgesOf(coarse)).toHaveLength(0);
+    expect(deviationOf(fine, coarse)).toBeLessThan(tolerance * 2);
+    expect(trianglesOf(coarse).length).toBeLessThan(
+      trianglesOf(fine).length / 3
+    );
+    coarse.computeBoundingBox();
+    expect(coarse.boundingBox?.max.toArray()).toStrictEqual([10, 8, 10]);
+  }
 });
 
 it("ねじの十字穴を貫通させ、外側の面取りを残す", () => {

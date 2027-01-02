@@ -1,6 +1,6 @@
 import {
+  BufferAttribute,
   BufferGeometry,
-  Float32BufferAttribute,
   Mesh,
   MeshBasicMaterial,
   Raycaster,
@@ -8,6 +8,7 @@ import {
   Vector2,
   Vector3,
 } from "three";
+import type { InterleavedBufferAttribute } from "three";
 
 export const ie600Vent = { x: -4.4, y: -5.9, floor: 1.2 } as const;
 
@@ -56,6 +57,35 @@ function dividePolygon(polygon: Vertex[], start: Vector2, end: Vector2) {
   return { inside, outside };
 }
 
+/** 開口を囲む箱の外にあり、切る必要のない三角形か。 */
+function isClearOfVent(
+  position: BufferAttribute | InterleavedBufferAttribute,
+  a: number,
+  b: number,
+  c: number
+) {
+  const [ax, bx, cx] = [position.getX(a), position.getX(b), position.getX(c)];
+  const [ay, by, cy] = [position.getY(a), position.getY(b), position.getY(c)];
+  return (
+    Math.max(ax, bx, cx) < ie600Vent.x - 1.2 ||
+    Math.min(ax, bx, cx) > ie600Vent.x + 1.2 ||
+    Math.max(ay, by, cy) < ie600Vent.y - 0.5 ||
+    Math.min(ay, by, cy) > ie600Vent.y + 0.5 ||
+    Math.max(position.getZ(a), position.getZ(b), position.getZ(c)) <= 0
+  );
+}
+
+/** 元の頂点の後ろに、切り口の頂点を足す。 */
+function joinAttribute(
+  { array, itemSize }: BufferAttribute | InterleavedBufferAttribute,
+  added: readonly number[]
+) {
+  const values = new Float32Array(array.length + added.length);
+  values.set(array);
+  values.set(added, array.length);
+  return new BufferAttribute(values, itemSize);
+}
+
 /** 曲面の三角形を開口の輪郭で切り、元の補間法線を保持する。 */
 export function openIe600Vent(source: BufferGeometry) {
   const position = source.getAttribute("position");
@@ -65,13 +95,15 @@ export function openIe600Vent(source: BufferGeometry) {
   if (!sourceIndices) {
     throw new Error("The IE 600 shell must have indexed geometry.");
   }
-  const positions = [...position.array];
-  const normals = [...normal.array];
-  const uvs = [...uv.array];
+  // 大半の頂点はそのまま使うので、切り口の頂点だけを別に集める。
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const uvs: number[] = [];
   const indices: number[] = [];
+  const surrounding: number[] = [];
   const outline = ie600VentOutline().getPoints(12).slice(0, -1);
   const append = (polygon: Vertex[]) => {
-    const first = positions.length / 3;
+    const first = position.count + positions.length / 3;
     for (const vertex of polygon) {
       positions.push(...vertex.position.toArray());
       normals.push(...vertex.normal.toArray());
@@ -82,20 +114,15 @@ export function openIe600Vent(source: BufferGeometry) {
     }
   };
   for (let index = 0; index < sourceIndices.count; index += 3) {
-    const triangle = [0, 1, 2].map((offset) =>
-      sourceIndices.getX(index + offset)
-    );
-    if (
-      triangle.every((vertex) => position.getZ(vertex) <= 0) ||
-      triangle.every((vertex) => position.getX(vertex) < ie600Vent.x - 1.2) ||
-      triangle.every((vertex) => position.getX(vertex) > ie600Vent.x + 1.2) ||
-      triangle.every((vertex) => position.getY(vertex) < ie600Vent.y - 0.5) ||
-      triangle.every((vertex) => position.getY(vertex) > ie600Vent.y + 0.5)
-    ) {
-      indices.push(...triangle);
+    const a = sourceIndices.getX(index);
+    const b = sourceIndices.getX(index + 1);
+    const c = sourceIndices.getX(index + 2);
+    if (isClearOfVent(position, a, b, c)) {
+      indices.push(a, b, c);
       continue;
     }
-    let remainder = triangle.map((vertex) => ({
+    surrounding.push(a, b, c);
+    let remainder = [a, b, c].map((vertex) => ({
       position: new Vector3().fromBufferAttribute(position, vertex),
       normal: new Vector3().fromBufferAttribute(normal, vertex),
       uv: new Vector2(uv.getX(vertex), uv.getY(vertex)),
@@ -111,8 +138,12 @@ export function openIe600Vent(source: BufferGeometry) {
       remainder = split.inside;
     }
   }
+  // 縁の高さは、開口にかかる三角形だけから求める。
+  const surface = new BufferGeometry();
+  surface.setAttribute("position", position);
+  surface.setIndex(surrounding);
   const material = new MeshBasicMaterial();
-  const shell = new Mesh(source, material);
+  const shell = new Mesh(surface, material);
   const ray = new Raycaster(new Vector3(), new Vector3(0, 0, -1));
   const wall = outline.map((point) => {
     ray.ray.origin.set(point.x, point.y, 8);
@@ -145,9 +176,9 @@ export function openIe600Vent(source: BufferGeometry) {
   material.dispose();
   source.dispose();
   const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("normal", new Float32BufferAttribute(normals, 3));
-  geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+  geometry.setAttribute("position", joinAttribute(position, positions));
+  geometry.setAttribute("normal", joinAttribute(normal, normals));
+  geometry.setAttribute("uv", joinAttribute(uv, uvs));
   geometry.setIndex(indices);
   return geometry;
 }

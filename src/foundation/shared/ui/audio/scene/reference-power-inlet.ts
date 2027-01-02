@@ -1,6 +1,7 @@
-import { ExtrudeGeometry, Path, Shape, Vector2 } from "three";
+import { Path, Shape, Vector2 } from "three";
 import type { ModelParts } from "./parts";
 import { connectorShellGeometry } from "./connector-geometry";
+import { extrudeGeometry } from "./extrude-geometry";
 
 const OUTLINE = [
   [-8.4, -12],
@@ -47,7 +48,7 @@ export function powerInlet(parts: ModelParts) {
   );
   const floor = new Shape(powerInletOpening.map(([x, y]) => new Vector2(x, y)));
   parts.mesh(
-    new ExtrudeGeometry(floor, { depth: 0.05, bevelEnabled: false }),
+    extrudeGeometry(floor, { depth: 0.05, bevelEnabled: false }),
     parts.black,
     [110, 42, -5.75],
     "IEC inlet cavity"

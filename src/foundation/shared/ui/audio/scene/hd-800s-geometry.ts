@@ -1,15 +1,11 @@
-import {
-  BufferGeometry,
-  Float32BufferAttribute,
-  Shape,
-  ShapeGeometry,
-  Vector3,
-} from "three";
-import {
-  hd800sGrille,
-  hd800sGrilleHeight,
-  hd800sGrilleNormal,
-} from "./hd-800s-grille";
+import { BufferGeometry, Float32BufferAttribute, Shape, Vector3 } from "three";
+import { hd800sGrilleHeight, hd800sGrilleNormal } from "./hd-800s-grille";
+import { hd800sGrille } from "./hd-800s-grille-layout";
+import { shapeGeometry } from "./extrude-geometry";
+import { reshapeGeometry } from "./curve-detail";
+import { projectUv } from "./surface-uv";
+import { gridGeometry } from "./grid-geometry";
+import { createRandom } from "./value-noise";
 
 export const hd800sDriver = { x: 2, y: -7, tilt: -0.16 } as const;
 
@@ -39,15 +35,14 @@ export function cupOutline(inset = 0) {
 
 /** 内側の防塵布はパッドの下まで届き、傾けた振動板の後ろで開口全体を覆う。 */
 export function dustCoverGeometry(depth: number) {
-  const geometry = new ShapeGeometry(cupOutline(12));
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let i = 0; i < positions.count; i += 1) {
-    uvs.setXY(i, positions.getX(i) / 62 + 0.5, positions.getY(i) / 62 + 0.5);
-  }
+  const geometry = shapeGeometry(cupOutline(12));
+  projectUv(geometry, (px, py) => [px / 62 + 0.5, py / 62 + 0.5]);
   const x = hd800sDriver.x + depth * Math.sin(hd800sDriver.tilt);
-  geometry.translate(-x, -hd800sDriver.y, 0);
-  return geometry.scale(1 / Math.cos(hd800sDriver.tilt), 1, 1);
+  return reshapeGeometry(geometry, (cloth) =>
+    cloth
+      .translate(-x, -hd800sDriver.y, 0)
+      .scale(1 / Math.cos(hd800sDriver.tilt), 1, 1)
+  );
 }
 
 export function cupContourPoints(inset: number, z: number) {
@@ -56,51 +51,32 @@ export function cupContourPoints(inset: number, z: number) {
   );
 }
 
+const cushionStart = Math.PI * 0.15;
+const cushionSweep = Math.PI * 0.7;
+
+function cushionPoint(along: number, around: number) {
+  const theta = cushionStart + along * cushionSweep;
+  const phi = around * Math.PI * 2;
+  const notch = 3.1 * Math.exp(-(((theta - Math.PI / 2) / 0.105) ** 4));
+  const radius = 3.7 * Math.cos(phi) + notch * Math.max(0, -Math.cos(phi));
+  return new Vector3(
+    (91 + radius) * Math.cos(theta),
+    136 + (73 + radius) * Math.sin(theta),
+    17.5 * Math.sin(phi)
+  );
+}
+
 export function headbandCushionGeometry() {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  const segments = 96;
-  const sections = 32;
-  for (let index = 0; index <= segments; index += 1) {
-    const theta = Math.PI * (0.15 + (index / segments) * 0.7);
-    for (let section = 0; section <= sections; section += 1) {
-      const phi = (section / sections) * Math.PI * 2;
-      const notch = 3.1 * Math.exp(-(((theta - Math.PI / 2) / 0.105) ** 4));
-      const radius = 3.7 * Math.cos(phi) + notch * Math.max(0, -Math.cos(phi));
-      positions.push(
-        (91 + radius) * Math.cos(theta),
-        136 + (73 + radius) * Math.sin(theta),
-        17.5 * Math.sin(phi)
-      );
-      uvs.push(index / segments, section / sections);
-      if (index < segments && section < sections) {
-        const vertex = index * (sections + 1) + section;
-        const next = vertex + sections + 1;
-        indices.push(vertex, next, vertex + 1, next, next + 1, vertex + 1);
-      }
-    }
-  }
-  for (const end of [0, segments]) {
-    const theta = Math.PI * (0.15 + (end / segments) * 0.7);
-    const center = positions.length / 3;
-    positions.push(91 * Math.cos(theta), 136 + 73 * Math.sin(theta), 0);
-    uvs.push(end / segments, 0.5);
-    for (let section = 0; section < sections; section += 1) {
-      const vertex = end * (sections + 1) + section;
-      if (end === 0) {
-        indices.push(center, vertex, vertex + 1);
-      } else {
-        indices.push(center, vertex + 1, vertex);
-      }
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
+  const centerAt = (along: number) => () => {
+    const theta = cushionStart + along * cushionSweep;
+    return new Vector3(91 * Math.cos(theta), 136 + 73 * Math.sin(theta), 0);
+  };
+  return gridGeometry((u, v) => cushionPoint(v, 1 - u), {
+    columns: 32,
+    rows: 96,
+    uv: (u, v) => [v, 1 - u],
+    ends: [centerAt(0), centerAt(1)],
+  });
 }
 
 function hd800sPadPoint(theta: number, phi: number) {
@@ -125,30 +101,11 @@ function bafflePoint(theta: number, fraction: number, lift = 0) {
 }
 
 export function acousticBaffleGeometry() {
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  const segments = 160;
-  const rings = 12;
-  for (let around = 0; around <= segments; around += 1) {
-    const theta = (around / segments) * Math.PI * 2;
-    for (let ring = 0; ring <= rings; ring += 1) {
-      const point = bafflePoint(theta, ring / rings);
-      positions.push(point.x, point.y, point.z);
-      uvs.push(point.x / 100 + 0.5, point.y / 126 + 0.5);
-      if (around < segments && ring < rings) {
-        const vertex = around * (rings + 1) + ring;
-        const next = vertex + rings + 1;
-        indices.push(vertex, next, vertex + 1, next, next + 1, vertex + 1);
-      }
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
+  return gridGeometry((u, v) => bafflePoint(u * Math.PI * 2, v), {
+    columns: 160,
+    rows: 12,
+    uv: (_, __, { x, y }) => [x / 100 + 0.5, y / 126 + 0.5],
+  });
 }
 
 /** Narrow braces follow the sloping baffle instead of floating over a flat plate. */
@@ -216,31 +173,10 @@ export function baffleBraceGeometry(theta: number) {
 
 /** Rounded pad with a continuous pillow cross-section, rather than an extruded flat annulus. */
 export function earPadGeometry() {
-  const aroundSegments = 160;
-  const sectionSegments = 32;
-  const positions: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  for (let around = 0; around <= aroundSegments; around += 1) {
-    const theta = (around / aroundSegments) * Math.PI * 2;
-    for (let section = 0; section <= sectionSegments; section += 1) {
-      const phi = (section / sectionSegments) * Math.PI * 2;
-      const point = hd800sPadPoint(theta, phi);
-      positions.push(point.x, point.y, point.z);
-      uvs.push((around / aroundSegments) * 3, section / sectionSegments);
-      if (around < aroundSegments && section < sectionSegments) {
-        const index = around * (sectionSegments + 1) + section;
-        const next = index + sectionSegments + 1;
-        indices.push(index, index + 1, next, next, index + 1, next + 1);
-      }
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(positions, 3));
-  geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(indices);
-  geometry.computeVertexNormals();
-  return geometry;
+  return gridGeometry(
+    (u, v) => hd800sPadPoint(v * Math.PI * 2, u * Math.PI * 2),
+    { columns: 32, rows: 160, uv: (u, v) => [v * 3, u] }
+  );
 }
 
 /** 遠景用のドーム。細かい開口は生成済みのアルファ画像で表す。 */
@@ -291,11 +227,7 @@ export function distantGrilleGeometry() {
 /** Short fiber blades soften the pad silhouette and share one draw call per ear cup. */
 export function microfiberPileGeometry() {
   const positions: number[] = [];
-  let seed = 800;
-  const random = () => {
-    seed = (seed * 48_271) % 2_147_483_647;
-    return seed / 2_147_483_647;
-  };
+  const random = createRandom(800);
   for (let fiber = 0; fiber < 9000; fiber += 1) {
     const theta = random() * Math.PI * 2;
     const phi = random() * Math.PI;

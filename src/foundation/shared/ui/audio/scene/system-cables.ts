@@ -1,13 +1,13 @@
 import {
   CatmullRomCurve3,
-  CylinderGeometry,
   Group,
   Mesh,
   MeshStandardMaterial,
-  TubeGeometry,
   Vector3,
 } from "three";
 import type { BufferGeometry, Object3D } from "three";
+import { cylinderGeometry } from "./round-geometry";
+import { tubeGeometry } from "./tube-geometry";
 
 export type CableEndpoint = { position: Vector3; direction: Vector3 };
 type Plug = "rca" | "bnc" | "headphone" | "balanced" | "mini";
@@ -64,7 +64,7 @@ export function createSystemCables() {
     material: MeshStandardMaterial,
     name: string
   ) => {
-    const geometry = new CylinderGeometry(radius, radius, length, 24);
+    const geometry = cylinderGeometry(radius, radius, length, 24);
     geometries.push(geometry);
     const mesh = new Mesh(geometry, material);
     mesh.name = name;
@@ -138,7 +138,7 @@ export function createSystemCables() {
       false,
       "centripetal"
     );
-    const geometry = new TubeGeometry(path, 100, radius, 8, false);
+    const geometry = tubeGeometry(path, 100, radius, 8, false);
     geometries.push(geometry);
     const mesh = new Mesh(geometry, jacket);
     mesh.name = name;

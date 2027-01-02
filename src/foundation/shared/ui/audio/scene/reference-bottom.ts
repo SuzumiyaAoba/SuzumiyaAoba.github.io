@@ -1,6 +1,8 @@
-import { ExtrudeGeometry, MeshStandardMaterial, Path, Shape } from "three";
+import { MeshStandardMaterial, Path, Shape } from "three";
 import type { ModelParts } from "./parts";
 import { applySurfaceFinish } from "./surface-finish";
+import { extrudeGeometry } from "./extrude-geometry";
+import { showThroughGlass } from "./glass-visibility";
 
 export type BottomMount = readonly [number, number];
 
@@ -8,13 +10,15 @@ export function createReferenceBottom(
   parts: ModelParts,
   mounts: readonly BottomMount[]
 ) {
-  parts.box(
+  const tray = parts.box(
     [274, 1.6, 224],
     [0, 13.3, 0.5],
     parts.rear,
     "Folded chassis base surrounding the inset steel panel",
     0.3
   );
+  // ふくらんだメーターのガラスの縁から、前面の板の下に見える。
+  showThroughGlass(tray);
   const panel = new Shape();
   panel.moveTo(-133.5, -108.5);
   panel.lineTo(133.5, -108.5);
@@ -35,7 +39,7 @@ export function createReferenceBottom(
     { scale: [10, 10, 10], relief: 0.002, roughness: 0.035 }
   );
   const base = parts.mesh(
-    new ExtrudeGeometry(panel, {
+    extrudeGeometry(panel, {
       depth: 0.65,
       bevelEnabled: true,
       bevelSize: 0.85,
@@ -66,7 +70,7 @@ export function createReferenceBottom(
   const bore = new Path();
   bore.absarc(0, 0, 1.05, 0, Math.PI * 2, true);
   mount.holes.push(bore);
-  const geometry = new ExtrudeGeometry(mount, {
+  const geometry = extrudeGeometry(mount, {
     depth: 0.12,
     bevelEnabled: true,
     bevelSize: 0.04,

@@ -1,4 +1,5 @@
-import { SRGBColorSpace } from "three";
+import { RGBAFormat, SRGBColorSpace } from "three";
+import { fillPolygons } from "./fill-polygons";
 import { createLeatherGrain } from "./leather-grain";
 
 /** 公式ワードマークの分離した横棒と、角を落とした文字の輪郭。 */
@@ -83,6 +84,7 @@ export function btr17LeatherTexture() {
   });
   // シボの谷の色の濃さも残す。色だけを sRGB とし、高さは線形値のまま扱う。
   const color = height.clone();
+  color.format = RGBAFormat;
   color.colorSpace = SRGBColorSpace;
   return { height, color };
 }
@@ -163,14 +165,54 @@ export function drawBtr17Display(context: CanvasRenderingContext2D) {
   context.stroke();
 }
 
+// 巻き戻しと早送りの三角。底辺の上端、下端、頂点の順。
+const previousMark = [
+  [
+    [4.814, 20.038],
+    [4.814, 21.03],
+    [4.114, 20.534],
+  ],
+  [
+    [5.814, 20.038],
+    [5.814, 21.03],
+    [5.114, 20.534],
+  ],
+] as const;
+const nextMark = [
+  [
+    [4.48, 28.218],
+    [4.48, 29.118],
+    [5.253, 28.668],
+  ],
+  [
+    [5.366, 28.218],
+    [5.366, 29.118],
+    [6.139, 28.668],
+  ],
+] as const;
+
+function drawPowerMark(context: CanvasRenderingContext2D) {
+  // 上の切れ目の半分の幅を、中心から見た角度で表す。
+  const gap = 0.882;
+  context.lineWidth = 0.082;
+  context.lineCap = "round";
+  context.beginPath();
+  context.arc(6, 12.276, 0.311, gap - Math.PI / 2, Math.PI * 1.5 - gap);
+  context.moveTo(6, 11.976);
+  context.lineTo(6, 12.246);
+  context.stroke();
+  context.lineCap = "butt";
+}
+
 export function drawBtr17SideLabels(context: CanvasRenderingContext2D) {
   context.fillStyle = "#a1a7ae";
+  context.strokeStyle = "#a1a7ae";
   context.textAlign = "center";
   context.font = "1px Arial";
-  context.fillText("⏻", 6, 12.6);
-  context.fillText("◀◀  EQ", 6, 20.9);
-  context.fillText("▶▶", 5.3, 29.1);
-  context.strokeStyle = "#a1a7ae";
+  drawPowerMark(context);
+  fillPolygons(context, previousMark);
+  context.fillText("EQ", 7.278, 20.9);
+  fillPolygons(context, nextMark);
   context.lineWidth = 0.1;
   context.beginPath();
   context.moveTo(6.7, 28.2);

@@ -1,11 +1,7 @@
-import {
-  BufferGeometry,
-  Float32BufferAttribute,
-  Path,
-  Shape,
-  ShapeGeometry,
-} from "three";
+import { BufferGeometry, Float32BufferAttribute, Path, Shape } from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { shapeGeometry } from "./extrude-geometry";
+import { adaptiveGeometry, arcSegments } from "./curve-detail";
 
 const outerX = 47;
 const outerY = 58;
@@ -13,6 +9,10 @@ const openingHalfWidth = 6;
 
 /** 楕円シェルの側壁にも端子穴を開け、ジャックの内側を筐体で塞がない。 */
 export function clearMgShellGeometry() {
+  return adaptiveGeometry(buildShell);
+}
+
+function buildShell() {
   const profile = [
     [0, -5],
     [0, 4.4],
@@ -30,7 +30,7 @@ export function clearMgShellGeometry() {
   const positions: number[] = [];
   const indices: number[] = [];
   const sections = profile.length;
-  const segments = 256;
+  const segments = arcSegments(outerY, 256);
   const cut = Math.asin(openingHalfWidth / outerX);
   for (let column = 0; column <= segments; column += 1) {
     const angle = cut + (column / segments) * (Math.PI * 2 - cut * 2);
@@ -69,7 +69,7 @@ export function clearMgShellGeometry() {
     const hole = new Path();
     hole.absarc(0, -0.5, 4.15, 0, Math.PI * 2, true);
     shape.holes.push(hole);
-    const wall = new ShapeGeometry(shape, 48);
+    const wall = shapeGeometry(shape, 48);
     const vertices = wall.getAttribute("position");
     const normals = wall.getAttribute("normal");
     wall.deleteAttribute("uv");

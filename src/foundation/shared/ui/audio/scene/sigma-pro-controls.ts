@@ -1,6 +1,12 @@
-import { ExtrudeGeometry, MeshPhysicalMaterial, Shape } from "three";
+import { MeshPhysicalMaterial, Shape } from "three";
 import type { SigmaParts } from "./sigma-pro-parts";
 import { SIGMA_BUTTON_X, sigmaOutline, sigmaPlate } from "./sigma-pro-geometry";
+import { extrudeGeometry } from "./extrude-geometry";
+import {
+  partsAddedBy,
+  showOnlyThroughGlass,
+  showThroughGlass,
+} from "./glass-visibility";
 
 function displayGeometry(parts: SigmaParts) {
   const text = (value: string, x: number, y: number, height: number) => {
@@ -33,7 +39,7 @@ function displayGeometry(parts: SigmaParts) {
     }
     shape.closePath();
     const glyph = parts.mesh(
-      new ExtrudeGeometry(shape, { depth: 0.006, bevelEnabled: false }),
+      extrudeGeometry(shape, { depth: 0.006, bevelEnabled: false }),
       parts.screenInk,
       [-20.8, 19.37, 54.2],
       name
@@ -95,14 +101,19 @@ export function createSigmaControls(parts: SigmaParts) {
     "Deep chamfer around the inset OLED display"
   );
   bezel.rotation.x = -Math.PI / 2;
-  parts.box(
+  const substrate = parts.box(
     [35.5, 0.65, 16.8],
     [-20.8, 18.8, 54.2],
     parts.cavity,
     "Recessed OLED substrate",
     0.5
   );
-  displayGeometry(parts);
+  showThroughGlass(bezel, substrate);
+  showOnlyThroughGlass(
+    ...partsAddedBy(parts.root, () => {
+      displayGeometry(parts);
+    })
+  );
   const screenGlass = new MeshPhysicalMaterial({
     color: 0xff_ff_ff,
     transmission: 1,

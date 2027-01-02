@@ -1,7 +1,8 @@
-import { ExtrudeGeometry, Path, Shape } from "three";
+import { Path, Shape } from "three";
 import { usbBOutline } from "./connector-geometry";
 import type { ModelParts } from "./parts";
 import { powerInletOpening } from "./reference-power-inlet";
+import { extrudeGeometry } from "./extrude-geometry";
 
 export const serviceUsbOutline = [
   [-4, -0.6],
@@ -52,7 +53,7 @@ export function createUd505RearPanel(parts: ModelParts) {
     panel.holes.push(hole);
   }
   parts.mesh(
-    new ExtrudeGeometry(panel, {
+    extrudeGeometry(panel, {
       depth: 1.1,
       bevelEnabled: true,
       bevelSize: 0.1,

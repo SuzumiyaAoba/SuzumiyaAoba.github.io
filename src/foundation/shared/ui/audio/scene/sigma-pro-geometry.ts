@@ -1,11 +1,15 @@
+import { MathUtils, Path, Shape, Vector2, Vector3 } from "three";
+import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
+import { extrudeGeometry } from "./extrude-geometry";
 import {
-  BufferGeometry,
-  ExtrudeGeometry,
-  Float32BufferAttribute,
-  Path,
-  Shape,
-  Vector2,
-} from "three";
+  adaptiveGeometry,
+  reshapeGeometry,
+  withTolerance,
+} from "./curve-detail";
+import { createGeometryBuilder, cutTriangles } from "./geometry-builder";
+import { gridGeometry } from "./grid-geometry";
+import { thinGrid } from "./thin-grid";
+import { projectUv } from "./surface-uv";
 
 export const SIGMA_WIDTH = 85;
 const SIGMA_DEPTH = 155.7;
@@ -73,7 +77,7 @@ function circularHole(x: number, y: number, radius: number) {
 }
 
 export function sigmaPlate(shape: Shape, depth: number, bevel = 0.12) {
-  const geometry = new ExtrudeGeometry(shape, {
+  const geometry = extrudeGeometry(shape, {
     depth,
     bevelEnabled: bevel > 0,
     bevelSize: bevel,
@@ -81,13 +85,8 @@ export function sigmaPlate(shape: Shape, depth: number, bevel = 0.12) {
     bevelSegments: 4,
     curveSegments: 48,
   });
-  geometry.translate(0, 0, -depth / 2);
-  const positions = geometry.getAttribute("position");
-  const uvs = geometry.getAttribute("uv");
-  for (let index = 0; index < positions.count; index += 1) {
-    uvs.setXY(index, positions.getX(index) / 32, positions.getY(index) / 32);
-  }
-  return geometry;
+  reshapeGeometry(geometry, (target) => target.translate(0, 0, -depth / 2));
+  return projectUv(geometry, (x, y) => [x / 32, y / 32]);
 }
 
 export function sigmaFrontGeometry() {
@@ -140,78 +139,92 @@ export function sigmaRearGeometry() {
   return sigmaPlate(shape, 1.5);
 }
 
+const KNOB_LENGTH = 9.3;
+const KNOB_GROOVES = 72;
+// 溝 1 本を 8 列に分ける。溝のねじれは緩いので、奥行きは粗くてよい。
+const knobColumns = KNOB_GROOVES * 8;
+const knobBody = { start: 0.55, length: 8.15, rows: 16 } as const;
+const knobBodyZ = (row: number) =>
+  knobBody.start + (knobBody.length * row) / knobBody.rows;
+const knobProfile = [
+  [0, 7.65],
+  [0.3, 7.95],
+  ...Array.from(
+    { length: knobBody.rows + 1 },
+    (_, row) => [knobBodyZ(row), 8.05] as const
+  ),
+  [9, 7.95],
+  [KNOB_LENGTH, 7.65],
+] as const;
+// 止めねじ穴のまわり。溝 6 本ぶんの幅で、胴の 8 段目から 13 段目まで。
+const knobPatch = { columns: [0, 48], rows: [8, 13] } as const;
+
+function knobPoint(turn: number, z: number, radius: number, isEnd = false) {
+  const phase = turn * Math.PI * 2;
+  const angle = phase + (z / KNOB_LENGTH) * KNOB_TWIST;
+  const groove = (0.5 + 0.5 * Math.cos(phase * KNOB_GROOVES)) ** 4;
+  const distance = radius - (isEnd ? 0 : groove * 0.14);
+  return new Vector3(Math.cos(angle) * distance, Math.sin(angle) * distance, z);
+}
+
+/** 止めねじ穴のまわりだけを細かく分け、穴の中の三角形を除く。 */
+function knobBoreGeometry() {
+  const [from, to] = knobPatch.columns;
+  const [low, high] = knobPatch.rows;
+  const patch = gridGeometry(
+    (u, v) =>
+      knobPoint(
+        MathUtils.lerp(from, to, u) / knobColumns,
+        MathUtils.lerp(knobBodyZ(low), knobBodyZ(high), v),
+        8.05
+      ),
+    {
+      columns: to - from,
+      rows: 24,
+      uv: (u, _, { z }) => [
+        MathUtils.lerp(from, to, u) / knobColumns,
+        z / KNOB_LENGTH,
+      ],
+    }
+  );
+  const { angle, z, radius } = SIGMA_KNOB_BORE;
+  const axis = new Vector3(Math.cos(angle), Math.sin(angle), 0);
+  return cutTriangles(
+    patch,
+    (center) =>
+      Math.hypot(axis.x * center.y - axis.y * center.x, center.z - z) < radius
+  );
+}
+
+function buildKnob() {
+  const builder = createGeometryBuilder();
+  const last = knobProfile.length - 1;
+  for (const [row, [z, radius]] of knobProfile.entries()) {
+    for (let column = 0; column <= knobColumns; column += 1) {
+      const turn = column / knobColumns;
+      const isEnd = row === 0 || row === last;
+      const point = knobPoint(turn, z, radius, isEnd);
+      const d = builder.addVertex(point, point, turn, z / KNOB_LENGTH);
+      if (row > 0 && column > 0) {
+        const b = d - knobColumns - 1;
+        builder.indices.push(b - 1, b, d - 1, d - 1, b, d);
+      }
+    }
+  }
+  const knurl = builder.build();
+  knurl.computeVertexNormals();
+  const [low, high] = knobPatch.rows;
+  const body = thinGrid(knurl, {
+    columns: knobColumns,
+    rows: last,
+    vertexAt: (column, row) => row * (knobColumns + 1) + column,
+    opening: { columns: knobPatch.columns, rows: [low + 2, high + 2] },
+  });
+  // 穴の縁は粗くしても、細い輪の下に隠れる大きさに保つ。
+  return mergeGeometries([body, withTolerance(0, knobBoreGeometry)]);
+}
+
 /** 斜めに走る切削溝と、側面から開く止めねじ穴を実形状にする。 */
 export function sigmaKnobGeometry() {
-  const segments = 576;
-  const profile = [
-    [0, 7.65],
-    [0.3, 7.95],
-    ...Array.from(
-      { length: 81 },
-      (_, row) => [0.55 + (8.15 * row) / 80, 8.05] as const
-    ),
-    [9, 7.95],
-    [9.3, 7.65],
-  ] as const;
-  const vertices: number[] = [];
-  const uvs: number[] = [];
-  const indices: number[] = [];
-  for (const [row, [z, radius]] of profile.entries()) {
-    for (let column = 0; column <= segments; column += 1) {
-      const phase = (column / segments) * Math.PI * 2;
-      const angle = phase + (z / 9.3) * KNOB_TWIST;
-      const groove = (0.5 + 0.5 * Math.cos(phase * 72)) ** 4;
-      const inset = row === 0 || row === profile.length - 1 ? 0 : groove * 0.14;
-      vertices.push(
-        Math.cos(angle) * (radius - inset),
-        Math.sin(angle) * (radius - inset),
-        z
-      );
-      uvs.push(column / segments, z / 9.3);
-      if (row === 0 || column === segments) {
-        continue;
-      }
-      const current = row * (segments + 1) + column;
-      const previous = current - segments - 1;
-      indices.push(
-        previous,
-        previous + 1,
-        current,
-        current,
-        previous + 1,
-        current + 1
-      );
-    }
-  }
-  const openIndices: number[] = [];
-  for (let face = 0; face < indices.length; face += 3) {
-    const triangle = indices.slice(face, face + 3);
-    let tangent = 0;
-    let axis = 0;
-    let outward = 0;
-    for (const vertex of triangle) {
-      const x = vertices[vertex * 3] ?? 0;
-      const y = vertices[vertex * 3 + 1] ?? 0;
-      tangent +=
-        -x * Math.sin(SIGMA_KNOB_BORE.angle) +
-        y * Math.cos(SIGMA_KNOB_BORE.angle);
-      outward +=
-        x * Math.cos(SIGMA_KNOB_BORE.angle) +
-        y * Math.sin(SIGMA_KNOB_BORE.angle);
-      axis += vertices[vertex * 3 + 2] ?? 0;
-    }
-    const insideBore =
-      outward > 0 &&
-      (tangent / 3) ** 2 + (axis / 3 - SIGMA_KNOB_BORE.z) ** 2 <
-        SIGMA_KNOB_BORE.radius ** 2;
-    if (!insideBore) {
-      openIndices.push(...triangle);
-    }
-  }
-  const geometry = new BufferGeometry();
-  geometry.setAttribute("position", new Float32BufferAttribute(vertices, 3));
-  geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
-  geometry.setIndex(openIndices);
-  geometry.computeVertexNormals();
-  return geometry;
+  return adaptiveGeometry(buildKnob);
 }

@@ -4,6 +4,7 @@ import type {
   AudioScene,
   HeadphoneModel,
 } from "@/shared/ui/audio/definitions/viewer";
+import { keepTolerance } from "./curve-detail";
 import { createHd800s } from "./hd-800s";
 import {
   kantofCradleName,
@@ -147,6 +148,7 @@ export function createSystemHeadphones(
   const group = new Group();
   group.name = "Selectable headphones and their signal cables";
   const cache = new Map<HeadphoneModel, HeadphoneScene>();
+  const atSystemTolerance = keepTolerance();
   let active: HeadphoneScene | undefined;
   let disposed = false;
   let request = 0;
@@ -208,7 +210,7 @@ export function createSystemHeadphones(
       if (disposed || version !== request) {
         return;
       }
-      next = createHeadphones(nextModel, build);
+      next = atSystemTolerance(() => createHeadphones(nextModel, build));
       cache.set(nextModel, next);
     }
     if (active === next) {

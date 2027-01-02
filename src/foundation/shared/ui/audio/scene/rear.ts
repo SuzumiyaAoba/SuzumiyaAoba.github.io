@@ -1,12 +1,4 @@
-import {
-  ExtrudeGeometry,
-  Group,
-  MeshStandardMaterial,
-  Path,
-  RingGeometry,
-  Shape,
-  Vector2,
-} from "three";
+import { Group, MeshStandardMaterial, Path, Shape, Vector2 } from "three";
 import type { Material } from "three";
 import type { ModelParts } from "./parts";
 import { createBncSocket } from "./bnc-socket";
@@ -21,6 +13,9 @@ import {
   usbBOpening,
   usbBOutline,
 } from "./connector-geometry";
+import { extrudeGeometry } from "./extrude-geometry";
+import { fillPolygons } from "./fill-polygons";
+import { ringGeometry } from "./round-geometry";
 
 function rca(parts: ModelParts, x: number, y: number, color: number) {
   const insulator = new MeshStandardMaterial({ color, roughness: 0.5 });
@@ -56,7 +51,7 @@ function rca(parts: ModelParts, x: number, y: number, color: number) {
     "Inner wall of the RCA colour insulator"
   );
   parts.mesh(
-    new RingGeometry(1.72, 3.1, 64),
+    parts.shared(ringGeometry, 1.72, 3.1, 64),
     insulator,
     [x, y, 5.95],
     "Flat RCA colour-coding face"
@@ -76,9 +71,8 @@ function rca(parts: ModelParts, x: number, y: number, color: number) {
   parts.disc(1.49, [x, y, 1.9], parts.cavity, "Deep RCA centre socket");
 }
 
-function xlr(parts: ModelParts, x: number, screwFinish: Material) {
-  const y = 32;
-  // 取付耳を本体と連続させ、ねじの周囲にも樹脂の肉厚を残す。
+/** 取付耳を本体と連続させ、ねじの周囲にも樹脂の肉厚を残す。 */
+function xlrFlangeGeometry() {
   const flange = new Shape();
   for (let step = 0; step <= 192; step += 1) {
     const angle = (step / 192) * Math.PI * 2;
@@ -114,15 +108,20 @@ function xlr(parts: ModelParts, x: number, screwFinish: Material) {
     hole.absarc(cx, cy, radius, 0, Math.PI * 2, true);
     flange.holes.push(hole);
   }
+  return extrudeGeometry(flange, {
+    depth: 1.5,
+    bevelEnabled: true,
+    bevelSize: 0.2,
+    bevelThickness: 0.15,
+    bevelSegments: 3,
+    curveSegments: 32,
+  });
+}
+
+function xlr(parts: ModelParts, x: number, screwFinish: Material) {
+  const y = 32;
   parts.mesh(
-    new ExtrudeGeometry(flange, {
-      depth: 1.5,
-      bevelEnabled: true,
-      bevelSize: 0.2,
-      bevelThickness: 0.15,
-      bevelSegments: 3,
-      curveSegments: 32,
-    }),
+    parts.shared(xlrFlangeGeometry),
     parts.black,
     [x, y, 0.65],
     "XLR flange with integral mounting ears and open screw seats"
@@ -201,7 +200,7 @@ function polygon(
 ) {
   const shape = new Shape(points.map(([x, y]) => new Vector2(x, y)));
   return parts.mesh(
-    new ExtrudeGeometry(shape, { depth, bevelEnabled: false }),
+    extrudeGeometry(shape, { depth, bevelEnabled: false }),
     material,
     position,
     name
@@ -269,7 +268,7 @@ function usb(parts: ModelParts) {
     }
   }
   parts.mesh(
-    new ExtrudeGeometry(carrier, {
+    extrudeGeometry(carrier, {
       depth: 10.5,
       bevelEnabled: true,
       bevelSize: 0.04,
@@ -438,6 +437,30 @@ function lettering(parts: ModelParts) {
   );
 }
 
+// アンテナの蓋に印字する記号。単位は mm で、印字の左上を原点とする。
+const bluetoothMark = [
+  [
+    [6.68, 2.405],
+    [8.322, 3.21],
+    [7.093, 3.903],
+    [8.314, 4.51],
+    [6.478, 5.55],
+    [6.477, 2.715],
+    [6.354, 2.695],
+  ],
+  [
+    [6.812, 2.868],
+    [7.744, 3.295],
+    [6.876, 3.793],
+    [6.803, 3.77],
+  ],
+  [
+    [6.808, 4.175],
+    [7.74, 4.573],
+    [6.808, 5.133],
+  ],
+] as const;
+
 export function createRear(parts: ModelParts) {
   const firstChild = parts.root.children.length;
   createUd505RearPanel(parts);
@@ -475,9 +498,9 @@ export function createRear(parts: ModelParts) {
     [21, 24, 3.67],
     (context) => {
       context.fillStyle = "#34383d";
+      fillPolygons(context, bluetoothMark);
       context.font = "bold 3.7px Arial";
-      context.textAlign = "center";
-      context.fillText("ᛒ Bluetooth", 16.5, 4.8);
+      context.fillText("Bluetooth", 9.49, 4.8);
     },
     "Embossed Bluetooth marking",
     512

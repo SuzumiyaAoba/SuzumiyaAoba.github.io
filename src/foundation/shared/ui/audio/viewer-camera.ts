@@ -5,7 +5,7 @@ import type {
   AudioView,
   ZoomDirection,
 } from "@/shared/ui/audio/definitions/viewer";
-import { getCameraPose } from "./viewer-camera-presets";
+import { getCameraPose, poseMargin } from "./viewer-camera-presets";
 
 const keyboardRotations: Record<string, readonly [number, number]> = {
   ArrowLeft: [-0.12, 0],
@@ -62,7 +62,7 @@ export function createViewerCamera({
         pose.width / (2 * halfFov * camera.aspect),
         pose.height / (2 * halfFov)
       ) *
-        1.1 +
+        poseMargin +
       pose.depth;
     controls.target.set(...pose.target);
     camera.position.copy(

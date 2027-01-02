@@ -1,14 +1,52 @@
-import {
-  ExtrudeGeometry,
-  Group,
-  MeshStandardMaterial,
-  Path,
-  RingGeometry,
-  Shape,
-} from "three";
+import { Group, MeshStandardMaterial, Path, Shape } from "three";
 import { createHa1aPowerInlet } from "./ha-1a-power-inlet";
 import { ha1aRearGeometry } from "./ha-1a-geometry";
 import type { Ha1aParts } from "./ha-1a-parts";
+import { extrudeGeometry } from "./extrude-geometry";
+import { ringGeometry } from "./round-geometry";
+
+function mountingNutGeometry() {
+  const nut = new Shape();
+  for (let corner = 0; corner <= 6; corner += 1) {
+    const angle = (corner / 6) * Math.PI * 2;
+    if (corner === 0) {
+      nut.moveTo(Math.cos(angle) * 6.1, Math.sin(angle) * 6.1);
+    } else {
+      nut.lineTo(Math.cos(angle) * 6.1, Math.sin(angle) * 6.1);
+    }
+  }
+  const bore = new Path();
+  bore.absarc(0, 0, 3.1, 0, Math.PI * 2, true);
+  nut.holes.push(bore);
+  return extrudeGeometry(nut, {
+    depth: 1.6,
+    bevelEnabled: true,
+    bevelSize: 0.12,
+    bevelThickness: 0.12,
+    bevelSegments: 3,
+    curveSegments: 32,
+  });
+}
+
+function clampGeometry() {
+  const ear = new Shape();
+  ear.moveTo(-7.5, -6);
+  ear.lineTo(1, -6);
+  ear.absarc(1, 0, 6, -Math.PI / 2, Math.PI / 2, false);
+  ear.lineTo(-7.5, 6);
+  ear.closePath();
+  const hole = new Path();
+  hole.absarc(0, 0, 1.85, 0, Math.PI * 2, true);
+  ear.holes.push(hole);
+  return extrudeGeometry(ear, {
+    depth: 0.7,
+    bevelEnabled: true,
+    bevelSize: 0.18,
+    bevelThickness: 0.1,
+    bevelSegments: 3,
+    curveSegments: 32,
+  });
+}
 
 function rca(
   parts: Ha1aParts,
@@ -28,27 +66,8 @@ function rca(
     parts.black,
     `${name} insulating mounting washer`
   );
-  const nut = new Shape();
-  for (let corner = 0; corner <= 6; corner += 1) {
-    const angle = (corner / 6) * Math.PI * 2;
-    if (corner === 0) {
-      nut.moveTo(Math.cos(angle) * 6.1, Math.sin(angle) * 6.1);
-    } else {
-      nut.lineTo(Math.cos(angle) * 6.1, Math.sin(angle) * 6.1);
-    }
-  }
-  const bore = new Path();
-  bore.absarc(0, 0, 3.1, 0, Math.PI * 2, true);
-  nut.holes.push(bore);
   parts.mesh(
-    new ExtrudeGeometry(nut, {
-      depth: 1.6,
-      bevelEnabled: true,
-      bevelSize: 0.12,
-      bevelThickness: 0.12,
-      bevelSegments: 3,
-      curveSegments: 32,
-    }),
+    parts.shared(mountingNutGeometry),
     parts.gold,
     [x, y, 0.4],
     `${name} hexagonal brass mounting nut with a through bore`
@@ -84,7 +103,7 @@ function rca(
     `${name} inner insulating wall`
   );
   parts.mesh(
-    new RingGeometry(1.72, 3.2, 64),
+    parts.shared(ringGeometry, 1.72, 3.2, 64),
     insulator,
     [x, y, 8.65],
     `${name} flat colour-coded dielectric face`
@@ -192,24 +211,8 @@ export function createHa1aRear(parts: Ha1aParts) {
   rearMarkings(parts);
   for (const side of [-1, 1]) {
     for (const y of [27, 192]) {
-      const ear = new Shape();
-      ear.moveTo(-7.5, -6);
-      ear.lineTo(1, -6);
-      ear.absarc(1, 0, 6, -Math.PI / 2, Math.PI / 2, false);
-      ear.lineTo(-7.5, 6);
-      ear.closePath();
-      const hole = new Path();
-      hole.absarc(0, 0, 1.85, 0, Math.PI * 2, true);
-      ear.holes.push(hole);
       const clamp = parts.mesh(
-        new ExtrudeGeometry(ear, {
-          depth: 0.7,
-          bevelEnabled: true,
-          bevelSize: 0.18,
-          bevelThickness: 0.1,
-          bevelSegments: 3,
-          curveSegments: 32,
-        }),
+        parts.shared(clampGeometry),
         parts.charcoal,
         [side * 48, y, 0.05],
         "Rounded rear-panel retaining clamp"
@@ -218,7 +221,7 @@ export function createHa1aRear(parts: Ha1aParts) {
         clamp.rotation.z = Math.PI;
       }
       parts.mesh(
-        new RingGeometry(1.8, 2.65, 48),
+        parts.shared(ringGeometry, 1.8, 2.65, 48),
         parts.steel,
         [side * 48, y, 0.89],
         "Rear-panel screw seating washer"
